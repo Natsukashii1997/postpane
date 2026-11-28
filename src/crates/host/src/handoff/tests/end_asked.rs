@@ -328,3 +328,128 @@ fn words_on_their_way_to_chatgpt_leave_the_person_s_word_as_it_is() {
             .agent
     );
 }
+
+/// #587 review round 2 P2-01: words back to the calling session cannot set
+/// off while its turn and the book are told: a `claim_back` tried from
+/// another thread meanwhile waits until the telling is done, so the turn
+/// read is the turn as it stands.
+#[test]
+fn words_back_cannot_set_off_while_the_person_s_word_is_told() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (_temp, desk) = desk();
+    let desk: &'static Desk = Box::leak(Box::new(desk));
+    let mut lines = Fake::default();
+    let own = opened(desk, &lines);
+    let other = failed(desk, &lines);
+    let own_id: &'static str = Box::leak(own.id.clone().into_boxed_str());
+    let raced: &'static RefCell<Option<bool>> = Box::leak(Box::new(RefCell::new(None)));
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Box::leak(Box::new(std::sync::Mutex::new(Some(go_rx))));
+    let claimer: &'static RefCell<Option<std::thread::JoinHandle<()>>> =
+        Box::leak(Box::new(RefCell::new(None)));
+    lines.on_opener = Some(Box::new(move || {
+        // A send back to the caller begins while its turn is read.
+        let (got_tx, got_rx) = mpsc::channel::<()>();
+        let go = go_rx.lock().unwrap().take().unwrap();
+        *claimer.borrow_mut() = Some(std::thread::spawn(move || {
+            let held = desk.claim_back(own_id).unwrap();
+            // Unheard once the telling gave up waiting for it.
+            let _ = got_tx.send(());
+            go.recv().unwrap();
+            drop(held);
+        }));
+        let landed = got_rx.recv_timeout(Duration::from_millis(300)).is_ok();
+        *raced.borrow_mut() = Some(landed);
+    }));
+    *lines.opener.borrow_mut() = Some((Opener::Person, 8));
+    let answer = desk
+        .end_asked(&lines, CLAUDE, "s1", &[other.id.clone()], "不要了", 9)
+        .unwrap();
+    go_tx.send(()).unwrap();
+    claimer.borrow_mut().take().unwrap().join().unwrap();
+    assert_eq!(*raced.borrow(), Some(false), "words back set off midway");
+    // The turn as it stood was the person's: theirs the end.
+    assert_eq!(answer["byPerson"], true);
+    assert_eq!(answer["ended"], json!([other.id]));
+}
+
+/// #587 review round 2 P2-02: each way a review is still awaited or no
+/// longer is, as an agent's own end sees it.
+#[test]
+fn an_agent_s_own_end_waits_for_each_review_still_awaited() {
+    const MIN: i64 = 60 * 1000;
+    // The two hours at most it is waited on while writing (`REPLY_MOST_MS`).
+    const MOST: i64 = 120 * MIN;
+    // Read again at `at`, ChatGPT found writing.
+    fn writing(desk: &Desk, id: &str, at: i64) {
+        desk.change(|book| {
+            let h = book.list.iter_mut().find(|h| h.id == id).unwrap();
+            h.gate.rereading.at = 0;
+            book.read_again(id, at, || Ok(()));
+            assert!(book.reread_result(id, Some("streaming"), at));
+        });
+    }
+    let end = |desk: &Desk, lines: &Fake, id: &str, now: i64| {
+        let answer = desk
+            .end_asked(lines, CLAUDE, "s9", &[id.to_owned()], "看着卡住了", now)
+            .unwrap();
+        answer["ended"] == json!([id])
+    };
+    // Not yet opened: ChatGPT may be opening it still.
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening {
+        handoff: opening, ..
+    } = desk
+        .start(&lines, "s1", Some("/w"), "修登录", None, "改动", false, 1)
+        .unwrap()
+    else {
+        panic!("a first brief opens a conversation");
+    };
+    assert!(!end(&desk, &lines, &opening.id, 2), "opening");
+    // Delivered, its answer not in: waited on, then past the wait it ends.
+    let (_temp, desk) = super::desk();
+    let delivered = opened(&desk, &lines);
+    assert_eq!(
+        desk.lock().get(&delivered.id).unwrap().phase,
+        Phase::Delivered
+    );
+    assert!(
+        !end(&desk, &lines, &delivered.id, 2 + 29 * MIN),
+        "delivered"
+    );
+    assert!(
+        end(&desk, &lines, &delivered.id, LATE),
+        "delivered, waited out"
+    );
+    // Paused by hand: PostPane waits no more, so an agent may end it.
+    let (_temp, desk) = super::desk();
+    let paused = opened(&desk, &lines);
+    desk.act(&lines, &paused.id, "pause", 3).unwrap();
+    assert!(end(&desk, &lines, &paused.id, 4), "paused");
+    // Past half an hour and writing within five minutes: waited on.
+    let (_temp, desk) = super::desk();
+    let long = opened(&desk, &lines);
+    writing(&desk, &long.id, 2 + 28 * MIN);
+    writing(&desk, &long.id, 2 + 31 * MIN);
+    assert!(!end(&desk, &lines, &long.id, 2 + 35 * MIN), "writing on");
+    // Five minutes with no word of writing: it stopped midway.
+    assert!(
+        end(&desk, &lines, &long.id, 2 + 37 * MIN),
+        "writing gone quiet"
+    );
+    // Writing still, past the two hours at most: no longer waited on.
+    let (_temp, desk) = super::desk();
+    let longest = opened(&desk, &lines);
+    let mut at = 2 + 28 * MIN;
+    while at <= 2 + MOST {
+        writing(&desk, &longest.id, at);
+        at += 2 * MIN;
+    }
+    assert!(
+        !end(&desk, &lines, &longest.id, 2 + MOST),
+        "within two hours"
+    );
+    assert!(end(&desk, &lines, &longest.id, 3 + MOST), "past two hours");
+}

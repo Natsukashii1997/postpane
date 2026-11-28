@@ -52,14 +52,7 @@ impl Desk {
                 "Name the handoffs to end (ids) and why (reason).",
             ));
         }
-        let turn = lines.opener(doer, session);
-        // Words on their way to the calling session go in before they are
-        // written down (`Book::returned` follows the send), so the turn they
-        // began reads as the person's meanwhile (#439 review P1-01): not the
-        // person's while any are. Looked at before the book: words still on
-        // their way after the turn was read are told by this, and words that
-        // arrived before are in the book by then.
-        let heard = !self.sending_to(doer, session) && self.lock().person_began(turn.as_ref());
+        let heard = self.heard(lines, doer, session);
         let text = ended_by(doer, session, reason, heard);
         let (mut ended, mut refused) = (vec![], vec![]);
         let mut seen = HashSet::new();
@@ -72,23 +65,28 @@ impl Desk {
         Ok(json!({"ended": ended, "refused": refused, "byPerson": heard}))
     }
 
-    /// Whether words back of any handoff are on their way to `doer`'s
-    /// `session` (`claim_back`). Not words toward ChatGPT (`claim`, #587
-    /// review P2-01); a trouble notice goes under `claim` too, yet its words
-    /// are told apart by how they begin (`Book::person_began`).
-    fn sending_to(&self, doer: &str, session: &str) -> bool {
-        let ids: Vec<String> = self
-            .sending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+    /// Whether the person began `doer`'s `session`'s current turn, with no
+    /// words back to it on their way (#439 review P1-01): those go in before
+    /// they are written down (`Book::returned` follows the send, under
+    /// `claim_back`), so the turn they began reads as the person's meanwhile.
+    /// The sending map is held across reading the turn and the book (#587
+    /// review round 2 P2-01), so no words back set off in between: words in
+    /// before are told by the map or by the book, words after began no turn
+    /// read here. Lock order map then book; nothing takes them the other way
+    /// (`claim_toward` and its drop take the map alone). Words toward
+    /// ChatGPT (`claim`, round 1 P2-01) are not to the session; a trouble
+    /// notice goes under `claim` too, yet its words are told apart by how
+    /// they begin (`Book::person_began`).
+    fn heard(&self, lines: &dyn Lines, doer: &str, session: &str) -> bool {
+        let sending = self.sending.lock().unwrap_or_else(|p| p.into_inner());
+        let turn = lines.opener(doer, session);
+        let book = self.lock();
+        let back = sending
             .iter()
             .filter(|(_, toward_chatgpt)| !**toward_chatgpt)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let book = self.lock();
-        ids.iter()
-            .filter_map(|id| book.get(id))
-            .any(|h| h.claude_session == session && h.doer.as_deref().unwrap_or(CLAUDE) == doer)
+            .filter_map(|(id, _)| book.get(id))
+            .any(|h| h.claude_session == session && h.doer.as_deref().unwrap_or(CLAUDE) == doer);
+        !back && book.person_began(turn.as_ref())
     }
 
     fn end_one(&self, id: &str, text: &str, heard: bool, now: i64) -> Result<(), String> {
