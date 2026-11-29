@@ -757,3 +757,11 @@
 - 同类：搜了按自家报错文字判断错误类型的写法（`contains(` 匹配本地化文字），只有这一处；其余命中是测试断言、读外部程序输出（`claude_plugin.rs` 读 claude 的 "unknown option"）或读 ChatGPT 回信。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-28-agy-fallback/`（`agy-p-output.json` 没登录时的真实输出、`agy-help-stream.ndjson` stream-json 的事件格式、红绿测试输出）。
 - 升级：〔提醒〕部分升级（2026-11-28，#586）：`delivery/antigravity` 的 `no_running_language_server_is_unavailable_whatever_it_says`、`starts/agy.rs` 十四条、`service/once.rs` 六条（本机临时端口：没连上、发出去后断了 / 超时 / 回的读不懂、回 500 / 503 / 409、回 400、第一个拒了换第二个、结果不明不碰第二个）、`presentation.rs` 三条，未接进必经检查。已登录的 agy 真实开会话没验（本机 agy 未登录）。
+
+## L-95 ChatGPT 只画视野附近几轮，标签页没停在对话底部时最新一轮不在页面里；插件拿画出的最后一轮当「最新回答」，报的是第 1 轮旧回信（2026-11-30）
+
+- 现象：2026-11-29 21:40「牛马之家」第 3 轮 ChatGPT 已写完 9593 字，插件连报 5 次「答完」，编号都是第 1 轮的旧回信（`dd63bebf`），驿窗对不上不收，22:00 按「5 分钟没在写」停下，常浩让 Claude 去 Chrome 里手读才拿到。翻 `turns.jsonl`，11-14 起同样的事 8 次，6 次报的是对话里第 1 封回信。#556 只给重读加了 5 次上限，没找来源。
+- 根因：ChatGPT 只把视野附近几轮放进页面；新开、刷新过的页面另有一份各轮齐全的隐藏副本（#410），但看着回答一轮轮进来的标签页没有。标签页停在上方（常浩往上翻过、后台标签页没跟着滚），最新一轮就不在页面里，`newest()` 按页面顺序挑出来的是画出的最后一轮。直接改滚动容器的 `scrollTop` 会被页面弹回原处，旧的 `reveal` 因此也不起作用。
+- 正确做法：读之前先判断是否「视野离底部超过半屏、最后画出的一轮下面还空着一屏以上」（`page.js` `behind`）；是就点 ChatGPT 自己的「滚动到底部」按钮（`SEL.toEnd`），画出来再读。答完、重读、核对送达三处都要先过这一关。真实页面实测都在自己新开的标签页和测试对话里做，不动常浩的标签页。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-544-scroll-end/`（`red-*.log`、`green-content.log`）；真实页面实测记录见同目录 `real-page.md`。
+- 升级：〔提醒〕未升级：同类读法已收在 `page.js` 一处（#548），新测试守住三处入口；后台标签页点按钮后画不画没能实测（测试标签页和常浩的窗口一起显示，切不到后台），按 #410 的切前台路径兜底。

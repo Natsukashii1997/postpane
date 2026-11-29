@@ -11,6 +11,9 @@
     composer: '.ProseMirror[contenteditable="true"]',
     send: 'form button[type="submit"]',
     stop: '[data-testid="stop-button"], form button[type="button"][aria-label]',
+    // ChatGPT's own button that brings the conversation's end back (#544).
+    toEnd:
+      'button[class*="scroll-to-bottom"], button[aria-label="滚动到底部"], button[aria-label="Scroll to bottom"]',
     skip: ".sr-only, button, svg, [role=status], h4[data-conversation-role]",
     // Each message's ids, the prompt's last (#410).
     ids: "[data-chatgpt-search-message-ids]",
@@ -213,20 +216,51 @@
     );
   }
 
-  /** Scrolls the conversation to its end, so the newest answer is drawn when
-   * only the hidden copy holds it (#410). Whether there was a list to scroll. */
-  function reveal(doc) {
+  /** The box the conversation scrolls in, and its last drawn turn. */
+  function scroller(doc) {
     const drawn = [...doc.querySelectorAll(`[${UNIT}]`)].pop();
     for (let node = drawn?.parentElement; node; node = node.parentElement) {
       if (
         node.scrollHeight > node.clientHeight &&
         /auto|scroll/.test(doc.defaultView.getComputedStyle(node).overflowY)
-      ) {
-        node.scrollTop = node.scrollHeight;
-        return true;
-      }
+      )
+        return { box: node, drawn };
     }
-    return false;
+    return null;
+  }
+
+  /** Whether the page is scrolled away from the conversation's end with its
+   * newest turns not drawn (#544, 2026-11-29): ChatGPT draws only the turns
+   * near the view, and a tab that saw them come in keeps no hidden copy, so
+   * the last turn in the page is then an older one. Room for a screenful
+   * and more below the last drawn turn, and the view not at the end. */
+  function behind(doc) {
+    const found = scroller(doc);
+    if (!found) return false;
+    const { box, drawn } = found;
+    const below = box.scrollHeight - box.scrollTop - box.clientHeight;
+    if (below <= box.clientHeight / 2) return false;
+    const end =
+      drawn.getBoundingClientRect().bottom -
+      box.getBoundingClientRect().top +
+      box.scrollTop;
+    return box.scrollHeight - end > box.clientHeight;
+  }
+
+  /** Scrolls the conversation to its end, so the newest answer is drawn when
+   * only the hidden copy holds it (#410), or the view left it (#544). By
+   * ChatGPT's own scroll-to-bottom button when there is one: a box scrolled
+   * by hand is put back by the page (seen 2026-11-30). Whether there was a
+   * way to scroll. */
+  function reveal(doc) {
+    const button = doc.querySelector(SEL.toEnd);
+    if (button) {
+      button.click();
+      return true;
+    }
+    const found = scroller(doc);
+    if (found) found.box.scrollTop = found.box.scrollHeight;
+    return !!found;
   }
 
   // --- Markdown ------------------------------------------------------------
@@ -735,6 +769,7 @@
     begins,
     drafting,
     reveal,
+    behind,
     markdown,
     submit,
   };
