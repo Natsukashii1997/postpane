@@ -10,9 +10,9 @@ use serde_json::Value;
 
 #[path = "desk_named_find.rs"]
 mod find;
-pub(crate) use find::{known_in, of_params};
 #[cfg(test)]
 pub(crate) use find::{conversation_named, pick, theirs};
+pub(crate) use find::{known_in, of_params};
 
 /// What `relay_to_chatgpt` answers when the words go into the named one.
 pub(crate) fn going_in() -> String {
