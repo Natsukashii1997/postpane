@@ -31,8 +31,8 @@ export function AgentReachRows({
           "发起接力（relay_to_chatgpt）",
         )}
         subtitle={t(
-          "Claude Code and Codex sessions: start or continue one review. The switch above does not cover it: it answers while the local tools channel listens, that is while the ChatGPT extension is registered, or the switch above or agent messages is on; off only when all three are.",
-          "接 Claude Code 和 Codex 会话，能新开或续接一次审核。不单受上面开关管：本机工具通道开着就够得着，登记了 ChatGPT 插件、开着上面开关或「允许智能体互发消息」任一项通道就开，三项都关才关。",
+          "Claude Code and Codex sessions: start or continue one review, or at Changhao's word take it into a conversation of his. The switch above does not cover it: it answers while the local tools channel listens, that is while the ChatGPT extension is registered, or the switch above or agent messages is on; off only when all three are.",
+          "接 Claude Code 和 Codex 会话，能新开或续接一次审核，常浩明确要求时也能送进他指定的已有对话。不单受上面开关管：本机工具通道开着就够得着，登记了 ChatGPT 插件、开着上面开关或「允许智能体互发消息」任一项通道就开，三项都关才关。",
         )}
       >
         <Pill tone={registered ? "green" : "gray"} dot>

@@ -73,6 +73,9 @@ impl Lines for Wired {
     fn find(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
         Ok(())
     }
+    fn watch(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn reread(&self, _: &str) -> Result<(), String> {
         Ok(())
     }

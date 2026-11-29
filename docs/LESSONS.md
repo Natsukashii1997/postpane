@@ -673,7 +673,7 @@
 - 现象：Antigravity 桌面版 2.35.2 开着、没有 `agy` 进程时，经驿窗 `start_session`（client antigravity）、`send_message` 发 Antigravity 都被拒：「没有已登录且正在运行的 Antigravity 服务」；`agy` 命令行跑着时又能认出。
 - 根因：`clients/antigravity` 的发现只从 language_server 启动参数读 `--csrf_token` / `--extension_server_port`。2.35.2 桌面版改成 `--subclient_type hub --https_server_port 0 --read_host_bridge_token_from_stdin`，参数里没有令牌，进程被整个跳过；新版把端口和令牌写在 `~/.gemini/antigravity/daemon/hub_<httpPort>.json`（0600，`pid`、`httpsPort`、`httpPort`、`csrfToken`）。不带令牌直接调，服务回 `401 missing CSRF token`。
 - 正确做法：接本机客户端的本地服务，启动参数和客户端自己写的发现文件都要认；发现文件只在它写的 pid 对上一个正在运行、认得出的服务进程时才算，过期文件不认；文件里写的端口必须是那个进程正在监听的（`listening_ports(pid)`），否则文件就不只是给令牌、而是在决定驿窗信任谁（#560 审查 P1-01）。发现文件的位置跟会话记录用同一套（认 `GEMINI_CLI_HOME`）。客户端升级后某家突然「没在运行」，先 `ps -o command= -p <pid>` 看参数里还有没有令牌，再看它的数据目录下有没有 `daemon/` 这类发现文件；只打印字段名和长度，不打印令牌。
-- 同类：搜了 `csrf_token`、`extension_server_port`、「没有已登录且正在运行」，令牌读取只此一处（已改）。另见 `delivery/antigravity/mod.rs` 的 `call`：按 `"no running Antigravity service"` 判「不可用」，和实际报错文字对不上，所以 `start_antigravity` 的 `agy -p` 兜底从移植起就没走到过；改它会让没开桌面版时改由命令行无头开会话，属行为变化，本轮没改，记为范围外发现。2026-11-28 常浩定修，见 L-93（#586）。
+- 同类：搜了 `csrf_token`、`extension_server_port`、「没有已登录且正在运行」，令牌读取只此一处（已改）。另见 `delivery/antigravity/mod.rs` 的 `call`：按 `"no running Antigravity service"` 判「不可用」，和实际报错文字对不上，所以 `start_antigravity` 的 `agy -p` 兜底从移植起就没走到过；改它会让没开桌面版时改由命令行无头开会话，属行为变化，本轮没改，记为范围外发现。2026-11-28 常浩定修，见 L-94（#586）。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-27-558-agy-hub/`（`red.txt` 新测试在旧逻辑上失败、`green.txt`、全量测试输出、实机记录）。
 - 升级：〔提醒〕部分升级（2026-11-27，#558）：`running.rs` 新版启动参数与发现文件夹具测试、`daemon.rs` 发现文件测试，未接进必经检查。
 
@@ -741,7 +741,15 @@
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-28-544-finish/`（`full-test.log`）；`src/crates/host/src/handoff/tests/corrected.rs` 锁住「更正之后通过的回信照常收」。
 - 升级：〔机检〕测试 `late_word_the_words_went_in_is_told_and_their_answer_may_pass` 会在标记再打回送审步时失败。
 
-## L-93 按自家报错的文字判断错误类型，文字一改兜底就永远走不到；兜底又按同步跑完设计，60 秒掐断、读错字段，三处都没被测到（2026-11-28）
+## L-93 `match self.lock()…` 的锁要等整个 match 结束才放，分支里再送话就一直占着账本锁，全量测试偶发卡死（2026-11-29）
+
+- 现象：#598 在 `Desk::open` 里写 `match self.lock().get(id).and_then(|h| h.named.clone()) { Some(c) => 送进指定对话, None => lines.open(…) }`。单跑 `cargo test -p agent-hud-host handoff::` 300 条全过；`pnpm test` 全量里 `opening::ending_waits_for_the_conversation_to_open` 一直「running for over 60 seconds」，十几分钟不动。
+- 根因：Rust 里 `match` 判断式中的临时值（这里是 `MutexGuard`）活到整个 `match` 结束。两个分支里送话、开会话都在占着账本锁时进行，另一线程要结束这张接力、读账本就等死；单跑时线程先后碰巧错开才没撞上。
+- 正确做法：先 `let x = self.lock()…;` 单独一行取出要的值，再 `match x`；分支里只做不再取锁的纯判断时（如 `end.rs` `end_one`）才可以直接 `match self.lock()`。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-29-598-relay-into-conversation/`（`test-hang.log`）；修复提交 `e3f9e6f`。
+- 升级：〔提醒〕未升级：现有测试 `ending_waits_for_the_conversation_to_open` 在全量里能撞出来，但看时机；全仓 `match self.lock()` 只剩 `end.rs` 一处且安全，没加规则检查。
+
+## L-94 按自家报错的文字判断错误类型，文字一改兜底就永远走不到；兜底又按同步跑完设计，60 秒掐断、读错字段，三处都没被测到（2026-11-28）
 
 - 现象：Antigravity 桌面版没开时，经驿窗开 Antigravity 会话直接报「没有已登录且正在运行的 Antigravity 服务」，`agy` 命令行装着也不用。`start_antigravity` 写了 `agy -p` 兜底，从移植起一次都没走到过。
 - 根因：四处叠在一起。① `delivery/antigravity/mod.rs` 的 `call` 用 `error.contains("no running Antigravity service")` 判「不可用」，而 `service::call` 实际报的是本地化文字「没有已登录且正在运行的 Antigravity 服务」/ "No authenticated already-running…"，永远对不上，全判成「被拒」。② 就算走到，兜底用 `agy -p … --output-format json` 同步等整轮做完，60 秒一到就杀进程，稍长的任务必然被打断、报「不确定」。③ 读会话编号找的是 `session_id` / `sessionId` / `cascadeId`，agy 1.5.18 的字段是 `conversation_id`。④ agy 没登录时先在 stderr 打登录链接、等约 60 秒登录超时才退出 1，只报一句 "refused"。测试替身只测了有桌面版的那条路（G-34）。

@@ -126,11 +126,11 @@ chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messag
 - ChatGPT 作为一个客户端（`agents/src/chatgpt`，id `chatgpt`），会话 id 为 `chatgpt:<会话id>`，回跳目标 `chatgpt-conversation`（交给插件 `focus`，插件不通时用浏览器打开 `https://chatgpt.com/c/<id>`）。
 - `turn complete` 变成一条 completion 事件，侧栏照常弹「新回复」回执；回复全文不截断。
 - `turn start` 变成一条 running 的 session-observation，会话显示「在答」，直到回复完成；ChatGPT 只报一次开始，没有心跳，15 分钟还没完成（多半是标签页关了）就不再算在答。它和回复一样写进 hook 收件箱（ChatGPT 没有直连应用的钩子通道，收件箱是唯一的路）；收件箱只为「自己的通道报回合」的客户端收这类记录（#206 之前一律拒收，「在答」从没显示过）。
-- 对话与审核（#145）：名单里的会话（驿窗经 `open` 开的）算「审核」，其余是常浩自己开的「对话」；两种事件都带 `review`，快照里的 ChatGPT 会话带 `review: true | false`。只读得到 Chrome 里 chatgpt.com 的对话，手机端、Mac 桌面应用看不到。
+- 对话与审核（#145）：名单里的会话（驿窗经 `open` 开的，和常浩指定送审进去的已有对话，#598）算「审核」，其余是常浩自己开的「对话」；两种事件都带 `review`，快照里的 ChatGPT 会话带 `review: true | false`。只读得到 Chrome 里 chatgpt.com 的对话，手机端、Mac 桌面应用看不到。
 - 插件和驿窗断开时（驿窗重启、桥接程序连不上，#544 全表空格 13，插件 0.2.15 起）：这段时间里页面报的「答完」（`turn complete`）和迟到的 `sent`、`opened`（`ok: true`）先暂存在插件后台，最多 20 条、最旧的先丢；连回驿窗、发过 `hello` 后按原来的顺序补报，再让各页重报一遍正在写的状态。插件后台被 Chrome 停掉时暂存跟着丢，那些回信仍靠重读找回。别的消息（快照、标签页名单）不暂存，连回后会重新报。
 - 插件装上、更新或重新加载时（#206）：Chrome 不给已开着的 chatgpt.com 标签页装新内容脚本，旧脚本跟插件断开，这些标签页里的对话就一直报不上来（接力会话由插件新开标签页，不受影响）。所以插件后台在 `runtime.onInstalled` 时给每个已开的 chatgpt.com 标签页补装 `page.js`、`content.js`（要 `scripting` 权限）；同一页面再装一次时，旧的一份先停下、新的一份接手，不重复报；断开的旧脚本发消息出错就自己停下。
 - 新会话在首页发出，ChatGPT 开始回答时地址里还没有会话 id，那次 `turn start` 不带 `conversation`；地址变成 `/c/<id>` 时若仍在生成，插件带上新 id 再报一次 `turn start`，接力才会进入 `working`。
-- 名单 = 驿窗经 `open` 新开过的会话，存 `<数据目录>/chatgpt/watched.json`（1c 的接力会话也在其中，见下）。
+- 名单 = 驿窗经 `open` 新开过的会话，加上送审时常浩指定送进去的已有对话（#598，`watch` 时加进去），存 `<数据目录>/chatgpt/watched.json`（1c 的接力会话也在其中，见下）。
 - 设置 · 智能体插件页有「ChatGPT（Chrome 插件）」一行：登记 host manifest、显示是否连上。
 - 插件版本校验（#493）：驿窗打包时把同一仓库 `src/apps/chrome-extension/manifest.json` 的版本编进去（`platform/src/clients/chatgpt/version.rs`），插件 `hello` 报的版本和它比。一样时设置行写「已连接 · <版本>」；插件旧了，设置行「需要重新加载插件」、「AI 接入」状态章橙色「可用 · 插件要重新加载」；插件新了（驿窗没重装），分别是「需要重装驿窗」「可用 · 驿窗要重装」。这时会话调 `relay_to_chatgpt` 照常发出，回复的 `message` 末尾多一句提醒；连上时日志（`<数据目录>/logs/postpane.log`）写一行。版本是点分数字逐段比，末尾的 0 不算（0.2 等于 0.2.0）；没报版本或认不出的不提示。
 - 两条线程（#440）：插件说的每句话都由这条连接唯一的读线程读出来，回调在读线程上只记账（`Desk::observe`），别的都不做；接着要做的事（转回发起会话、请 ChatGPT 补写末尾格式、核对 PR 当前提交，`Desk::drive`）和通知侧栏（`republish`）都交给另一条线程 `postpane-handoff-driver`，它做事期间又被叫到的合并成再做一次；线程没起来或没了，下次被叫到时重新起，做事时出错不会让线程退出，它不在时由数据线程每次完整快照兜底推进（最迟 30 秒一次）。两条约束：`send` / `open` 要等插件的确认，确认只能由读线程带回，所以读线程不能自己经这条通道发送并等确认；通知侧栏（`Backend::refresh_handoffs` → `projection`）自己也会推进，还要等后台锁，而数据线程可能正拿着这把锁等插件的确认，所以读线程也不能通知侧栏。
@@ -172,7 +172,7 @@ chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messag
 - 回合日志：宿主每收到一条 `turn` 就在 `<数据目录>/chatgpt/turns.jsonl` 记一行 `{at, conversation, phase, messageId, replyChars, promptFingerprint, promptUnreadable, outcome}`，不记回复原文。`outcome`：`taken` 直接记入、`early` 先存着、`caught-up` 绑上后补录、`unused` 没用上（不是审核中的那一轮，或回复是空的）、`unmatched` 这一轮的提问不是驿窗最近送出的那段话（#356）、`evicted` 存满 16 条被挤掉。文件超过 1 MB 改名为 `turns.old.jsonl` 后重新记。回信丢了先查这里：没有那一行，是插件那一侧没报；有那一行，看 `outcome` 就知道宿主为什么没用。
 - 快照 `handoffs` 带未结束的、最近一天失败或结束的，以及到顶还没了结的（不论多久），不带 `brief`；记录一变，宿主当场重发快照，不等下一轮采集。ChatGPT 通道把 `turn start` / `turn complete` / `opened` / `sent`（成功的，含迟到的）告诉宿主（`Channel::listen`），接力当场前进。
 - 新会话放进的 ChatGPT 项目存 `<数据目录>/chatgpt/config.json`：`{"project": "https://chatgpt.com/g/<id>/project"}`，只认这种项目页网址（去掉 `?`、`#` 和末尾 `/`）。在设置 · 智能体插件 ·「ChatGPT（Chrome 插件）」登记后出现「新会话放进项目」一行，粘贴保存；不填就开在 ChatGPT 首页。
-- 名单（`watched.json`）：接力的会话都是驿窗经 `open` 新开的，开好就在名单里，记的是接力标题（`named: true`），不是插件报的标签页标题；它的回信回执也先用接力标题。
+- 名单（`watched.json`）：接力的会话默认是驿窗经 `open` 新开的，开好就在名单里；常浩指定送进的已有对话（#598）在送第一段之前加进名单。两种记的都是接力标题（`named: true`），不是插件报的标签页标题；它的回信回执也先用接力标题。
 
 ### 最新提问读不到（#431）
 
@@ -234,10 +234,11 @@ chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messag
 
 ### 从 Claude 发起：`relay_to_chatgpt`
 
-- 驿窗 MCP 的内置工具，参数 `{title, summary?, brief, risk?, head?, chain?, extra?, launch?}`（`risk`、`head`、`chain`、`extra` 见上面「审核门」）（`summary` 一句话写这一轮做了什么，显示在接力卡时间线上）；MCP 自己补上 `caller`（Claude Code 的 `CLAUDE_CODE_SESSION_ID`）、`cwd`（MCP 进程的目录，就是 Claude 的工作目录）和 `parent`。工具说明写明 brief 要带的六项：任务名与目标、改了什么和为什么、分支和 PR 链接、改动本身（`git diff`，太长写摘要 + 关键片段）、重点看哪里、请 ChatGPT 最后一行写「结论：通过」或「结论：需修改」。
+- 驿窗 MCP 的内置工具，参数 `{title, summary?, brief, risk?, head?, chain?, extra?, conversation?, launch?}`（`risk`、`head`、`chain`、`extra` 见上面「审核门」）（`summary` 一句话写这一轮做了什么，显示在接力卡时间线上）；MCP 自己补上 `caller`（Claude Code 的 `CLAUDE_CODE_SESSION_ID`）、`cwd`（MCP 进程的目录，就是 Claude 的工作目录）和 `parent`。工具说明写明 brief 要带的六项：任务名与目标、改了什么和为什么、分支和 PR 链接、改动本身（`git diff`，太长写摘要 + 关键片段）、重点看哪里、请 ChatGPT 最后一行写「结论：通过」或「结论：需修改」。
 - 宿主只认调用方自己报的会话：`caller.sessionId` 格式合法就用它，不看哪些会话在线，也不按同目录去猜；没有就拒绝。id 过时（`/clear`、续会话后）时照样记在它名下，最坏是「转回 Claude」报这个会话没加载插件，不会送错会话。别的客户端调用一律拒绝。
 - 不受「让智能体整理 HUD」开关管，但 ChatGPT 插件必须连着，否则返回中文原因。登记了 ChatGPT 插件（host manifest 在）时，本机工具通道也会监听，好让这个工具够得着；开着 `hudTools` 或 `agentMessages` 时通道本来就开，这时没登记插件也够得着（工具本身只查通道开没开，#439 审查 P2-05 核实），三项都关才关。
 - 这个会话已有 `open` 的接力：直接把 brief 送进那个 ChatGPT 会话（等插件回话，最多 30 秒），返回 `{handoffId, status: "sent", conversation}`；还在 `opening`：拒绝，等它打开。否则新建一条 `opening`，在后台线程 `open`（带项目），立即返回 `{handoffId, status: "opening"}`；打开后改 `open` 或 `failed`。返回里另有 `message`，一句给 Claude 看的中文。
+- 送进指定的已有对话（#598，常浩 2026-11-29 要求）：默认仍新开；常浩明确要求送进他已有的某个对话时，发起方填 `conversation`（对话链接 `chatgpt.com/c/<id>`、项目里的 `chatgpt.com/g/<项目>/c/<id>`，或对话编号；别的网址、认不出编号的拒收）。新建的 `opening` 接力记下这个对话（`handoffs.json` 的 `named`），后台线程不 `open`，改为先把它加进名单（`watch`）、再 `send` 第一段（照样带「【驿窗送审 <接力号~第几次>】」）；之前在这个对话里听到、还没归属的回合是常浩自己的，丢掉不认。送话按钮没按下（`pressed: false`）记为 `failed`，可在卡上重试；按下与否说不清的照样绑定，回信来了照常认。之后各轮和新开的一样在这个对话里往返，审核门的规则不变。拒收两种：别的会话的接力正在用或正打开进这个对话；这个会话的接力还在另一个对话里进行（先 `relay_end`）。这个会话的接力本来就在这个对话里，照常续送。接力结束不关这个对话的标签页（#542 只关驿窗新开的），这个对话留在名单里，之后在侧栏算「审核」。
 - 单条文字超过 768 KB 拒绝（Chrome 发往插件一帧不能超过 1 MB，超了会断开插件）。
 
 ### 智能体列出与结束接力：`relay_list`、`relay_end`（#439）

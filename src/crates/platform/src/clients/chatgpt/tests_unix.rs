@@ -421,3 +421,31 @@ fn failure_reasons_explain_the_next_action_without_raw_codes() {
         assert!(!text.contains(reason), "{reason}: {text}");
     }
 }
+
+/// #598: a conversation the person named goes on the watched list, under
+/// the review's name, kept and told to the extension at once.
+#[test]
+fn a_conversation_the_person_named_is_watched() {
+    let temp = tempfile::Builder::new().prefix("").tempdir().unwrap();
+    let data = temp.path().join("d");
+    let _one = one_channel();
+    let channel = Arc::new(Channel::start(data.clone()).unwrap());
+    let mut extension = connect(&data);
+    assert_eq!(next(&mut extension)["type"], "watch");
+    assert!(channel.watch("../x", "规划").is_err());
+    channel.watch("6a2f-mine", "思维评审｜规划").unwrap();
+    assert_eq!(
+        next(&mut extension),
+        json!({"type":"watch","conversations":["6a2f-mine"]})
+    );
+    let kept = load_watched(&data);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].title.as_str(), kept[0].named),
+        ("思维评审｜规划", true)
+    );
+    // Watched already: told again, kept once.
+    channel.watch("6a2f-mine", "思维评审｜规划").unwrap();
+    assert_eq!(next(&mut extension)["type"], "watch");
+    assert_eq!(load_watched(&data).len(), 1);
+}
