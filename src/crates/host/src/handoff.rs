@@ -729,6 +729,7 @@ impl Desk {
                 return Err(guard::chain_busy(&e.chain, &e.id));
             }
         }
+        let named = self.named_for(session, &title, rule, earlier.as_ref().map(|e| &*e.id))?;
         let carried = earlier.as_ref().map_or(0, |earlier| earlier.period);
         let limit = self.review_limit();
         let past = carried >= limit;
@@ -777,7 +778,7 @@ impl Desk {
                 book.set_head(&handoff.id, head.as_deref());
             }
             book.set_limit(&handoff.id, limit);
-            named::set(book, &handoff.id, rule.conversation.as_deref());
+            named::set(book, &handoff.id, named.as_deref());
             if let Some(reason) = extra.filter(|_| past) {
                 book.allow_extra(&handoff.id, reason, now);
             }
@@ -1939,7 +1940,7 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
                 "Sent into this session's ChatGPT review conversation. "
             )
         )
-    } else if rule.conversation.is_some() {
+    } else if named::went_named(app, &answer) {
         format!("{}{gate}", named::going_in())
     } else {
         format!(

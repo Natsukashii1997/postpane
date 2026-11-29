@@ -289,3 +289,118 @@ fn a_conversation_the_person_named_stays_theirs_once_watched() {
         Ok("6b0c1b82-ecf0-83ec-b551-1f6d49c9e509")
     );
 }
+
+/// A review that went into the person's conversation, answered and ended.
+fn named_and_ended(desk: &Desk, lines: &Fake, rule: Rule, title: &str) -> Handoff {
+    let Started::Opening { handoff, project } = desk
+        .start_ruled(
+            lines,
+            "s1",
+            Some("/w"),
+            title,
+            None,
+            "规划",
+            false,
+            &rule,
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("opening");
+    };
+    desk.open(lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    desk.observe(&answered("c-mine", "还差\n审查出口：返修\n结论：需修改"), 3);
+    assert!(desk.change(|book| book.end(&handoff.id, 4)));
+    desk.lock().get(&handoff.id).cloned().unwrap()
+}
+
+#[test]
+fn a_new_handoff_of_the_same_review_goes_on_in_the_conversation_named() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        conversation: Some("c-mine".into()),
+        ..Rule::default()
+    };
+    named_and_ended(&desk, &lines, rule, "思维评审｜规划");
+    // The same session hands the same review over again, naming nothing
+    // (past its cap, or ended meanwhile): into the same conversation.
+    let Started::Opening { handoff, project } = desk
+        .start(
+            &lines,
+            "s1",
+            Some("/w"),
+            "思维评审｜规划",
+            None,
+            "v6",
+            false,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    assert_eq!(handoff.named.as_deref(), Some("c-mine"));
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "v6", project.as_deref(), || 6)
+            .unwrap(),
+        "c-mine"
+    );
+    assert!(desk.change(|book| book.end(&handoff.id, 7)));
+    // Another review of the session opens a conversation of its own.
+    let Started::Opening { handoff, .. } = desk
+        .start(
+            &lines,
+            "s1",
+            Some("/w"),
+            "思维评审｜别的",
+            None,
+            "另一件",
+            false,
+            7,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    assert_eq!(handoff.named, None);
+}
+
+#[test]
+fn a_review_chain_goes_on_in_the_conversation_named_from_another_session() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        conversation: Some("c-mine".into()),
+        risk: Some("L2".into()),
+        ..Rule::default()
+    };
+    let first = named_and_ended(&desk, &lines, rule, "修登录");
+    let chain = first
+        .gate
+        .chain
+        .clone()
+        .expect("an engineering review has a chain");
+    let rule = Rule {
+        chain: Some(chain),
+        ..Rule::default()
+    };
+    let Started::Opening { handoff, .. } = desk
+        .start_ruled(
+            &lines,
+            "s2",
+            Some("/w"),
+            "修登录",
+            None,
+            "拆单续审",
+            false,
+            &rule,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff on the chain");
+    };
+    assert_eq!(handoff.named.as_deref(), Some("c-mine"));
+}

@@ -171,7 +171,47 @@ pub(super) fn set(book: &mut Book, id: &str, conversation: Option<&str>) {
     }
 }
 
+/// Whether the handoff `relay_to_chatgpt` began goes into a conversation
+/// of the person's, named now or before (#600).
+pub(crate) fn went_named(app: &tauri::AppHandle, answer: &Value) -> bool {
+    use tauri::Manager;
+    let id = answer["handoffId"].as_str().unwrap_or("");
+    let desk = app.try_state::<Desk>();
+    desk.is_some_and(|desk| desk.lock().get(id).is_some_and(|h| h.named.is_some()))
+}
+
 impl Desk {
+    /// The conversation a new handoff goes into: the one named now; else
+    /// the one the review it goes on from went into at the person's word
+    /// (#600): the review chain's or pull request's last handoff
+    /// (`earlier`), or the session's last of the same title. A new handoff
+    /// of the same review, past its cap or ended meanwhile, stays in their
+    /// conversation, though its agent names it no more.
+    pub(super) fn named_for(
+        &self,
+        session: &str,
+        title: &str,
+        rule: &super::Rule,
+        earlier: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        if let Some(named) = &rule.conversation {
+            return Ok(Some(named.clone()));
+        }
+        let named = {
+            let book = self.lock();
+            let mine = || {
+                let mut mine = book.list.iter().rev();
+                mine.find(|h| h.claude_session == session && h.title == title)
+            };
+            let from = earlier.and_then(|id| book.get(id)).or_else(mine);
+            from.and_then(|h| h.named.clone())
+        };
+        if named.is_some() {
+            self.named_free(session, named.as_deref())?;
+        }
+        Ok(named)
+    }
+
     /// Whether `session` may have its review go into `conversation`: not
     /// while another review is in it, or opening into it; nor while the
     /// session's own review goes on in another conversation (it is ended
