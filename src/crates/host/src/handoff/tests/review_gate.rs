@@ -767,6 +767,47 @@ fn an_engineering_review_short_of_evidence_pauses_then_goes_again() {
 /// that one needs the person's word after it too.
 #[test]
 fn leave_for_one_capped_chain_does_not_settle_another_capped_here() {
+    // B goes on on its pull request, or (#587 review round 2) on another
+    // one named by its chain: the same leave either way.
+    leave_for_one_capped_chain_only(&|desk, lines, extra, now| {
+        ruled(desk, lines, "s4", "L2", Some(extra), now)
+    });
+    leave_for_one_capped_chain_only(&|desk, lines, extra, now| {
+        let chain = desk
+            .lock()
+            .list
+            .iter()
+            .find(|h| h.claude_session == "s1")
+            .and_then(|h| h.gate.chain.clone())
+            .expect("B has a chain");
+        let pr = "natsukashii1997/dt-sandbox#5";
+        lines.heads.borrow_mut().insert(pr.into(), Ok(HEAD.into()));
+        let rule = Rule {
+            risk: Some("L2".into()),
+            extra: Some(extra.into()),
+            chain: Some(chain),
+            ..Rule::default()
+        };
+        let brief = format!(
+            "PR：https://github.com/Natsukashii1997/dt-sandbox/pull/5\nhead_sha {HEAD}\n拆单（{now}）"
+        );
+        desk.start_ruled(
+            lines,
+            "s4",
+            Some("/w"),
+            "dt-sandbox｜SBX-8 原子写入",
+            None,
+            &brief,
+            false,
+            &rule,
+            now,
+        )
+    });
+}
+
+type GoOn = dyn Fn(&Desk, &Fake, &str, i64) -> Result<Started, String>;
+
+fn leave_for_one_capped_chain_only(go_on: &GoOn) {
     let (_temp, desk) = desk();
     let lines = Fake::default();
     // Chain B, here in /w, reaches its cap at 7.
@@ -796,7 +837,7 @@ fn leave_for_one_capped_chain_does_not_settle_another_capped_here() {
     // request: the person spoke after B went back, before A did — B's
     // leave only.
     *lines.opener.borrow_mut() = Some((Opener::Person, 9));
-    let refused = ruled(&desk, &lines, "s4", "L2", Some("常浩授权继续"), 12);
+    let refused = go_on(&desk, &lines, "常浩授权继续", 12);
     assert!(
         refused
             .as_ref()
@@ -806,5 +847,6 @@ fn leave_for_one_capped_chain_does_not_settle_another_capped_here() {
     );
     // Once the person speaks after A went back, B goes on.
     *lines.opener.borrow_mut() = Some((Opener::Person, 11));
-    assert!(ruled(&desk, &lines, "s4", "L2", Some("常浩授权继续"), 13).is_ok());
+    let went = go_on(&desk, &lines, "常浩授权继续", 13);
+    assert!(went.is_ok(), "{:?}", went.err());
 }
