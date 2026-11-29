@@ -193,6 +193,13 @@
       // The last chunk may still be rendering when the stop button goes away.
       setTimeout(() => {
         if (page.streaming(document)) return;
+        // Scrolled away from the end (#544), the last reply drawn is an
+        // older turn's. One PostPane waits on is drawn by going to the end,
+        // and told when it is; Changhao's own turn is left where he reads.
+        if (page.behind(document)) {
+          if (expecting) page.reveal(document);
+          return;
+        }
         const reply = page.lastReply(document);
         if (!reply || (reply.messageId && reply.messageId === reported)) return;
         // An empty reply is ChatGPT's placeholder, and one that changed since
@@ -308,6 +315,23 @@
         });
         return false;
       }
+      // Scrolled away from the conversation's end (#544): the reply read as
+      // the newest is an older turn's. Brought to its end, a tab in front
+      // draws it at once and is asked again shortly (`loaded: false`); one
+      // in the background draws nothing new and is put in front (`undrawn`).
+      if (page.behind(document)) {
+        page.reveal(document);
+        const away = document.visibilityState === "hidden";
+        reply({
+          ok: true,
+          streaming: page.streaming(document),
+          told: false,
+          loaded: away,
+          ...(away && { undrawn: true }),
+          ...missing,
+        });
+        return false;
+      }
       setTimeout(() => {
         const now = page.lastReply(document);
         const told =
@@ -354,7 +378,11 @@
     // more than one, none taken. See `PostPanePage.marked`.
     if (command.op === "asked") {
       const here = page.conversationId(location.href) === command.conversation;
-      const loaded = here && page.hasPrompt(document);
+      // Scrolled away from the end (#544), words newer than every turn
+      // drawn are not in the page: brought to it, asked again shortly.
+      const away = here && page.behind(document);
+      if (away) page.reveal(document);
+      const loaded = here && !away && page.hasPrompt(document);
       const found = loaded
         ? page.marked(document, command.request, command.after)
         : { marked: [], anchored: false, unreadable: false };

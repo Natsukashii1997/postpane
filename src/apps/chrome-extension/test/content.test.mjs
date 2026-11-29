@@ -1233,6 +1233,124 @@ test("an answer held only in the hidden copy is not told, and the page scrolls t
   );
 });
 
+// #544 (2026-11-29 21:40, conversation 6b0c2215): a tab scrolled away from
+// the conversation's end. ChatGPT draws only the turns near the view and
+// keeps no hidden copy in a tab that saw the turns come in, so the newest
+// turn is not in the page at all: the last drawn reply, an older round's,
+// was told as the answer and PostPane waited for one that never came.
+// `scrolledUp` draws only the first turn with room below it for the rest;
+// ChatGPT's own scroll-to-bottom button draws the end again, with the
+// newest turn (m9, or `window.newest`). Scrolling the box by hand does not: the page puts it
+// back (seen on chatgpt.com 2026-11-30).
+const scrolledUp = () => {
+  const main = document.querySelector("main");
+  main.style.cssText = "height:200px;overflow-y:auto";
+  const later = [...main.children].slice(1);
+  for (const node of later) node.remove();
+  const room = document.createElement("div");
+  room.style.height = "3000px";
+  main.append(room);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "group/scroll-to-bottom";
+  button.setAttribute("aria-label", "滚动到底部");
+  button.addEventListener("click", () => {
+    window.toEnd = (window.toEnd ?? 0) + 1;
+    room.remove();
+    main.append(...later);
+    main.insertAdjacentHTML(
+      "beforeend",
+      window.newest ??
+        '<div data-chatgpt-search-unit-key="t9:0:user"><div data-user-message-bubble="true">第三轮复审</div></div>' +
+          '<div data-chatgpt-search-unit-key="t9:2:assistant" data-chatgpt-search-message-ids="m9 m9"><p data-d-component="text">第三轮结论：通过</p></div>',
+    );
+    main.scrollTop = main.scrollHeight;
+  });
+  document.body.append(button);
+};
+
+test("asked to read again away from the conversation's end, the tab goes to its end before telling a reply", async () => {
+  const page = await open(scrolledUp);
+  assert.deepEqual(await reread(page), {
+    ok: true,
+    streaming: false,
+    told: false,
+    loaded: false,
+  });
+  assert.equal(await page.evaluate(() => window.toEnd), 1);
+  assert.equal(
+    (await turns(page)).filter((m) => m.phase === "complete").length,
+    0,
+  );
+  // Asked again shortly (`loaded: false`), the newest turn is there.
+  assert.equal((await reread(page)).told, true);
+  const done = (await turns(page)).filter((m) => m.phase === "complete");
+  assert.deepEqual(
+    done.map((m) => m.messageId),
+    ["m9"],
+  );
+  assert.equal(done[0].prompt, "第三轮复审");
+});
+
+test("a background tab away from the conversation's end asks to be put in front", async () => {
+  const page = await open(
+    `Object.defineProperty(document, "visibilityState", { get: () => "hidden" });
+    (${scrolledUp})();`,
+  );
+  assert.deepEqual(await reread(page), {
+    ok: true,
+    streaming: false,
+    told: false,
+    loaded: true,
+    undrawn: true,
+  });
+  assert.equal(
+    (await turns(page)).filter((m) => m.phase === "complete").length,
+    0,
+  );
+});
+
+test("an answer ending while the page is scrolled up is not told as an older turn's reply", async () => {
+  const page = await open();
+  await page.evaluate(async (scrolledUp) => {
+    const slot = document.getElementById("slot");
+    slot.type = "button";
+    slot.setAttribute("aria-label", "停止");
+    await new Promise((r) => setTimeout(r, 900));
+    // Changhao scrolls up to read while it is written.
+    new Function(`(${scrolledUp})()`)();
+    await new Promise((r) => setTimeout(r, 900));
+    slot.type = "submit";
+    slot.setAttribute("aria-label", "发送");
+  }, scrolledUp.toString());
+  await page.waitForTimeout(2500);
+  const done = (await turns(page)).filter((m) => m.phase === "complete");
+  assert.deepEqual(
+    done.map((m) => m.messageId),
+    ["m9"],
+  );
+});
+
+// #544, the same view (同类): words PostPane sent, newer than every turn
+// drawn, are not in the page; read as not there, they would be sent again.
+test("asked whether words are there away from the conversation's end, the tab goes to its end first", async () => {
+  const page = await open(
+    `window.newest = ${JSON.stringify(prompt(9, "【驿窗送审 h1~send9】\n第三轮"))};
+    (${scrolledUp})();`,
+  );
+  const conversation = await page.evaluate(
+    () => location.href.split("/c/")[1] ?? null,
+  );
+  const first = await ask(page, { conversation, request: "h1~send9" });
+  assert.equal(first.loaded, false);
+  assert.equal(first.there, false);
+  assert.equal(await page.evaluate(() => window.toEnd), 1);
+  const again = await ask(page, { conversation, request: "h1~send9" });
+  assert.equal(again.loaded, true);
+  assert.equal(again.there, true);
+  assert.equal(again.promptId, "p9");
+});
+
 // #526 (owner 2026-11-24 「12改」): an answer stopped before a word of it
 // was written ends no turn PostPane hears of, and held words back 30
 // minutes. Read twice 2 s apart, nothing after the newest prompt but an
