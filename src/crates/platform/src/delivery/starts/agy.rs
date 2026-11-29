@@ -116,8 +116,8 @@ impl SessionStarts {
 }
 
 /// Saves how a start through `agy` ended, then removes its stream, which
-/// holds the whole turn. One whose outcome could not be saved stays for the
-/// next start to read.
+/// holds the whole turn, once the outcome that stands is known (started or
+/// rejected). One still uncertain, or not saved, stays for the next start.
 fn record(receipts: &Path, log: &Path, request_id: &str, settled: Settled) -> Result<StartReceipt> {
     let ended = outcome(request_id, settled);
     let receipt = match &ended {
@@ -130,7 +130,15 @@ fn record(receipts: &Path, log: &Path, request_id: &str, settled: Settled) -> Re
         },
     };
     match super::start::settle(receipts, receipt) {
-        Ok(_) => drop(fs::remove_file(log)),
+        // Only a known outcome lets the stream go: an uncertain start may
+        // have made a conversation, and its stream is what stops the same
+        // request starting another if the receipt is lost.
+        Ok(saved) => {
+            let saved = serde_json::to_value(&saved).unwrap_or_default();
+            if known_outcome(&saved).is_some() {
+                let _ = fs::remove_file(log);
+            }
+        }
         Err(error) => {
             agent_hud_core::note!("An Antigravity start's receipt could not be saved: {error}")
         }
@@ -387,6 +395,7 @@ mod tests {
         let receipt = &read_json(&key)["receipt"];
         assert_eq!(receipt["state"], "uncertain");
         assert!(receipt["sessionId"].is_null());
+        assert!(log.exists(), "an uncertain start keeps its stream");
         // Quiet past FOLLOWED_FOR: stopped to free the computer, still uncertain.
         let (_temp, receipts, key, log) = left_uncertain("");
         let (quiet, stopped) = agy(true);
@@ -395,7 +404,7 @@ mod tests {
         let receipt = &read_json(&key)["receipt"];
         assert_eq!(receipt["state"], "uncertain");
         assert!(receipt["reason"].as_str().unwrap().contains("10 minutes"));
-        assert!(!log.exists());
+        assert!(log.exists(), "an uncertain start keeps its stream");
     }
 
     #[test]
@@ -666,6 +675,35 @@ mod tests {
         assert!(panicked.is_err());
         let _starts = fixture.starts();
         assert_eq!(read_json(&key)["receipt"]["sessionId"], ID, "free again");
+    }
+
+    /// An `agy` that ended or failed naming nothing may still have made a
+    /// conversation: its uncertain receipt is saved and its stream kept, so
+    /// that if the receipt is lost the same request still starts no other.
+    #[test]
+    fn an_uncertain_outcome_keeps_its_stream_after_the_receipt_is_saved() {
+        let failed = r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"backend unavailable"}}"#;
+        for printed in ["", failed] {
+            let (fixture, ended) = start(printed, !printed.is_empty());
+            assert_eq!(ended.unwrap().state, "uncertain");
+            let log = fixture.root.join(format!("agy-starts/{REQUEST}.ndjson"));
+            assert!(log.exists(), "{printed:?}: kept");
+            // The receipt is lost; the same request comes again.
+            let key = super::super::start::receipt_path(
+                &fixture.receipts(),
+                Provider::Antigravity,
+                REQUEST,
+            );
+            fs::remove_file(&key).unwrap();
+            let (fixture, again) = start_in(fixture, "", false);
+            assert_eq!(again.unwrap().state, "uncertain");
+            assert_eq!(
+                fixture.fake.calls.lock().unwrap().len(),
+                1,
+                "{printed:?}: no second agy"
+            );
+            assert!(log.exists());
+        }
     }
 
     #[test]
