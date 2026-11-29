@@ -1897,7 +1897,7 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         doer,
         chain: params["chain"].as_str().map(str::to_owned),
         head: params["head"].as_str().map(str::to_owned),
-        conversation: named::of_params(params)?,
+        conversation: named::of_params(params, |n| named::known_in(app, n))?,
     };
     // Sent or refused alike, the extension may not be this app's (#493).
     let note = super::chatgpt::version_note(app);
