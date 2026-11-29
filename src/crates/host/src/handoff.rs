@@ -729,7 +729,8 @@ impl Desk {
                 return Err(guard::chain_busy(&e.chain, &e.id));
             }
         }
-        let named = self.named_for(session, &title, rule, earlier.as_ref().map(|e| &*e.id))?;
+        let from = earlier.as_ref().map(|e| &*e.id);
+        let named = self.named_for(session, cwd, &title, rule, from)?;
         let carried = earlier.as_ref().map_or(0, |earlier| earlier.period);
         let limit = self.review_limit();
         let past = carried >= limit;
