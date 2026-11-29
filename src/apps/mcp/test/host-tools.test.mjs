@@ -376,6 +376,39 @@ test("relay_to_chatgpt passes on the code a swipe's words carry", async () => {
   }
 });
 
+test("relay_to_chatgpt passes on the conversation the person named (#598)", async () => {
+  const fake = engine("relay-named", [tool]);
+  const client = await connect(fake.file, {
+    CLAUDE_CODE_SESSION_ID: "session-9",
+  });
+  try {
+    const { tools } = await client.listTools();
+    const listed = tools.find((item) => item.name === "relay_to_chatgpt");
+    assert.ok(
+      listed.inputSchema.properties.conversation,
+      "an optional conversation",
+    );
+    assert.ok(!listed.inputSchema.required.includes("conversation"));
+    await client.callTool({
+      name: "relay_to_chatgpt",
+      arguments: {
+        title: "t",
+        brief: "b",
+        conversation: "https://chatgpt.com/c/6a2f9c1e-0b7d",
+      },
+    });
+    const call = fake
+      .requests()
+      .find((request) => request.method === "relay_to_chatgpt");
+    assert.equal(
+      call.params.conversation,
+      "https://chatgpt.com/c/6a2f9c1e-0b7d",
+    );
+  } finally {
+    await client.close();
+  }
+});
+
 test("relay_to_chatgpt without a caller leaves it to the app, and says in Chinese when the app cannot take it", async () => {
   const fake = engine("relay-nobody", [tool]);
   const client = await connect(fake.file);

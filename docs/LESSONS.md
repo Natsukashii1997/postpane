@@ -740,3 +740,11 @@
 - 正确做法：要通知会话的事，单独记一步（`Work`，`by_auto`）再打标记（`Book::corrected`），不借已有的送审、回信、补格式步；改会被拿来比对的步骤文字之前，先搜 `held_to`、`answers` 用的是哪一步。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-28-544-finish/`（`full-test.log`）；`src/crates/host/src/handoff/tests/corrected.rs` 锁住「更正之后通过的回信照常收」。
 - 升级：〔机检〕测试 `late_word_the_words_went_in_is_told_and_their_answer_may_pass` 会在标记再打回送审步时失败。
+
+## L-93 `match self.lock()…` 的锁要等整个 match 结束才放，分支里再送话就一直占着账本锁，全量测试偶发卡死（2026-11-29）
+
+- 现象：#598 在 `Desk::open` 里写 `match self.lock().get(id).and_then(|h| h.named.clone()) { Some(c) => 送进指定对话, None => lines.open(…) }`。单跑 `cargo test -p agent-hud-host handoff::` 300 条全过；`pnpm test` 全量里 `opening::ending_waits_for_the_conversation_to_open` 一直「running for over 60 seconds」，十几分钟不动。
+- 根因：Rust 里 `match` 判断式中的临时值（这里是 `MutexGuard`）活到整个 `match` 结束。两个分支里送话、开会话都在占着账本锁时进行，另一线程要结束这张接力、读账本就等死；单跑时线程先后碰巧错开才没撞上。
+- 正确做法：先 `let x = self.lock()…;` 单独一行取出要的值，再 `match x`；分支里只做不再取锁的纯判断时（如 `end.rs` `end_one`）才可以直接 `match self.lock()`。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-29-598-relay-into-conversation/`（`test-hang.log`）；修复提交 `e3f9e6f`。
+- 升级：〔提醒〕未升级：现有测试 `ending_waits_for_the_conversation_to_open` 在全量里能撞出来，但看时机；全仓 `match self.lock()` 只剩 `end.rs` 一处且安全，没加规则检查。

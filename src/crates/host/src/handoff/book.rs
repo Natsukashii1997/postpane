@@ -351,6 +351,9 @@ pub struct Handoff {
     /// The steps whose trouble the session was told of (#318), by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<usize>,
+    /// The person's own conversation it went into, not one it opened (#598).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -695,6 +698,7 @@ impl Book {
             waking_since: None,
             gate: Gate::default(),
             told: vec![],
+            named: None,
         };
         self.list.push(handoff.clone());
         self.trim();
