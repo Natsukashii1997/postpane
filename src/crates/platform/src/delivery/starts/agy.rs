@@ -7,6 +7,9 @@ use super::*;
 use agent_hud_core::l10n;
 use std::time::Instant;
 
+mod recover;
+use recover::following;
+
 /// How long a start waits for `agy` to name its conversation.
 #[cfg(not(test))]
 const NAMED_WITHIN: Duration = Duration::from_secs(20);
@@ -57,7 +60,14 @@ impl SessionStarts {
         private_dir(&logs)?;
         prune(&logs);
         let log = logs.join(format!("{}.ndjson", request.request_id));
-        let _ = fs::remove_file(&log);
+        // A stream left for this request may name a conversation an earlier
+        // try made, its receipt lost: it is kept, and nothing starts again.
+        if fs::symlink_metadata(&log).is_ok() {
+            return Ok(unsettled(
+                &request.request_id,
+                "an earlier agy stream for this request is kept; not started again".into(),
+            ));
+        }
         let plan = self.plan(
             executable,
             vec![
@@ -74,7 +84,11 @@ impl SessionStarts {
             // completed when `agy` names its conversation.
             let receipts = self.receipts.clone();
             let request_id = request.request_id.clone();
-            std::thread::spawn(move || follow(process, &log, &receipts, &request_id));
+            following().push(request_id.clone());
+            std::thread::spawn(move || {
+                follow(process, &log, &receipts, &request_id);
+                following().retain(|id| id != &request_id);
+            });
             return Ok(unsettled(
                 &request.request_id,
                 "agy has not named its conversation yet; still following it".into(),
@@ -85,55 +99,6 @@ impl SessionStarts {
 
     fn agy_logs(&self) -> PathBuf {
         self.config.task_root.with_file_name("agy-starts")
-    }
-
-    /// After a restart, nothing follows the starts a quit left uncertain: a
-    /// stream that has since named its conversation completes its start, and
-    /// streams of settled starts are removed. Others stay until `agy` names
-    /// one or `KEPT_FOR` passes. A stream that asked to sign in stays
-    /// uncertain, saying so: the `agy` that printed it may still run, and
-    /// nothing here can stop it or see it end.
-    pub(super) fn recover_agy_starts(&self) {
-        for entry in fs::read_dir(self.agy_logs())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("ndjson") {
-                continue;
-            }
-            let Some(request_id) = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .filter(|id| valid_uuid(id))
-            else {
-                continue;
-            };
-            let key = super::start::receipt_path(&self.receipts, Provider::Antigravity, request_id);
-            let saved = &read_json(&key)["receipt"];
-            if saved["requestId"] != request_id
-                || saved["provider"] != serde_json::json!(Provider::Antigravity)
-            {
-                continue;
-            }
-            if saved["state"] != "uncertain" {
-                let _ = fs::remove_file(&path);
-                continue;
-            }
-            match heard(&fs::read_to_string(&path).unwrap_or_default()) {
-                Heard::Started(id) => {
-                    let _ = record(&self.receipts, &path, request_id, Settled::Named(id));
-                }
-                Heard::NeedsLogin => {
-                    let reason = "agy asked to sign in before Agent HUD quit; whether it made a \
-                                  conversation cannot be confirmed";
-                    let _ =
-                        super::start::settle(&self.receipts, unsettled(request_id, reason.into()));
-                }
-                Heard::Nothing | Heard::Failed(_) => {}
-            }
-        }
     }
 }
 
@@ -308,7 +273,13 @@ mod tests {
     /// A start through a fake `agy` that prints `printed` and is still
     /// running or has ended.
     fn start(printed: &str, running: bool) -> (StartFixture, Result<StartReceipt>) {
-        let fixture = StartFixture::new();
+        start_in(StartFixture::new(), printed, running)
+    }
+    fn start_in(
+        fixture: StartFixture,
+        printed: &str,
+        running: bool,
+    ) -> (StartFixture, Result<StartReceipt>) {
         *fixture.fake.agy.lock().unwrap() = (printed.into(), running);
         let mut config = fixture.config();
         config.antigravity_executable = Some(fixture.root.join("bin/agy"));
@@ -328,9 +299,12 @@ mod tests {
     }
     /// The uncertain receipt `start` saves first, under request `REQUEST`.
     fn intent(receipts: &Path) -> PathBuf {
+        intent_for(receipts, REQUEST)
+    }
+    fn intent_for(receipts: &Path, request_id: &str) -> PathBuf {
         private_dir(receipts).unwrap();
-        let receipt = unsettled(REQUEST, Failure::AcceptanceUncertain.to_string());
-        let key = super::super::start::receipt_path(receipts, Provider::Antigravity, REQUEST);
+        let receipt = unsettled(request_id, Failure::AcceptanceUncertain.to_string());
+        let key = super::super::start::receipt_path(receipts, Provider::Antigravity, request_id);
         atomic_json(
             &key,
             &serde_json::json!({"fingerprint": "f", "receipt": receipt}),
@@ -518,6 +492,82 @@ mod tests {
         follow(agy(true).0, &log, &receipts, REQUEST);
         assert_eq!(read_json(&key)["receipt"]["sessionId"], ID);
         assert!(!log.exists());
+    }
+
+    /// An earlier try's stream outlived its receipt: the same request comes
+    /// again, and the stream that may name its conversation is kept, no
+    /// second `agy` started.
+    #[test]
+    fn an_orphaned_agy_stream_prevents_a_duplicate_start() {
+        let fixture = StartFixture::new();
+        let logs = fixture.root.join("agy-starts");
+        private_dir(&logs).unwrap();
+        let log = logs.join(format!("{REQUEST}.ndjson"));
+        let named = format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#);
+        fs::write(&log, &named).unwrap();
+        let (fixture, started) = start_in(fixture, "", true);
+        let receipt = started.unwrap();
+        assert_eq!(
+            (receipt.state.as_str(), receipt.session_id),
+            ("uncertain", None)
+        );
+        assert!(
+            fixture.fake.calls.lock().unwrap().is_empty(),
+            "agy not started"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), named);
+    }
+
+    /// A receipt whose outcome is not one this knows (no state, an unknown
+    /// one, started without a session): its stream is kept.
+    #[test]
+    fn after_a_restart_a_receipt_with_no_known_outcome_keeps_its_stream() {
+        let fixture = StartFixture::new();
+        let key = intent(&fixture.receipts());
+        let logs = fixture.root.join("agy-starts");
+        private_dir(&logs).unwrap();
+        let log = logs.join(format!("{REQUEST}.ndjson"));
+        let named = format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#);
+        for state in [Value::Null, "queued".into(), "started".into()] {
+            let mut saved = read_json(&key);
+            saved["receipt"]["state"] = state.clone();
+            atomic_json(&key, &saved).unwrap();
+            fs::write(&log, &named).unwrap();
+            let _starts = fixture.starts();
+            assert!(log.exists(), "{state}");
+            assert_eq!(read_json(&key)["receipt"]["state"], state);
+        }
+        // Rejected is known: its stream goes.
+        let mut saved = read_json(&key);
+        saved["receipt"]["state"] = "rejected".into();
+        atomic_json(&key, &saved).unwrap();
+        let _starts = fixture.starts();
+        assert!(!log.exists());
+    }
+
+    /// A stream this process still follows is the follower's to settle.
+    #[test]
+    fn a_recovery_leaves_a_followed_stream_alone() {
+        // Its own request: the list is shared with tests running beside it.
+        const FOLLOWED: &str = "7d2f6c1e-8a3b-4c5d-9e0f-1a2b3c4d5e6f";
+        let fixture = StartFixture::new();
+        let key = intent_for(&fixture.receipts(), FOLLOWED);
+        let logs = fixture.root.join("agy-starts");
+        private_dir(&logs).unwrap();
+        let log = logs.join(format!("{FOLLOWED}.ndjson"));
+        fs::write(
+            &log,
+            format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#),
+        )
+        .unwrap();
+        following().push(FOLLOWED.into());
+        let _starts = fixture.starts();
+        following().retain(|id| id != FOLLOWED);
+        assert!(log.exists());
+        assert_eq!(read_json(&key)["receipt"]["state"], "uncertain");
+        // Once it is no longer followed, a recovery completes it.
+        let _starts = fixture.starts();
+        assert_eq!(read_json(&key)["receipt"]["sessionId"], ID);
     }
 
     #[test]
