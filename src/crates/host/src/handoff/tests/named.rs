@@ -404,3 +404,90 @@ fn a_review_chain_goes_on_in_the_conversation_named_from_another_session() {
     };
     assert_eq!(handoff.named.as_deref(), Some("c-mine"));
 }
+
+/// A 思维评审 in `cwd` from `session` into the person's conversation,
+/// answered and ended.
+fn thinking_named(desk: &Desk, lines: &Fake, session: &str, cwd: &str) {
+    let rule = Rule {
+        conversation: Some("c-mine".into()),
+        ..Rule::default()
+    };
+    let Started::Opening { handoff, project } = desk
+        .start_ruled(
+            lines,
+            session,
+            Some(cwd),
+            "思维评审｜规划",
+            None,
+            "规划",
+            false,
+            &rule,
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("opening");
+    };
+    desk.open(lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    desk.observe(
+        &answered("c-mine", "还差\n评审出口：继续深化\n结论：需修改"),
+        3,
+    );
+    assert!(desk.change(|book| book.end(&handoff.id, 4)));
+}
+
+/// What a new handoff of `title` from `session` in `cwd` goes into.
+fn named_next(desk: &Desk, lines: &Fake, session: &str, cwd: &str, title: &str) -> Option<String> {
+    let Started::Opening { handoff, .. } = desk
+        .start(lines, session, Some(cwd), title, None, "续审", false, 5)
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    handoff.named
+}
+
+#[test]
+fn a_thinking_review_goes_on_in_the_conversation_named_from_another_session() {
+    // #604: a 思维评审 has no chain; another session of the same project
+    // (a handover's, a worktree's, the session's id changed) goes on in it.
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    thinking_named(&desk, &lines, "s1", "/p/niuma");
+    assert_eq!(
+        named_next(
+            &desk,
+            &lines,
+            "s2",
+            "/p/niuma/.claude/worktrees/x",
+            "思维评审｜规划"
+        )
+        .as_deref(),
+        Some("c-mine")
+    );
+}
+
+#[test]
+fn a_thinking_review_of_another_project_or_name_opens_its_own() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    thinking_named(&desk, &lines, "s1", "/p/niuma");
+    assert_eq!(
+        named_next(&desk, &lines, "s2", "/p/other", "思维评审｜规划"),
+        None
+    );
+    assert_eq!(
+        named_next(&desk, &lines, "s3", "/p/niuma", "思维评审｜别的"),
+        None
+    );
+}
+
+#[test]
+fn a_project_is_its_folder_whatever_worktree() {
+    use crate::handoff::named::project_of;
+    assert_eq!(project_of("/p/niuma/.claude/worktrees/x"), "/p/niuma");
+    assert_eq!(project_of("/p/niuma/.claude/worktrees/x/sub"), "/p/niuma");
+    assert_eq!(project_of("/p/niuma/"), "/p/niuma");
+    assert_eq!(project_of("/p/niuma"), "/p/niuma");
+}
