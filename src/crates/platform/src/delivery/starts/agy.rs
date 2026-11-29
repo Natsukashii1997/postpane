@@ -8,7 +8,7 @@ use agent_hud_core::l10n;
 use std::time::Instant;
 
 mod recover;
-use recover::following;
+use recover::{known_outcome, prune, Claim};
 
 /// How long a start waits for `agy` to name its conversation.
 #[cfg(not(test))]
@@ -21,7 +21,8 @@ const NAMED_WITHIN: Duration = Duration::from_millis(300);
 const FOLLOWED_FOR: Duration = Duration::from_secs(10 * 60);
 #[cfg(test)]
 const FOLLOWED_FOR: Duration = Duration::from_millis(300);
-/// Stream logs a crash left behind are removed at the next start.
+/// Streams a crash left behind keep only the conversation they name after
+/// this long (`prune`).
 const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// What a start has heard from `agy` so far.
@@ -60,6 +61,19 @@ impl SessionStarts {
         private_dir(&logs)?;
         prune(&logs);
         let log = logs.join(format!("{}.ndjson", request.request_id));
+        let Some(claim) = Claim::take(&log) else {
+            return Ok(unsettled(
+                &request.request_id,
+                "this request's agy is already being handled; not started again".into(),
+            ));
+        };
+        // A recovery may have settled it, from an earlier try's stream,
+        // after this start saved its intent and before it claimed it.
+        let key =
+            super::start::receipt_path(&self.receipts, Provider::Antigravity, &request.request_id);
+        if let Some(saved) = known_outcome(&read_json(&key)["receipt"]) {
+            return Ok(saved);
+        }
         // A stream left for this request may name a conversation an earlier
         // try made, its receipt lost: it is kept, and nothing starts again.
         if fs::symlink_metadata(&log).is_ok() {
@@ -84,10 +98,9 @@ impl SessionStarts {
             // completed when `agy` names its conversation.
             let receipts = self.receipts.clone();
             let request_id = request.request_id.clone();
-            following().push(request_id.clone());
             std::thread::spawn(move || {
+                let _claim = claim;
                 follow(process, &log, &receipts, &request_id);
-                following().retain(|id| id != &request_id);
             });
             return Ok(unsettled(
                 &request.request_id,
@@ -249,18 +262,6 @@ fn heard(log: &str) -> Heard {
 fn prompt(text: &str) -> String {
     let space = if text.starts_with('-') { " " } else { "" };
     format!("-p={space}{text}")
-}
-
-fn prune(logs: &Path) {
-    for entry in fs::read_dir(logs).into_iter().flatten().flatten() {
-        let age = entry.metadata().and_then(|meta| meta.modified()).ok();
-        if age
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > KEPT_FOR)
-        {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -545,29 +546,126 @@ mod tests {
         assert!(!log.exists());
     }
 
-    /// A stream this process still follows is the follower's to settle.
+    /// An orphan older than `KEPT_FOR` loses the turn it held, keeps the
+    /// conversation it names, and still stops the same request starting
+    /// another `agy`.
     #[test]
-    fn a_recovery_leaves_a_followed_stream_alone() {
-        // Its own request: the list is shared with tests running beside it.
-        const FOLLOWED: &str = "7d2f6c1e-8a3b-4c5d-9e0f-1a2b3c4d5e6f";
+    fn an_expired_orphaned_stream_still_prevents_a_duplicate_start() {
         let fixture = StartFixture::new();
-        let key = intent_for(&fixture.receipts(), FOLLOWED);
         let logs = fixture.root.join("agy-starts");
         private_dir(&logs).unwrap();
-        let log = logs.join(format!("{FOLLOWED}.ndjson"));
+        let log = logs.join(format!("{REQUEST}.ndjson"));
+        let named = format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#);
+        fs::write(&log, format!("{named}\nthe whole turn, words and all\n")).unwrap();
+        let old = std::time::SystemTime::now() - KEPT_FOR - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let (fixture, started) = start_in(fixture, "", true);
+        assert_eq!(started.unwrap().state, "uncertain");
+        assert!(
+            fixture.fake.calls.lock().unwrap().is_empty(),
+            "agy not started"
+        );
+        let kept = fs::read_to_string(&log).unwrap();
+        assert_eq!(heard(&kept), Heard::Started(ID.into()));
+        assert!(!kept.contains("words"), "the turn is gone: {kept}");
+    }
+
+    /// The interleaving where a recovery runs after a start saved its intent
+    /// and before it looked: the recovery settles it from the earlier try's
+    /// stream, and the start returns that outcome without starting `agy`.
+    #[test]
+    fn a_start_after_a_recovery_settled_it_stands_on_that_outcome() {
+        let fixture = StartFixture::new();
+        let key = intent(&fixture.receipts());
+        let logs = fixture.root.join("agy-starts");
+        private_dir(&logs).unwrap();
+        let log = logs.join(format!("{REQUEST}.ndjson"));
         fs::write(
             &log,
             format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#),
         )
         .unwrap();
-        following().push(FOLLOWED.into());
-        let _starts = fixture.starts();
-        following().retain(|id| id != FOLLOWED);
-        assert!(log.exists());
-        assert_eq!(read_json(&key)["receipt"]["state"], "uncertain");
-        // Once it is no longer followed, a recovery completes it.
-        let _starts = fixture.starts();
+        let _recovered = fixture.starts();
+        assert!(!log.exists());
+        let starts = {
+            let mut config = fixture.config();
+            config.antigravity_executable = Some(fixture.root.join("bin/agy"));
+            SessionStarts::with_runner(config, fixture.receipts(), fixture.fake.clone()).unwrap()
+        };
+        let request = StartRequest {
+            provider: Provider::Antigravity,
+            request_id: REQUEST.into(),
+            text: "修一下登录页".into(),
+            folder: String::new(),
+            title: None,
+        };
+        let started = starts
+            .start_agy(&fixture.home(), &request, "no server".into())
+            .unwrap();
+        assert_eq!(started.session_id.as_deref(), Some(ID));
+        assert!(
+            fixture.fake.calls.lock().unwrap().is_empty(),
+            "agy not started"
+        );
         assert_eq!(read_json(&key)["receipt"]["sessionId"], ID);
+    }
+
+    /// A recovery set up while a start's `agy` already runs, before the
+    /// start has read its stream: the start holds the request, so the
+    /// recovery leaves the stream, and the start settles it.
+    #[test]
+    fn a_recovery_cannot_consume_a_stream_during_a_starts_first_watch() {
+        let fixture = StartFixture::new();
+        let left = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (config, receipts, runner) =
+            (fixture.config(), fixture.receipts(), fixture.fake.clone());
+        let log = fixture.root.join(format!("agy-starts/{REQUEST}.ndjson"));
+        let saw = left.clone();
+        *fixture.fake.agy_spawned.lock().unwrap() = Some(Box::new(move || {
+            let _beside = SessionStarts::with_runner(config, receipts, runner).unwrap();
+            saw.store(log.exists(), Ordering::SeqCst);
+        }));
+        let init = format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#);
+        let (fixture, started) = start_in(fixture, &init, true);
+        assert!(left.load(Ordering::SeqCst), "the recovery left the stream");
+        let receipt = started.unwrap();
+        assert_eq!(receipt.session_id.as_deref(), Some(ID));
+        assert!(!fixture.fake.agy_stopped.load(Ordering::SeqCst));
+    }
+
+    /// A request held by one holder is not taken by another, and is free
+    /// again once its holder ends, even by panicking.
+    #[test]
+    fn a_claim_is_one_holders_and_is_released_even_by_a_panic() {
+        const HELD: &str = "7d2f6c1e-8a3b-4c5d-9e0f-1a2b3c4d5e6f";
+        let fixture = StartFixture::new();
+        let key = intent_for(&fixture.receipts(), HELD);
+        let logs = fixture.root.join("agy-starts");
+        private_dir(&logs).unwrap();
+        let log = logs.join(format!("{HELD}.ndjson"));
+        fs::write(
+            &log,
+            format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#),
+        )
+        .unwrap();
+        let claim = Claim::take(&log).unwrap();
+        assert!(Claim::take(&log).is_none());
+        let _starts = fixture.starts();
+        assert!(log.exists(), "a held request is left alone");
+        assert_eq!(read_json(&key)["receipt"]["state"], "uncertain");
+        let panicked = std::thread::spawn(move || {
+            let _held = claim;
+            panic!("the holder fails");
+        })
+        .join();
+        assert!(panicked.is_err());
+        let _starts = fixture.starts();
+        assert_eq!(read_json(&key)["receipt"]["sessionId"], ID, "free again");
     }
 
     #[test]

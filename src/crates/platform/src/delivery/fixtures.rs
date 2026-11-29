@@ -19,6 +19,10 @@ pub struct FakeClaude {
     /// What a background `agy` prints, and whether it is still running.
     pub agy: Mutex<(String, bool)>,
     pub agy_stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// Run once right after a background `agy` started and printed, before
+    /// its start reads anything: what happens beside a start at that moment.
+    #[allow(clippy::type_complexity)]
+    pub agy_spawned: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl FakeClaude {
     pub fn new(claude_config: PathBuf) -> Self {
@@ -28,6 +32,7 @@ impl FakeClaude {
             opened: Mutex::new(Vec::new()),
             agy: Mutex::new((String::new(), false)),
             agy_stopped: Default::default(),
+            agy_spawned: Mutex::new(None),
         }
     }
     fn state_file(&self) -> PathBuf {
@@ -107,6 +112,10 @@ impl ProcessRunner for FakeClaude {
         self.calls.lock().unwrap().push(plan.arguments.clone());
         let (printed, running) = self.agy.lock().unwrap().clone();
         fs::write(log, printed)?;
+        let beside = self.agy_spawned.lock().unwrap().take();
+        if let Some(beside) = beside {
+            beside();
+        }
         Ok(Box::new(FakeAgy(running, self.agy_stopped.clone())))
     }
 }
