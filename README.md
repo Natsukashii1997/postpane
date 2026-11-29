@@ -1,4 +1,4 @@
-# 驿窗 PostPane
+# PostPane 驿窗
 
 守在 Mac 屏幕边上的个人工作中枢：汇总 Claude Code、Codex、Hermes 等 AI 助手的额度、实时状态、审批、提问和回复，能一键跳回会话。只给本人使用，默认只做电脑版。
 
