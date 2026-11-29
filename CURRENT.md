@@ -9,10 +9,10 @@
   - 你要求的：`apps/mcp/src/relay.ts`（参数 `conversation` 与工具说明）；`host/src/handoff/sending/desk_named.rs`（新：认链接、拒收两种、登记后送第一段、绑定前的旧回合丢掉）；`handoff.rs`（`Rule.conversation`、`Lines::watch`、`start_ruled` 两处、`open` 分两路、`relay` 取参数与答话）；`handoff/book.rs`（`Handoff.named`）；`handoff/back/desk_ended.rs`（指定过的对话不关标签页）；`handoff/sending/desk_lines.rs`、`platform/src/clients/chatgpt/commands.rs`（`watch`：加进名单、存盘、告诉插件）。
   - 我顺手改的：`file-size-allowlist.json`（`handoff.rs` 2006 → 2022 并写理由）；说法同步：`AGENTS.md`「AI 接入」、`docs/chatgpt-channel.md`、`docs/接力规范.md`、`docs/安装与使用.md`、设置「AI 接入」页发起接力那行。
 - 行为变化：无（不填 `conversation` 一切照旧）。
-- 测试：TESTS_PLACEHOLDER
-- 验证：替身通过（`handoff/tests/named.rs` 6 条、`chatgpt/tests_unix.rs` 1 条、MCP 1 条）。VERIFY_PLACEHOLDER
+- 测试：没先写红测试再实现（违反 L-32）。三条全量（`e3f9e6f` 加交接一节后）：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1281 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 245`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。第一次全量里 `opening::ending_waits_for_the_conversation_to_open` 卡死（L-93），修复后重跑即上面结果。证据 `evidence/2026-11-29-598-relay-into-conversation/`（`test-hang.log`、`test-full.log`、`check-2.log`）。
+- 验证：替身通过（`handoff/tests/named.rs` 6 条、`chatgpt/tests_unix.rs` 1 条、MCP 1 条）。装机后另起已装应用的工具程序（`/Applications/PostPane.app/Contents/MacOS/PostPane --mcp`）实调：工具列表里有 `conversation`；给 `example.com/c/…` 和项目页链接都拒收「认不出要送进哪个 ChatGPT 对话…没有发出」（`real-probe.txt`）。真送进一个已有对话的整条往返没在实机做过：第一次真用就是验收。
 - 截图：无界面改动（设置页只改一句文字）。
-- 发布与回读：INSTALL_PLACEHOLDER
+- 发布与回读：`install.sh 598-relay-into-conversation`：装前 `293b458c4f10` 已备份；产物 `538e4cb473a6` / 已装 `538e4cb473a6`，签名 `H"b773068e`；冒烟侧栏在动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-29-598-relay-into-conversation/PostPane-293b458c4f10.app" /Applications/PostPane.app; open /Applications/PostPane.app`。Claude Code、Codex 会话要新开（或重连 agent-hud 工具）才看得到新参数。
 - 与授权不一致之处、遗留问题：测试和实现同一轮写，没先跑红（违反 L-32 顺序）。指定的对话会留在名单里，之后在侧栏算「审核」（新开的审核对话本来也这样）。
 - 本轮新坑：L-93
 - skill 进化：无
