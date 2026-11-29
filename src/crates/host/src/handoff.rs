@@ -25,6 +25,8 @@ pub(crate) struct Rule {
     pub(crate) chain: Option<String>,
     /// The commit under review, when named; else the brief's (#347).
     pub(crate) head: Option<String>,
+    /// The person's own conversation a first brief goes into (#598).
+    pub(crate) conversation: Option<String>,
 }
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
@@ -59,6 +61,8 @@ mod held;
 mod lines;
 #[path = "handoff/notice/desk_log.rs"]
 mod log;
+#[path = "handoff/sending/desk_named.rs"]
+pub(crate) mod named;
 #[path = "handoff/notice/desk.rs"]
 mod notice;
 #[path = "handoff/answers/desk_prompt.rs"]
@@ -123,6 +127,8 @@ pub(crate) trait Lines {
     /// Tells the extension what ended, to close their tabs (#542); nothing
     /// where there is no extension.
     fn ended(&self, _ended: &agent_hud_runtime::chatgpt::Ended) {}
+    /// Lets words go into a conversation PostPane did not open (#598).
+    fn watch(&self, conversation: &str, title: &str) -> Result<(), String>;
     /// Whether words left for a Claude Code session would reach it.
     fn reaches(&self, doer: &str, session: &str) -> Result<(), String>;
     /// Leaves words for a Claude Code session running now, under `id` (#257):
@@ -655,6 +661,7 @@ impl Desk {
         if expired {
             self.change(|_| ());
         }
+        self.named_free(session, rule.conversation.as_deref())?;
         let current = (!fresh)
             .then(|| self.lock().for_session(session).cloned())
             .flatten();
@@ -770,6 +777,7 @@ impl Desk {
                 book.set_head(&handoff.id, head.as_deref());
             }
             book.set_limit(&handoff.id, limit);
+            named::set(book, &handoff.id, rule.conversation.as_deref());
             if let Some(reason) = extra.filter(|_| past) {
                 book.allow_extra(&handoff.id, reason, now);
             }
@@ -963,7 +971,10 @@ impl Desk {
             // round 6, owner 2026-11-27 「甲」): the extension knows the
             // prompt they became by it, and no prompt of the person's.
             let sent = book::tagged(&request, brief);
-            let opened = lines.open(&sent, project, &title, &request);
+            let opened = match self.lock().get(id).and_then(|h| h.named.clone()) {
+                Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
+                None => lines.open(&sent, project, &title, &request),
+            };
             self.change(|book| match &opened {
                 Ok((conversation, asked_id)) => {
                     book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref())
@@ -1884,6 +1895,7 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         doer,
         chain: params["chain"].as_str().map(str::to_owned),
         head: params["head"].as_str().map(str::to_owned),
+        conversation: named::of_params(params)?,
     };
     // Sent or refused alike, the extension may not be this app's (#493).
     let note = super::chatgpt::version_note(app);
@@ -1925,6 +1937,8 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
                 "Sent into this session's ChatGPT review conversation. "
             )
         )
+    } else if rule.conversation.is_some() {
+        format!("{}{gate}", named::going_in())
     } else {
         format!(
             "{}{gate}",

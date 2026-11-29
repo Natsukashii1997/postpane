@@ -9,12 +9,21 @@ use std::collections::BTreeSet;
 /// The conversations every handoff of which is closed, in order. One a
 /// handoff still opening, open or failed has is not: a failed one's tab is
 /// where Changhao looks at what went wrong, and it may still bind.
+///
+/// Nor is one a review went into at the person's word (#598): it is theirs,
+/// and its tab stays.
 pub(crate) fn ended_conversations(book: &Book) -> Vec<String> {
     let live = live_conversations(book);
+    let named: BTreeSet<_> = book
+        .list
+        .iter()
+        .filter_map(|h| h.named.as_deref())
+        .collect();
     let closed = book.list.iter().filter(|h| h.status == Status::Closed);
     let ended = closed
         .filter_map(|h| h.chatgpt_conversation.clone())
-        .filter(|conversation| !live.contains(conversation));
+        .filter(|conversation| !live.contains(conversation))
+        .filter(|conversation| !named.contains(conversation.as_str()));
     ended.collect::<BTreeSet<_>>().into_iter().collect()
 }
 

@@ -17,6 +17,7 @@ mod late_after_close;
 mod letters;
 mod mend_late;
 mod mend_unsent;
+mod named;
 mod not_pressed;
 mod opening;
 mod page_changed;
@@ -167,6 +168,12 @@ impl Lines for Fake {
     }
     fn ended(&self, ended: &agent_hud_runtime::chatgpt::Ended) {
         self.told_ended.borrow_mut().push(ended.clone());
+    }
+    fn watch(&self, conversation: &str, title: &str) -> Result<(), String> {
+        self.sent
+            .borrow_mut()
+            .push(("watch".into(), conversation.into(), title.into()));
+        Ok(())
     }
     fn find(&self, conversation: &str, request: &str, after: Option<&str>) -> Result<(), String> {
         self.sent
@@ -645,6 +652,9 @@ impl Lines for Held {
         Err(SendFailed::Unsure("not here".into()))
     }
     fn find(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+    fn watch(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
     fn reread(&self, _: &str) -> Result<(), String> {
