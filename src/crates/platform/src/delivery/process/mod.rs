@@ -124,10 +124,8 @@ impl ProcessRunner for NativeProcessRunner {
         if !plan.executable.is_absolute() {
             return Err(Failure::InvalidInput("Explicit executable required".into()));
         }
-        // Only this user may read what the process prints (0600). Appended,
-        // so what it prints after the file was emptied (`prune`) starts at the
-        // new end, not past a gap of zero bytes.
-        let file = host::new_file_options().append(true).open(log)?;
+        // Only this user may read what the process prints (0600).
+        let file = host::new_file_options().open(log)?;
         let mut command = Command::new(&plan.executable);
         command
             .args(&plan.arguments)

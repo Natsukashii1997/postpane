@@ -8,7 +8,7 @@ use agent_hud_core::l10n;
 use std::time::Instant;
 
 mod recover;
-use recover::{known_outcome, prune, Claim};
+use recover::{known_outcome, Claim};
 
 /// How long a start waits for `agy` to name its conversation.
 #[cfg(not(test))]
@@ -21,9 +21,6 @@ const NAMED_WITHIN: Duration = Duration::from_millis(300);
 const FOLLOWED_FOR: Duration = Duration::from_secs(10 * 60);
 #[cfg(test)]
 const FOLLOWED_FOR: Duration = Duration::from_millis(300);
-/// Streams a crash left behind keep only the conversation they name after
-/// this long (`prune`).
-const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// What a start has heard from `agy` so far.
 #[derive(Debug, PartialEq)]
@@ -59,7 +56,6 @@ impl SessionStarts {
         // it is removed once the start is settled.
         let logs = self.agy_logs();
         private_dir(&logs)?;
-        prune(&logs);
         let log = logs.join(format!("{}.ndjson", request.request_id));
         let Some(claim) = Claim::take(&log) else {
             return Ok(unsettled(
@@ -555,18 +551,21 @@ mod tests {
         assert!(!log.exists());
     }
 
-    /// An orphan older than `KEPT_FOR` loses the turn it held, keeps the
-    /// conversation it names, and still stops the same request starting
-    /// another `agy`.
+    /// An orphan however old is never emptied or rewritten (an `agy` may
+    /// still write to it): it stays whole and still stops the same request
+    /// starting another `agy`.
     #[test]
-    fn an_expired_orphaned_stream_still_prevents_a_duplicate_start() {
+    fn an_old_orphaned_stream_is_kept_whole_and_still_prevents_a_duplicate_start() {
         let fixture = StartFixture::new();
         let logs = fixture.root.join("agy-starts");
         private_dir(&logs).unwrap();
         let log = logs.join(format!("{REQUEST}.ndjson"));
-        let named = format!(r#"{{"event":"init","conversation_id":"{ID}"}}"#);
-        fs::write(&log, format!("{named}\nthe whole turn, words and all\n")).unwrap();
-        let old = std::time::SystemTime::now() - KEPT_FOR - Duration::from_secs(60);
+        let printed = format!(
+            "{}\nthe whole turn, words and all\n",
+            format_args!(r#"{{"event":"init","conversation_id":"{ID}"}}"#)
+        );
+        fs::write(&log, &printed).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
         fs::File::options()
             .write(true)
             .open(&log)
@@ -579,9 +578,7 @@ mod tests {
             fixture.fake.calls.lock().unwrap().is_empty(),
             "agy not started"
         );
-        let kept = fs::read_to_string(&log).unwrap();
-        assert_eq!(heard(&kept), Heard::Started(ID.into()));
-        assert!(!kept.contains("words"), "the turn is gone: {kept}");
+        assert_eq!(fs::read_to_string(&log).unwrap(), printed);
     }
 
     /// The interleaving where a recovery runs after a start saved its intent

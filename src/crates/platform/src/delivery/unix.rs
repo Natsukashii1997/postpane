@@ -67,39 +67,4 @@ mod tests {
         assert_eq!(mode(&log), 0o600);
         assert_eq!(fs::read_to_string(&log).unwrap(), "hi\n");
     }
-
-    /// A process still printing when its log is emptied (an old stream
-    /// pruned while its `agy` lives on): what it prints next is readable
-    /// from the start, with no zero bytes before it.
-    #[test]
-    fn a_background_process_keeps_printing_readably_after_its_log_is_emptied() {
-        let folder = tempfile::tempdir().unwrap();
-        let logs = folder.path().join("agy-starts");
-        private_dir(&logs).unwrap();
-        let log = logs.join("stream.ndjson");
-        let go = logs.join("go");
-        let plan = CommandPlan {
-            executable: "/bin/sh".into(),
-            arguments: vec![
-                "-c".into(),
-                format!(
-                    "echo first; while [ ! -e '{}' ]; do sleep 0.02; done; echo second",
-                    go.display()
-                ),
-            ],
-            directory: None,
-            environment: Default::default(),
-            timeout: Duration::from_secs(5),
-        };
-        let mut shell = NativeProcessRunner.spawn(&plan, &log).unwrap();
-        while fs::read_to_string(&log).unwrap() != "first\n" {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        fs::write(&log, "").unwrap();
-        fs::write(&go, "").unwrap();
-        while shell.running() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(fs::read(&log).unwrap(), b"second\n");
-    }
 }

@@ -10,9 +10,9 @@ fn claimed() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// One holder at a time handles a request's `agy`, named by its stream: its start, from before
-/// `agy` runs until its follower ends, or a recovery or a prune while it
-/// reads the stream and saves what it found. Starts are set up again when a
+/// One holder at a time handles a request's `agy`, named by its stream: its
+/// start, from before `agy` runs until its follower ends, or a recovery while
+/// it reads the stream and saves what it found. Starts are set up again when a
 /// setting changes, so a recovery may run beside a start. Released when
 /// dropped, a panic's unwinding included.
 pub(super) struct Claim(PathBuf);
@@ -45,39 +45,13 @@ pub(super) fn known_outcome(saved: &Value) -> Option<StartReceipt> {
         .flatten()
 }
 
-/// Streams older than `KEPT_FOR` lose the turn they hold but are never
-/// removed here: a stream may be all that says an earlier try made a
-/// conversation, and while it exists the same request starts no other
-/// (only a saved outcome removes it). What stays is the conversation it
-/// names, if any.
-pub(super) fn prune(logs: &Path) {
-    for entry in fs::read_dir(logs).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let old = fs::symlink_metadata(&path)
-            .ok()
-            .filter(|meta| meta.is_file())
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > KEPT_FOR);
-        let Some(_claim) = old.then(|| Claim::take(&path)).flatten() else {
-            continue;
-        };
-        let kept = match heard(&fs::read_to_string(&path).unwrap_or_default()) {
-            Heard::Started(id) => serde_json::json!({ "conversation_id": id }).to_string() + "\n",
-            _ => String::new(),
-        };
-        if fs::read_to_string(&path).ok().as_deref() != Some(kept.as_str()) {
-            let _ = fs::write(&path, kept);
-        }
-    }
-}
-
 impl SessionStarts {
     /// After a restart, nothing follows the starts a quit left uncertain: a
     /// stream that has since named its conversation completes its start, and
-    /// streams of settled starts are removed. Others stay (after `KEPT_FOR`
-    /// only the conversation they name, `prune`). A stream that asked to sign in stays
-    /// uncertain, saying so: the `agy` that printed it may still run, and
+    /// streams of settled starts are removed. Others stay whole, whatever their
+    /// age: an `agy` may still write to one, and a stream may be all that says
+    /// an earlier try made a conversation, so while it exists the same request
+    /// starts no other. A stream that asked to sign in stays uncertain, saying so: the `agy` that printed it may still run, and
     /// nothing here can stop it or see it end.
     pub(in crate::delivery::starts) fn recover_agy_starts(&self) {
         for entry in fs::read_dir(self.agy_logs())
