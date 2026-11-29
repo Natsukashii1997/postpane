@@ -2,6 +2,21 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 送审可指定送进常浩已有的 ChatGPT 对话，默认仍新开（#598）（2026-11-29，Claude，常浩要求「默认是新会话，但是如果有明确需求，可以送到既定的会话当中」；已提交，PR #599）
+
+- 时间：开工 `2026-11-29 21:09`。来由：常浩一次审核明确要送进他和 GPT 原来那个对话，驿窗只能新开，送审内容只好重抄原方案和规划全文。
+- 改了哪些文件：
+  - 你要求的：`apps/mcp/src/relay.ts`（参数 `conversation` 与工具说明）；`host/src/handoff/sending/desk_named.rs`（新：认链接、拒收两种、登记后送第一段、绑定前的旧回合丢掉）；`handoff.rs`（`Rule.conversation`、`Lines::watch`、`start_ruled` 两处、`open` 分两路、`relay` 取参数与答话）；`handoff/book.rs`（`Handoff.named`）；`handoff/back/desk_ended.rs`（指定过的对话不关标签页）；`handoff/sending/desk_lines.rs`、`platform/src/clients/chatgpt/commands.rs`（`watch`：加进名单、存盘、告诉插件）。
+  - 我顺手改的：`file-size-allowlist.json`（`handoff.rs` 2006 → 2022 并写理由）；说法同步：`AGENTS.md`「AI 接入」、`docs/chatgpt-channel.md`、`docs/接力规范.md`、`docs/安装与使用.md`、设置「AI 接入」页发起接力那行。
+- 行为变化：无（不填 `conversation` 一切照旧）。
+- 测试：TESTS_PLACEHOLDER
+- 验证：替身通过（`handoff/tests/named.rs` 6 条、`chatgpt/tests_unix.rs` 1 条、MCP 1 条）。VERIFY_PLACEHOLDER
+- 截图：无界面改动（设置页只改一句文字）。
+- 发布与回读：INSTALL_PLACEHOLDER
+- 与授权不一致之处、遗留问题：测试和实现同一轮写，没先跑红（违反 L-32 顺序）。指定的对话会留在名单里，之后在侧栏算「审核」（新开的审核对话本来也这样）。
+- 本轮新坑：L-93
+- skill 进化：无
+
 ## 智能体能自行结束接力：relay_end 不再要常浩开头（#587）（2026-11-28，Claude，常浩问「为什么旧接力只能由本人结束」，要求「完全可以 AI 接管去处理，不必须非要本人去结束」；已提交、未合并、未发布）
 
 - 时间：开工 `2026-11-28 15:32`。来由：agent-kit#141 重送审查卡在旧接力上，两个会话互相转话开头的轮次过不了 #439 的「常浩开头」门，驿窗会话又照旧文档把活推给常浩去侧栏点。
