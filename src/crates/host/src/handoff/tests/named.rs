@@ -2,7 +2,7 @@
 //! into it, not a new one; one another review holds, or a session reviewing
 //! elsewhere, is refused; its tab is the person's and is not closed.
 use super::*;
-use crate::handoff::named::conversation_named;
+use crate::handoff::named::{conversation_named, pick, theirs};
 
 /// A first brief from `session` into `conversation`, as `relay` starts it.
 fn into(
@@ -195,16 +195,212 @@ fn a_conversation_is_named_by_its_link_or_its_id() {
         format!("chatgpt.com/c/{id}/"),
         format!("https://chat.openai.com/c/{id}"),
     ] {
-        assert_eq!(conversation_named(&text).as_deref(), Ok(id), "{text}");
+        assert_eq!(conversation_named(&text), Ok(Some(id.to_owned())), "{text}");
     }
+    // A link that names none is refused.
     for text in [
-        "",
         "https://chatgpt.com/",
         "https://chatgpt.com/g/g-p-68ab-review/project",
-        "https://example.com/c/6a2f9c1e",
-        "c/../../x",
-        "有空格 的",
+        "https://example.com/c/6a2f9c1e-0b7d-8001-9f3a-1c2d3e4f5a6b",
+        "chatgpt.com/c/../x",
     ] {
         assert!(conversation_named(text).is_err(), "{text}");
     }
+    // Anything else is a conversation's name (#600).
+    for text in ["牛马之家-重构项目推进板块", "OGSM", "A/B 测试", "6a2f9c1e"] {
+        assert_eq!(conversation_named(text), Ok(None), "{text}");
+    }
+}
+
+/// The ChatGPT conversations PostPane knows, as its sessions list has them.
+fn known() -> Vec<Value> {
+    vec![
+        json!({"id":"chatgpt:6b0c3b0e-76f8-83ee-b054-d9105329f794","title":"【驿窗送审 h1a227c6a1fa00~0】 牛马之家-重构项目推进板块｜规划 v4 复审","review":true}),
+        json!({"id":"chatgpt:6b0c2215-33e0-83e8-a1d9-7271cb2ec375","title":"牛马之家-重构项目推进板块","review":true}),
+        json!({"id":"chatgpt:6b0c1b82-ecf0-83ec-b551-1f6d49c9e509","title":"牛马之家-重构项目推进板块"}),
+        json!({"id":"claude:s1","title":"牛马之家-重构项目推进板块"}),
+        json!({"id":"chatgpt:6b0c227a-db8c-83e8-afae-fb7074a322d1","title":"审查重构OGSM"}),
+        json!({"id":"chatgpt:6b0c210b-19ec-83ee-9362-b1831618acb6","title":"excel是我梳理的公司27年的 OGSM 的最新内容"}),
+        json!({"id":"chatgpt:6b0c11ba-bc34-83ee-a3e9-eb9aeea263c1","title":"驿窗｜智能体自行结束接力 #587","review":true}),
+    ]
+}
+
+#[test]
+fn a_conversation_is_picked_by_its_name_the_persons_own_first() {
+    let known = known();
+    // Named alike, the person's own goes before the review PostPane opened.
+    assert_eq!(
+        pick(" 牛马之家-重构项目推进板块 ", &known).as_deref(),
+        Ok("6b0c1b82-ecf0-83ec-b551-1f6d49c9e509")
+    );
+    // The whole name before a part of one.
+    assert_eq!(
+        pick("审查重构OGSM", &known).as_deref(),
+        Ok("6b0c227a-db8c-83e8-afae-fb7074a322d1")
+    );
+    // A review PostPane opened, when it is the only one so named.
+    assert_eq!(
+        pick("驿窗｜智能体自行结束接力 #587", &known).as_deref(),
+        Ok("6b0c11ba-bc34-83ee-a3e9-eb9aeea263c1")
+    );
+    // Part of two names: not guessed; both are offered by their links.
+    let both = pick("ogsm", &known).unwrap_err();
+    assert!(
+        both.contains("chatgpt.com/c/6b0c227a-db8c-83e8-afae-fb7074a322d1"),
+        "{both}"
+    );
+    assert!(
+        both.contains("chatgpt.com/c/6b0c210b-19ec-83ee-9362-b1831618acb6"),
+        "{both}"
+    );
+    // None so named.
+    let none = pick("没有这个对话", &known).unwrap_err();
+    assert!(!none.contains("chatgpt.com/c/"), "{none}");
+}
+
+#[test]
+fn a_conversation_the_person_named_stays_theirs_once_watched() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening { handoff, project } = into(
+        &desk,
+        &lines,
+        "s1",
+        "6b0c1b82-ecf0-83ec-b551-1f6d49c9e509",
+        "规划",
+        1,
+    )
+    .unwrap() else {
+        panic!("opening");
+    };
+    desk.open(&lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    // Watched now, the sessions list counts it a review, as the one
+    // PostPane opened under the same name.
+    let mut known = known();
+    known[2]["review"] = json!(true);
+    assert!(
+        pick("牛马之家-重构项目推进板块", &known).is_err(),
+        "two reviews alike"
+    );
+    theirs(&desk.lock(), &mut known);
+    assert_eq!(
+        pick("牛马之家-重构项目推进板块", &known).as_deref(),
+        Ok("6b0c1b82-ecf0-83ec-b551-1f6d49c9e509")
+    );
+}
+
+/// A review that went into the person's conversation, answered and ended.
+fn named_and_ended(desk: &Desk, lines: &Fake, rule: Rule, title: &str) -> Handoff {
+    let Started::Opening { handoff, project } = desk
+        .start_ruled(
+            lines,
+            "s1",
+            Some("/w"),
+            title,
+            None,
+            "规划",
+            false,
+            &rule,
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("opening");
+    };
+    desk.open(lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    desk.observe(&answered("c-mine", "还差\n审查出口：返修\n结论：需修改"), 3);
+    assert!(desk.change(|book| book.end(&handoff.id, 4)));
+    desk.lock().get(&handoff.id).cloned().unwrap()
+}
+
+#[test]
+fn a_new_handoff_of_the_same_review_goes_on_in_the_conversation_named() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        conversation: Some("c-mine".into()),
+        ..Rule::default()
+    };
+    named_and_ended(&desk, &lines, rule, "思维评审｜规划");
+    // The same session hands the same review over again, naming nothing
+    // (past its cap, or ended meanwhile): into the same conversation.
+    let Started::Opening { handoff, project } = desk
+        .start(
+            &lines,
+            "s1",
+            Some("/w"),
+            "思维评审｜规划",
+            None,
+            "v6",
+            false,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    assert_eq!(handoff.named.as_deref(), Some("c-mine"));
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "v6", project.as_deref(), || 6)
+            .unwrap(),
+        "c-mine"
+    );
+    assert!(desk.change(|book| book.end(&handoff.id, 7)));
+    // Another review of the session opens a conversation of its own.
+    let Started::Opening { handoff, .. } = desk
+        .start(
+            &lines,
+            "s1",
+            Some("/w"),
+            "思维评审｜别的",
+            None,
+            "另一件",
+            false,
+            7,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    assert_eq!(handoff.named, None);
+}
+
+#[test]
+fn a_review_chain_goes_on_in_the_conversation_named_from_another_session() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        conversation: Some("c-mine".into()),
+        risk: Some("L2".into()),
+        ..Rule::default()
+    };
+    let first = named_and_ended(&desk, &lines, rule, "修登录");
+    let chain = first
+        .gate
+        .chain
+        .clone()
+        .expect("an engineering review has a chain");
+    let rule = Rule {
+        chain: Some(chain),
+        ..Rule::default()
+    };
+    let Started::Opening { handoff, .. } = desk
+        .start_ruled(
+            &lines,
+            "s2",
+            Some("/w"),
+            "修登录",
+            None,
+            "拆单续审",
+            false,
+            &rule,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff on the chain");
+    };
+    assert_eq!(handoff.named.as_deref(), Some("c-mine"));
 }
