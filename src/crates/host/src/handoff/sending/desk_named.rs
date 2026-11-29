@@ -118,19 +118,42 @@ pub(crate) fn of_params(
 }
 
 /// The ChatGPT conversations whose names hold `name`, as the app's sessions
-/// list has them.
+/// list has them. One the person had a review go into is theirs still: the
+/// list counts it a review once it is watched, and it is not marked so.
 pub(crate) fn known_in(app: &tauri::AppHandle, name: &str) -> Result<Vec<Value>, String> {
     use tauri::Manager;
     let service = app
         .try_state::<crate::Service>()
         .ok_or("The application is stopping")?;
-    let mut backend = service
-        .backend
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let query = serde_json::json!({"source":"chatgpt","scope":"all","search":name,"limit":200});
-    let page = backend.runtime.local_query("sessions", query)?;
-    Ok(page["items"].as_array().cloned().unwrap_or_default())
+    let page = {
+        let mut backend =
+            (service.backend.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        backend.runtime.local_query("sessions", query)?
+    };
+    let mut items = page["items"].as_array().cloned().unwrap_or_default();
+    if let Some(desk) = app.try_state::<Desk>() {
+        theirs(&desk.lock(), &mut items);
+    }
+    Ok(items)
+}
+
+/// Unmarks as a review each of `items` a handoff went into at the person's
+/// word (#598): theirs, not one PostPane opened.
+pub(crate) fn theirs(book: &Book, items: &mut [Value]) {
+    let named: std::collections::HashSet<&str> = book
+        .list
+        .iter()
+        .filter_map(|h| h.named.as_deref())
+        .collect();
+    for item in items {
+        let id = item["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("chatgpt:"));
+        if id.is_some_and(|id| named.contains(id)) {
+            item["review"] = Value::Bool(false);
+        }
+    }
 }
 
 /// What `relay_to_chatgpt` answers when the words go into the named one.

@@ -2,7 +2,7 @@
 //! into it, not a new one; one another review holds, or a session reviewing
 //! elsewhere, is refused; its tab is the person's and is not closed.
 use super::*;
-use crate::handoff::named::{conversation_named, pick};
+use crate::handoff::named::{conversation_named, pick, theirs};
 
 /// A first brief from `session` into `conversation`, as `relay` starts it.
 fn into(
@@ -256,4 +256,36 @@ fn a_conversation_is_picked_by_its_name_the_persons_own_first() {
     // None so named.
     let none = pick("没有这个对话", &known).unwrap_err();
     assert!(!none.contains("chatgpt.com/c/"), "{none}");
+}
+
+#[test]
+fn a_conversation_the_person_named_stays_theirs_once_watched() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening { handoff, project } = into(
+        &desk,
+        &lines,
+        "s1",
+        "6b0c1b82-ecf0-83ec-b551-1f6d49c9e509",
+        "规划",
+        1,
+    )
+    .unwrap() else {
+        panic!("opening");
+    };
+    desk.open(&lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    // Watched now, the sessions list counts it a review, as the one
+    // PostPane opened under the same name.
+    let mut known = known();
+    known[2]["review"] = json!(true);
+    assert!(
+        pick("牛马之家-重构项目推进板块", &known).is_err(),
+        "two reviews alike"
+    );
+    theirs(&desk.lock(), &mut known);
+    assert_eq!(
+        pick("牛马之家-重构项目推进板块", &known).as_deref(),
+        Ok("6b0c1b82-ecf0-83ec-b551-1f6d49c9e509")
+    );
 }
