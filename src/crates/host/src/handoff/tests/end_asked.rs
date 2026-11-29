@@ -348,17 +348,25 @@ fn words_back_cannot_set_off_while_the_person_s_word_is_told() {
     let go_rx = Box::leak(Box::new(std::sync::Mutex::new(Some(go_rx))));
     let claimer: &'static RefCell<Option<std::thread::JoinHandle<()>>> =
         Box::leak(Box::new(RefCell::new(None)));
+    let locked: &'static RefCell<Option<bool>> = Box::leak(Box::new(RefCell::new(None)));
     lines.on_opener = Some(Box::new(move || {
-        // A send back to the caller begins while its turn is read.
+        // The sending map is held while the turn is read (round 3: told
+        // straight, not by a thread's timing).
+        *locked.borrow_mut() = Some(desk.sending.try_lock().is_err());
+        // A send back to the caller begins while its turn is read: its
+        // thread says it is under way before it claims.
+        let (started_tx, started_rx) = mpsc::channel::<()>();
         let (got_tx, got_rx) = mpsc::channel::<()>();
         let go = go_rx.lock().unwrap().take().unwrap();
         *claimer.borrow_mut() = Some(std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
             let held = desk.claim_back(own_id).unwrap();
             // Unheard once the telling gave up waiting for it.
             let _ = got_tx.send(());
             go.recv().unwrap();
             drop(held);
         }));
+        started_rx.recv().unwrap();
         let landed = got_rx.recv_timeout(Duration::from_millis(300)).is_ok();
         *raced.borrow_mut() = Some(landed);
     }));
@@ -368,6 +376,11 @@ fn words_back_cannot_set_off_while_the_person_s_word_is_told() {
         .unwrap();
     go_tx.send(()).unwrap();
     claimer.borrow_mut().take().unwrap().join().unwrap();
+    assert_eq!(
+        *locked.borrow(),
+        Some(true),
+        "the map let go while the turn was read"
+    );
     assert_eq!(*raced.borrow(), Some(false), "words back set off midway");
     // The turn as it stood was the person's: theirs the end.
     assert_eq!(answer["byPerson"], true);
@@ -390,11 +403,20 @@ fn an_agent_s_own_end_waits_for_each_review_still_awaited() {
             assert!(book.reread_result(id, Some("streaming"), at));
         });
     }
+    // Whether it ended; one not ended is refused as still awaited, and
+    // left as it was.
     let end = |desk: &Desk, lines: &Fake, id: &str, now: i64| {
         let answer = desk
             .end_asked(lines, CLAUDE, "s9", &[id.to_owned()], "看着卡住了", now)
             .unwrap();
-        answer["ended"] == json!([id])
+        let ended = answer["ended"] == json!([id]);
+        if !ended {
+            assert_eq!(answer["refused"][0]["id"], id, "{answer}");
+            let why = answer["refused"][0]["why"].as_str().unwrap();
+            assert!(why.contains("ChatGPT"), "{why}");
+            assert_ne!(desk.lock().get(id).unwrap().phase, Phase::Ended);
+        }
+        ended
     };
     // Not yet opened: ChatGPT may be opening it still.
     let (_temp, desk) = desk();
@@ -434,6 +456,10 @@ fn an_agent_s_own_end_waits_for_each_review_still_awaited() {
     writing(&desk, &long.id, 2 + 28 * MIN);
     writing(&desk, &long.id, 2 + 31 * MIN);
     assert!(!end(&desk, &lines, &long.id, 2 + 35 * MIN), "writing on");
+    assert!(
+        !end(&desk, &lines, &long.id, 2 + 36 * MIN),
+        "five minutes to the dot"
+    );
     // Five minutes with no word of writing: it stopped midway.
     assert!(
         end(&desk, &lines, &long.id, 2 + 37 * MIN),
@@ -452,4 +478,44 @@ fn an_agent_s_own_end_waits_for_each_review_still_awaited() {
         "within two hours"
     );
     assert!(end(&desk, &lines, &longest.id, 3 + MOST), "past two hours");
+}
+
+/// #587 review round 3 P2-02: words sent after an answer and never known to
+/// have gone in (`unanswered`) keep a review awaited whatever its phase: no
+/// agent ends it on its own within the wait.
+#[test]
+fn an_unconfirmed_pending_review_cannot_be_ended_by_an_agent_on_its_own() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    desk.observe(
+        &turn("complete", "1. 少一项\n审查出口：返修\n结论：需修改"),
+        4,
+    );
+    assert!(desk.change(|book| book.ask_pending(
+        &handoff.id,
+        book::Pending {
+            request: "r-again".into(),
+            ..Default::default()
+        }
+    )));
+    {
+        let book = desk.lock();
+        let h = book.get(&handoff.id).unwrap();
+        assert!(
+            !matches!(h.phase, Phase::Sending | Phase::Delivered | Phase::Working),
+            "{:?}",
+            h.phase
+        );
+        assert!(h.unanswered().is_some());
+        assert!(h.halt.is_none());
+    }
+    let answer = desk
+        .end_asked(&lines, CLAUDE, "s9", &[handoff.id.clone()], "看着卡住了", 5)
+        .unwrap();
+    assert_eq!(answer["ended"], json!([]));
+    assert_eq!(answer["refused"][0]["id"], handoff.id);
+    let why = answer["refused"][0]["why"].as_str().unwrap();
+    assert!(why.contains("ChatGPT"), "{why}");
+    assert_ne!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Ended);
 }
