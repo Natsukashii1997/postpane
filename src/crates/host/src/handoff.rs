@@ -971,7 +971,9 @@ impl Desk {
             // round 6, owner 2026-11-27 「甲」): the extension knows the
             // prompt they became by it, and no prompt of the person's.
             let sent = book::tagged(&request, brief);
-            let opened = match self.lock().get(id).and_then(|h| h.named.clone()) {
+            // Taken out first: the book is not held while words go (#598).
+            let named = self.lock().get(id).and_then(|h| h.named.clone());
+            let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
                 None => lines.open(&sent, project, &title, &request),
             };
