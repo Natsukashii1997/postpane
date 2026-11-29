@@ -2,6 +2,20 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 思维评审换会话后也接回常浩指定的对话（#604）（2026-11-30，Claude，my-skills#159 第 1 轮审查决策升级 TR159-P1-01，常浩选「按甲补驿窗」；已提交，PR 见描述）
+
+- 时间：开工 `2026-11-30 00:24`。来由：#600 的继承只对工程审查链跨会话成立；思维评审没有审查链，只认同一会话同一任务名，交接卡开的新会话、会话编号中途变了（牛马之家 11-29 就变过一次）都会新开对话。
+- 改了哪些文件：
+  - 你要求的：`handoff/sending/desk_named.rs` 的 `named_for`：没有审查链 / PR 可继承时，同一任务名的上一张只要同会话或同项目（工作目录归到项目根，`<项目>/.claude/worktrees/<名>` 算同一项目，新函数 `project_of`）就继承它指定的对话；`handoff.rs` 调用处多传 `cwd`。
+  - 我顺手改的：`desk_named.rs` 到 305 行，按接缝把「认对话」（链接 / 编号 / 名称、`pick`、`known_in`、`theirs`）拆到新文件 `desk_named_find.rs`，只给测试用的三个再导出加 `#[cfg(test)]`；`file-size-allowlist.json` 里 `handoff.rs` 2023 → 2024；`docs/chatgpt-channel.md`、MCP 工具说明补这条。
+- 行为变化：同一项目里同一任务名的评审，换了会话、没填 `conversation`：原来新开对话，现在接回上一张常浩指定的对话。不同项目、不同任务名照旧新开。
+- 测试：先写 3 条测试跑红（`red.txt`：跨会话那条失败），实现后 `cargo test -p agent-hud-host handoff::` `307 passed; 0 failed`。三条全量（`4410def`）：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1319 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 245`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。第一次后台全量在格式检查失败（改 `#[cfg(test)]` 后没再跑 `cargo fmt`），修后重跑即上面结果。
+- 验证：#604 替身通过（单测），实机未验：装机时没有开着的、指定过对话的接力，换会话同任务名一发就会真送进常浩的对话，没做；下一次思维评审换会话续审就是验收。顺带拿到 #600 的实机证据：牛马之家会话（会话编号又变成 `49d9eb4b…`）用旧版工具续送 v7、v8，新接力 `h1a228018e3e01` 都按审查链接回了原对话 `6b0c1b82…`（`handoffs.json`）。
+- 截图：无界面改动。
+- 发布与回读：`install.sh 604-thinking-inherit --takeover`（接管 #586 会话从 main `555e7e5` 装的包，本分支已含 `555e7e5`，main 之后只多了文档提交）：装前 `55fe62cedb87` 已备份，产物 `4a05525043d0` / 已装 `4a05525043d0`，签名 `H"b773068e`，冒烟侧栏在动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-604-thinking-inherit/PostPane-55fe62cedb87.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 本轮新坑：无
+- skill 进化：无
+
 ## Antigravity 实时状态检测到后自动打开；没开桌面版时由 agy 命令行开会话（#586）（2026-11-28，Claude，常浩回「打开实时状态，命令行兜底也修了」；PR #592 已合并，main `555e7e5` 已装机回读；agy 兜底 2026-11-30 常浩验收）
 
 - 时间：开工 `2026-11-28 15:25`（按会话记录推算，未用 `date` 记；`date` 记到写交接时 `2026-11-28 15:55`）。来由：#558 收尾留下的两项待定，常浩当天定：都做。
@@ -27,20 +41,6 @@
 - 审查第 6 轮返修（ChatGPT 返修：P2-05 已验证关闭；P1-04 只剩一条路，新提 P2-06）：AGY586-P1-04 `record` 原来只要回执写成功就删日志，结论是「不确定」时也删，回执再丢就可能重开：改成写进去的结论明确（被拒，或已开始且有会话编号）才删，不确定的一律留着。AGY586-P2-06 7 天清理清空一条还被活着的 agy 写着的日志时，agy 接着写会在前面留一段零字节：后台进程改用追加方式打开日志（`process/mod.rs`），截断后写的内容从新的末尾开始。另：实测 agy 打出登录提示后约 66 秒自己退出（`agy-p-output.json`），审查举的「等登录 7 天」不会发生，追加写是为了在任何情况下都不坏。三条新测试去掉修复时都失败（`red-r6.txt`）。
 - 审查第 7 轮返修（ChatGPT 返修：P1 全部关闭，只剩 P2-06）：AGY586-P2-06 7 天清理读完再写回之间 agy 可能正好写入，清理会把刚写的会话编号一起清掉：去掉清理，没有结论的日志原样保留，直到有明确结论才删；上一轮为它加的追加写一并撤掉（没人再截断日志）。审查说的「旧版驿窗起的 agy 不受追加写保护」不成立：本 PR 之前驿窗从没在后台起过 agy（L-84：兜底按文字判断，一次都没走到；走到也是同步跑、输出走管道），`agy-starts` 目录是本 PR 新加的。新测试 `an_old_orphaned_stream_is_kept_whole_and_still_prevents_a_duplicate_start` 在上一版代码上失败（`red-r7.txt`）。
 - 本轮新坑：L-94（原编 L-93，和 #598 的 L-93 撞号，合并 main 时改号）
-
-## 思维评审换会话后也接回常浩指定的对话（#604）（2026-11-30，Claude，my-skills#159 第 1 轮审查决策升级 TR159-P1-01，常浩选「按甲补驿窗」；已提交，PR 见描述）
-
-- 时间：开工 `2026-11-30 00:24`。来由：#600 的继承只对工程审查链跨会话成立；思维评审没有审查链，只认同一会话同一任务名，交接卡开的新会话、会话编号中途变了（牛马之家 11-29 就变过一次）都会新开对话。
-- 改了哪些文件：
-  - 你要求的：`handoff/sending/desk_named.rs` 的 `named_for`：没有审查链 / PR 可继承时，同一任务名的上一张只要同会话或同项目（工作目录归到项目根，`<项目>/.claude/worktrees/<名>` 算同一项目，新函数 `project_of`）就继承它指定的对话；`handoff.rs` 调用处多传 `cwd`。
-  - 我顺手改的：`desk_named.rs` 到 305 行，按接缝把「认对话」（链接 / 编号 / 名称、`pick`、`known_in`、`theirs`）拆到新文件 `desk_named_find.rs`，只给测试用的三个再导出加 `#[cfg(test)]`；`file-size-allowlist.json` 里 `handoff.rs` 2023 → 2024；`docs/chatgpt-channel.md`、MCP 工具说明补这条。
-- 行为变化：同一项目里同一任务名的评审，换了会话、没填 `conversation`：原来新开对话，现在接回上一张常浩指定的对话。不同项目、不同任务名照旧新开。
-- 测试：先写 3 条测试跑红（`red.txt`：跨会话那条失败），实现后 `cargo test -p agent-hud-host handoff::` `307 passed; 0 failed`。三条全量（`4410def`）：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1319 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 245`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。第一次后台全量在格式检查失败（改 `#[cfg(test)]` 后没再跑 `cargo fmt`），修后重跑即上面结果。
-- 验证：#604 替身通过（单测），实机未验：装机时没有开着的、指定过对话的接力，换会话同任务名一发就会真送进常浩的对话，没做；下一次思维评审换会话续审就是验收。顺带拿到 #600 的实机证据：牛马之家会话（会话编号又变成 `49d9eb4b…`）用旧版工具续送 v7、v8，新接力 `h1a228018e3e01` 都按审查链接回了原对话 `6b0c1b82…`（`handoffs.json`）。
-- 截图：无界面改动。
-- 发布与回读：`install.sh 604-thinking-inherit --takeover`（接管 #586 会话从 main `555e7e5` 装的包，本分支已含 `555e7e5`，main 之后只多了文档提交）：装前 `55fe62cedb87` 已备份，产物 `4a05525043d0` / 已装 `4a05525043d0`，签名 `H"b773068e`，冒烟侧栏在动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-604-thinking-inherit/PostPane-55fe62cedb87.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
-- 本轮新坑：无
-- skill 进化：无
 
 ## 指定送进已有对话时也认对话名称（#600）；#598 实机验收：牛马之家第 4 轮改送原对话（2026-11-29，Claude，常浩要「把刚才那次审核送进原来的对话」并问能不能只说对话名称；已提交，PR 见描述）
 
