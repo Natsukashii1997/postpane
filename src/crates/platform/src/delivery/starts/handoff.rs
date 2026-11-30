@@ -191,23 +191,3 @@ fn registry(claude_config: &Path, session: &str) -> Vec<Value> {
         .filter(|value| value["sessionId"] == session)
         .collect()
 }
-
-impl SessionStarts {
-    /// Whether Claude Code's command line is logged in (`claude auth status`),
-    /// as a session it starts in the background needs (#617, L-98): logged
-    /// out, its first turn gets only "please log in", and words sent after it
-    /// moved into the desktop app are run by that same command line again.
-    /// None when it can't be told (not installed, no answer in time).
-    pub fn claude_logged_in(&self) -> Option<bool> {
-        let executable = self.config.claude_executable.as_ref()?;
-        let output = self
-            .runner
-            .run(&self.plan(executable, vec!["auth".into(), "status".into()], None, 15))
-            .ok()?;
-        if output.timed_out {
-            return None;
-        }
-        let status = serde_json::from_slice::<Value>(&output.stdout).ok()?;
-        status["loggedIn"].as_bool()
-    }
-}

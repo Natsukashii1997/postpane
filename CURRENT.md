@@ -9,11 +9,11 @@
 - 改了哪些文件：
   - `agents/src/claude/handoff_brief.rs`（新）：从交接卡那一行读回标题、背景＋第一句话、要不要独立工作区。
   - `core/src/replies.rs`：新接口 `HandoffStarts`、`HandoffStart`；`core/src/clients/handoff_start.rs`（新）：START 卡的回答改为找到卡所在会话记录、读出内容交给宿主开会话；`claude_desktop.rs`：START 卡可点的条件从「插件够得着原会话」改成「宿主能开会话」，回答不再往原会话送「开始」。
-  - `platform/src/delivery/starts/`：`StartRequest` 加 `name`、`worktree`，Claude 起后台会话时带 `--name`/`--worktree`；`handoff.rs` 加 `claude_logged_in`（读 `claude auth status`）。其余构造处补两个字段。
-  - `host/src/handoff_start.rs`（新）：宿主实现，另起线程开会话、通知原会话；`host/src/messages/handoff.rs`（新）：先查命令行登录，再用驿窗自己的开会话通道开、跟着搬进桌面应用；`lib.rs`、`runtime/src/lib.rs` 接线；`host/Cargo.toml` 加 `uuid`（工作区已有同版本）。
+  - `platform/src/delivery/starts/`：`StartRequest` 加 `name`、`worktree`，Claude 起后台会话时带 `--name`/`--worktree`；（登录检查不在这里：用 #622 的 `claude_wake::ready`。）其余构造处补两个字段。
+  - `host/src/handoff_start.rs`（新）：宿主实现，另起线程开会话、通知原会话；`host/src/messages/handoff.rs`（新）：先用 #622 的 `claude_wake::ready` 查命令行登录，再用驿窗自己的开会话通道开、跟着搬进桌面应用；`lib.rs`、`runtime/src/lib.rs` 接线；`host/Cargo.toml` 加 `uuid`（工作区已有同版本）。
   - `hud/src/permissions/HandoffStartCard.tsx`：卡上说明改成「点『开始』，驿窗在后台按这张交接卡开新会话，它第一轮停下后出现在 Claude 里；原会话会收到通知撤掉这张卡」；`approval-list.ts` 注释。
   - `docs/LESSONS.md` L-97、`docs/DECIDED.md` 新登一行并在 11-09 #293 行标明被取代。
-- 测试：`pnpm run check` 通过（`check exit 0`）；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 pass 1331 fail 0，前端 `ℹ pass 586` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 83` `ℹ fail 0`。新测试：`a_handoff_cards_brief_is_its_background_then_its_prompt_from_its_line`、`a_card_without_the_handoff_title_or_any_words_has_no_brief`、改写的 `a_handoff_card_hangs_a_start_tag_until_the_user_moves_on`、`a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree`、`whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status`、`the_cards_session_is_told_to_put_the_card_away_or_why_it_stays`。未先单独跑红：测试和实现同时写的。日志在证据目录 `check.log` `test.log` `node-tests.log`。
+- 测试：`pnpm run check` 通过（`check exit 0`）；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 pass 1331 fail 0，前端 `ℹ pass 586` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 83` `ℹ fail 0`。新测试：`a_handoff_cards_brief_is_its_background_then_its_prompt_from_its_line`、`a_card_without_the_handoff_title_or_any_words_has_no_brief`、改写的 `a_handoff_card_hangs_a_start_tag_until_the_user_moves_on`、`a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree`、`the_cards_session_is_told_to_put_the_card_away_or_why_it_stays`。未先单独跑红：测试和实现同时写的。日志在证据目录 `check.log` `test.log` `node-tests.log`。
 - 验证：真实环境里分段实测——`claude --bg --name "【交接】驿窗617命令行试跑" -- …` 起出后台会话、名字生效；本机命令行 Claude 当时没登录（`claude auth status` 为 `loggedIn: false`），第一轮回「Login expired · Please run /login」；`claude://resume` 搬进桌面应用后再发一句，会话回「收到」（会话 `local_2b0fab64-…`，测试用，可归档）。实机第一次侧栏实点（15:14，常浩点）：驿窗收到点击、后台开出会话 `41fc964a`（名字是卡标题），搬进桌面应用，本会话收到撤卡通知并 `dismiss_task` 成功（插件送进来的一轮可以撤卡）；但命令行没登录，新会话第一轮只回「请登录」，原来加的「搬进去后自动补一句」被后台续接用命令行接走、又失败（L-98）。于是去掉自动补话，改成开之前先查登录。
 - 截图：无（卡片版式没变，只改说明文字）。
 - 发布与回读：见下（装机后补）。
@@ -48,6 +48,27 @@
 - 发布与回读：变基后从 main `0294153` + 本改动打包，`install.sh 616-project-root`：装前 `11e70e24d382` 已备份，产物 `29eb70db69f0` / 已装 `29eb70db69f0`，签名 `H"b773068e`；冒烟没截到侧栏（屏幕锁着），应用 13:52 已起、`postpane.log` 正常，本次无界面改动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-616-project-root/PostPane-11e70e24d382.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 本轮新坑：无
 - skill 进化：无
+## 后台续接前先查本机 Claude Code 登没登录：没登录就留在会话队列、卡上说清，不再「转回失败两次交还常浩」（#544 第 7 步缺口 3）（2026-11-30，Claude，常浩对改动确认回「都按推荐」=换个改法；已提交，PR 见描述，合并后从 main 装机；已登记 DECIDED.md）
+
+- 时间：开工 `2026-11-30 13:55`（`date '+%F %H:%M'` 记录）。来由：#544 缺口「转回送不到自动重投」。查因：`/usr/local/bin/claude`（2.1.318）`claude auth status` 为 `loggedIn: false`；`postpane.log` 从 11-29 22:47 起每次后台续接都报「Failed to authenticate: OAuth session expired」，接力转回（11-30 01:56、11:39 两次「转回 Claude 失败两次，交还常浩」，13:57 又一次）和侧栏回答 Claude 提问的续接（11-29 23:10 起 6 次）都是。无限重投在没登录时没用，常浩选换个改法。
+- 改了哪些文件（你要求的）：
+  - `claude_wake.rs`：新 `ready`，跑 `claude auth status`（一分钟内只问一次，读不出算已登录）；`command` 也先查，侧栏回答那一路没登录时卡上写原因、照旧等着。`logged_in`、`signed_out` 两个小函数。
+  - `handoff.rs`：`Lines` 加 `wakeable`（默认可以）；转回时会话已停、没登录：不续接，排进会话队列，卡上记一步原因（`unwakeable`）。
+  - `back/desk_wake.rs`：排队 3 分钟要续接时先查，没登录不撤回、只记一次（`Book::trouble_once`，`back/book_wake.rs`），登上后下一次照常撤回续接；跑到一半才因没登录失败的，停因 `woke_signed_out`，不再写「失败两次」。`sending/desk_lines.rs` 接上 `ready`。
+  - 测试 `tests/background_run.rs` 三条：没登录排队、只说一次、登上后续接；跑到一半没登录说清；`auth status` 读法。
+  - 文档：`docs/chatgpt-channel.md` 后台续接一段、`docs/接力规范.md` ⑦ 转回一格改现行；`docs/DECIDED.md` 加一行。
+- 我顺手改的：纸飞机方向 `Toss`、`toss` 从 `handoff.rs` 挪到新文件 `handoff/toss.rs`，不改行为（`handoff.rs` 2044 → 1989 行，允许名单上限收到 1989）；`mcp_clients::paths` 改 `pub(crate)` 给登录检查用。
+- 行为变化（动手前已在会话里列出）：后台续接前先查登录；没登录时接力回信留在会话队列不交还、侧栏回答卡写原因；跑到一半没登录的停因改说没登录。没登录检查只管登录，权限模式、会话记录这些续接不了的照旧交还常浩。
+- 测试：`cargo test -p agent-hud-host background_run` 7 条全过；`pnpm run check` 通过；`pnpm test` 第一次 Rust 编译失败（挪代码漏了测试用的 `Step` 导入，已补）、Chrome 插件一条「a tab put in front late…」负载下失败（没动插件，单独重跑 `ℹ pass 1`，同 L-91 一类）；补后重跑 6 套失败 0 套（Rust 1332 条）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。证据 `evidence/2026-11-30-544-wake-login/`。
+- 验证：替身通过（假 Lines）。真实环境：现在本机 claude 没登录，装机后下一次后台续接会走新分支；常浩登录后回读 `claude auth status` 为 `loggedIn: true`。
+- 截图：无界面改动（卡上文字）。
+- 发布与回读：合并后从 main 装机，记在 `evidence/2026-11-30-544-wake-login-main/`。
+- 与授权不一致之处、遗留问题、范围外发现：
+  - 要常浩本人做：在终端带代理跑 `claude auth login`（全局坑 G-27：不带代理浏览器显示成功、命令行仍没登上），以终端出现 `Login successful.`、`claude auth status` 为 `loggedIn: true` 为准。
+  - 主线：接力治本｜✅ 0–6、#615、#618、#619、缺口 3（本节）⏳ 常浩登录、缺口 2 兜底比对去留、4 真实接力里改坏页面看卡和通知（常浩已同意，在「驿窗自检」项目做）、5 自动触发连跑 3 天、全表正文逐格改。
+- 本轮新坑：无。
+- skill 进化：无。
+
 ## 插件 0.2.20 手动自检通过、页面副本不带中文；接力规范和异常全表的过期标注改正（#544 第 7 步缺口第 1 项）（2026-11-30，Claude，常浩回「都按推荐」：#544 不关、按缺口接着补；已提交，PR 见描述，只改文档、无需装机）
 
 - 时间：开工 `2026-11-30 13:47`（`date '+%F %H:%M'` 记录）。来由：常浩回「都按推荐」，插件重新加载后手动跑自检，再开始补 #544 第 7 步的缺口。

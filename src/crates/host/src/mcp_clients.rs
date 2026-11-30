@@ -25,7 +25,7 @@ pub(crate) fn home() -> Result<PathBuf, String> {
 fn client(id: &str) -> Result<Client, String> {
     Client::from_id(id).ok_or_else(|| "Unknown MCP client".into())
 }
-fn paths(home: &std::path::Path) -> Vec<PathBuf> {
+pub(crate) fn paths(home: &std::path::Path) -> Vec<PathBuf> {
     let mut dirs = vec![
         home.join(".bun/bin"),
         home.join(".local/bin"),

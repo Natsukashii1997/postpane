@@ -23,8 +23,6 @@ pub struct FakeClaude {
     /// its start reads anything: what happens beside a start at that moment.
     #[allow(clippy::type_complexity)]
     pub agy_spawned: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// What `claude auth status` says of `loggedIn`; None prints nothing.
-    pub logged_in: Mutex<Option<bool>>,
 }
 impl FakeClaude {
     pub fn new(claude_config: PathBuf) -> Self {
@@ -35,7 +33,6 @@ impl FakeClaude {
             agy: Mutex::new((String::new(), false)),
             agy_stopped: Default::default(),
             agy_spawned: Mutex::new(None),
-            logged_in: Mutex::new(Some(true)),
         }
     }
     fn state_file(&self) -> PathBuf {
@@ -94,10 +91,6 @@ impl ProcessRunner for FakeClaude {
                 self.set_turn("working", Some("busy"));
                 Ok(output(0, format!("backgrounded · {JOB} · phone-task\n")))
             }
-            Some("auth") => Ok(match *self.logged_in.lock().unwrap() {
-                Some(logged_in) => output(0, json!({"loggedIn": logged_in}).to_string()),
-                None => output(1, String::new()),
-            }),
             Some("stop") if plan.arguments.get(1).map(String::as_str) == Some(JOB) => {
                 let _ = fs::remove_file(self.registry_file());
                 let mut state = fs::read(self.state_file())

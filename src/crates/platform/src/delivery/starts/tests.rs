@@ -414,16 +414,3 @@ fn launch_trusts_the_task_folder_only_where_claude_code_is_set_up() {
     fixture.starts().trust_task_folder().unwrap();
     assert!(!fixture.home().join(".claude.json").exists());
 }
-
-#[test]
-fn whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status() {
-    // #617, L-98: a background start needs the command line logged in.
-    let fixture = StartFixture::new();
-    let starts = fixture.starts();
-    assert_eq!(starts.claude_logged_in(), Some(true));
-    *fixture.fake.logged_in.lock().unwrap() = Some(false);
-    assert_eq!(starts.claude_logged_in(), Some(false));
-    *fixture.fake.logged_in.lock().unwrap() = None;
-    assert_eq!(starts.claude_logged_in(), None);
-    assert_eq!(fixture.fake.ran("auth"), 3);
-}

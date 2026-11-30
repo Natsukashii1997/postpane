@@ -15,11 +15,12 @@ impl AgentMessages {
         use agent_hud_runtime::delivery::{Provider, StartRequest};
         let own = self.own.as_ref().ok_or_else(crate::handoff_start::cannot)?;
         // Logged out, the session would start and stop on "please log in",
-        // and nothing PostPane sends it after runs anywhere else (L-98).
-        if own.starts.claude_logged_in() == Some(false) {
+        // and words sent after it moved into the desktop app run on that same
+        // command line again (L-98); the background runs' own check (#622).
+        if crate::claude_wake::ready().is_err() {
             return Err(agent_hud_runtime::l10n::text(
-                "命令行里的 Claude Code 没有登录（终端运行 claude 后输入 /login 可以登录）",
-                "Claude Code's command line is logged out (run claude in a terminal and /login)",
+                "本机 Claude Code 命令行没登录（或登录已过期）；在终端带上代理跑 claude auth login 重新登录（不带代理时浏览器显示成功、命令行仍没登上）",
+                "Claude Code's command line on this Mac is signed out; run claude auth login in a terminal",
             ));
         }
         let snapshot = self.snapshot()?;

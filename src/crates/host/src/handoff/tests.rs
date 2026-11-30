@@ -36,10 +36,10 @@ mod words_back;
 mod writing;
 
 use super::notice::{not_told, told as told_back, told_queued};
-use super::wake::woke_without_handover;
+use super::wake::{woke_signed_out, woke_without_handover};
 use super::*;
 use crate::claude_wake::wake_arguments;
-use crate::handoff::book::Flaw;
+use crate::handoff::book::{Flaw, Step};
 use std::cell::RefCell;
 
 /// Lines that write down what was sent and answer as told.
@@ -90,6 +90,8 @@ struct Fake {
     withdraw_fails: std::cell::Cell<bool>,
     /// Running Claude Code in the background fails, and why.
     wake_fails: RefCell<Option<String>>,
+    /// Claude Code cannot run sessions in the background now, and why (#544).
+    unwakeable: RefCell<Option<String>>,
     /// Pull requests' current commits, as GitHub would say (#347).
     heads: RefCell<HashMap<String, Result<String, String>>>,
     /// Passing a read-again on to the extension fails (#356).
@@ -276,6 +278,9 @@ impl Lines for Fake {
             .get(pr)
             .cloned()
             .unwrap_or(Err("未设置".into()))
+    }
+    fn wakeable(&self) -> Result<(), String> {
+        self.unwakeable.borrow().clone().map_or(Ok(()), Err)
     }
     fn wake(&self, handoff: &str, session: &str, text: &str) -> Result<(), String> {
         if let Some(error) = self.wake_fails.borrow().clone() {

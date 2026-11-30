@@ -24,7 +24,17 @@ impl Desk {
             let taken = lines
                 .left(CLAUDE, &session, &prompt, "")
                 .is_some_and(|(state, _)| state != "waiting");
-            if taken || !lines.stopped(&session) || !lines.withdraw(&session, &prompt) {
+            if taken || !lines.stopped(&session) {
+                continue;
+            }
+            // Claude Code signed out (#544): the words stay queued, for the
+            // session opened or the next tick once signed in; said once.
+            if let Err(why) = lines.wakeable() {
+                let why = unwakeable(&queued_quiet(), &why);
+                changed |= self.change(|book| book.trouble_once(&id, &why, now));
+                continue;
+            }
+            if !lines.withdraw(&session, &prompt) {
                 continue;
             }
             // The words as they were queued, a pass held back by its commit
@@ -64,8 +74,15 @@ impl Desk {
                 .get(id)
                 .is_some_and(|h| h.live() && h.phase == book::Phase::Returned);
             if waiting {
-                book.trouble(id, &woke_without_handover(result.err().as_deref()), now);
-                book.stop(id, &back_failed(), true, now);
+                let error = result.err();
+                book.trouble(id, &woke_without_handover(error.as_deref()), now);
+                let signed_out = error.as_deref().is_some_and(crate::claude_wake::signed_out);
+                let why = if signed_out {
+                    woke_signed_out()
+                } else {
+                    back_failed()
+                };
+                book.stop(id, &why, true, now);
             }
             true
         })
@@ -126,6 +143,27 @@ pub(super) fn woke_queued() -> String {
             book::WAKE_AFTER_MS / 60_000
         ),
         "The queued answer was not taken up and the session stayed quiet; PostPane took it back and runs the session in the background to work on it",
+    )
+}
+/// `woke_stopped` without what PostPane does about it.
+pub(crate) fn woke_stopped_short() -> String {
+    l10n::text(
+        "这个会话的 Claude 进程已停（桌面版会回收空闲会话），直接送话送不到",
+        "This session's Claude process stopped (the desktop app reclaims idle sessions), so the answer could not go straight to it",
+    )
+}
+/// Why the words wait queued rather than run in the background (#544).
+pub(crate) fn unwakeable(why: &str, error: &str) -> String {
+    l10n::text(
+        &format!("{why}；{error}。意见留在会话队列里，打开会话就继续"),
+        &format!("{why}; {error}. The answer stays queued and goes in once the session is opened"),
+    )
+}
+/// The stop when the background run found Claude Code signed out.
+pub(super) fn woke_signed_out() -> String {
+    l10n::text(
+        "后台续接时本机 Claude Code 命令行没登录，意见没送到，自动往返停下，交还常浩；在终端带上代理跑 claude auth login 重新登录",
+        "Claude Code's command line was signed out when run in the background, so the answer did not go in; left to you. Run claude auth login in a terminal",
     )
 }
 pub(super) fn queued_quiet() -> String {

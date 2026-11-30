@@ -789,4 +789,4 @@
 - 根因：`claude://resume` 搬进桌面应用只是登记会话，桌面应用不会马上给它起进程，插件也就不签到；`ClaudeReplies::reply` 看到会话「已结束」就走 `wake`（#520），用命令行 `claude -p --resume` 续跑，用的是命令行自己的登录。命令行没登录（`claude auth status` 为 `loggedIn: false`），后台开会话、搬进去后再送话，两步都跑在同一个没登录的命令行上。手动经桌面应用自己的发消息工具送就能跑（试跑会话回了「收到」），因为那条路用的是桌面应用的登录。
 - 正确做法：驿窗凡是要靠命令行 Claude 跑的事（后台开会话、续跑），先 `claude auth status` 看 `loggedIn`；没登录就不开、把原因（含怎么登录）告诉发起方，不指望之后再补一句救回来。命令行登录本身只有常浩能做。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/real-run-41fc964a.txt`（会话逐句和驿窗日志）。
-- 升级：〔机检〕已升级（2026-11-30，#617）：`whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status`；后台开交接会话前查登录（`host/src/messages/handoff.rs`）。可提议提升为全局坑：图形界面应用借用命令行工具时，命令行自己的登录状态要单独查。
+- 升级：〔结构〕已升级（2026-11-30，#617）：后台开交接会话前用 #622 的同一处检查 `claude_wake::ready`（`host/src/messages/handoff.rs`），后台续接和开会话共用一个入口。可提议提升为全局坑：图形界面应用借用命令行工具时，命令行自己的登录状态要单独查。
