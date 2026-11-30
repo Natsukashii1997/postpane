@@ -36,7 +36,9 @@ pub(super) struct State {
     pub(super) ticked: Option<i64>,
     /// Why the app did not start a run, said if the day ends without one.
     pub(super) waiting: Option<String>,
-    /// The newest result said in the command's output.
+    /// The newest result said in the command's output, as said: a day run
+    /// again comes out again (#544: a run passed after one failed was not
+    /// said, and the checkup kept showing the failure).
     pub(super) told: Option<String>,
 }
 
@@ -131,12 +133,7 @@ pub(super) fn tick(data: &Path, idle: Option<f64>) {
             }
         },
     }
-    if let Some((day, line)) = report::newest(data) {
-        if state.told.as_ref() < Some(&day) {
-            said.push(line);
-            state.told = Some(day);
-        }
-    }
+    said.extend(news(&mut state, report::newest(data)));
     if let Err(error) = report::save(
         &path,
         &serde_json::to_vec_pretty(&state).unwrap_or_default(),
@@ -144,6 +141,16 @@ pub(super) fn tick(data: &Path, idle: Option<f64>) {
         said.push(format!("状态没存下（{error}）"));
     }
     println!("{} 自检：{}", stamp(), said.join("；"));
+}
+
+/// The newest result, when it is not the one said last.
+pub(super) fn news(state: &mut State, newest: Option<(String, String)>) -> Option<String> {
+    let (_, line) = newest?;
+    if state.told.as_ref() == Some(&line) {
+        return None;
+    }
+    state.told = Some(line.clone());
+    Some(line)
 }
 
 /// Asks the running app to start; why not, in words for the log.

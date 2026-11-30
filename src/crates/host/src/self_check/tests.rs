@@ -1,5 +1,5 @@
 use super::checks::stopped_lines;
-use super::gate::{step, State, Step};
+use super::gate::{news, step, State, Step};
 use super::report::{self, Finding, Outcome, STOPS};
 use super::versions::main_checkout;
 use chrono::{Local, TimeZone};
@@ -138,6 +138,42 @@ fn the_newest_day_kept_is_what_the_command_says_and_a_kept_day_is_not_overwritte
     let kept = std::fs::read_to_string(report::folder(data).join("2026-11-29.json")).unwrap();
     assert!(kept.contains("\"passed\": true"));
     assert!(report::folder(data).join("2026-11-29.md").is_file());
+}
+
+#[test]
+fn the_newest_result_is_said_once_and_again_when_the_day_is_run_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let mut state = State::default();
+    assert_eq!(news(&mut state, report::newest(data)), None);
+    let failed = Outcome::of(
+        "2026-11-30",
+        "2026-11-30 11:17",
+        vec![Finding::new("送话往返", false, "没有找到输入框")],
+    );
+    report::write(data, &failed).unwrap();
+    assert_eq!(
+        news(&mut state, report::newest(data)),
+        Some("2026-11-30 结果失败：送话往返：没有找到输入框".into())
+    );
+    assert_eq!(news(&mut state, report::newest(data)), None);
+    // Run again the same day and passed: said, the failure no longer the
+    // newest the checkup reads.
+    let passed = Outcome::of(
+        "2026-11-30",
+        "2026-11-30 11:49",
+        vec![Finding::new("送话往返", true, "8 秒送出")],
+    );
+    report::write(data, &passed).unwrap();
+    let line = news(&mut state, report::newest(data)).unwrap();
+    assert!(line.starts_with("2026-11-30 结果通过"), "{line}");
+    assert_eq!(news(&mut state, report::newest(data)), None);
+    // A state kept by the version before, the day alone: said once more.
+    let mut old = State {
+        told: Some("2026-11-30".into()),
+        ..State::default()
+    };
+    assert_eq!(news(&mut old, report::newest(data)), Some(line));
 }
 
 #[test]
