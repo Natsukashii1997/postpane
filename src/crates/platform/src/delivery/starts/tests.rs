@@ -129,6 +129,31 @@ fn a_claude_start_moves_only_where_the_desktop_app_is_installed() {
 }
 
 #[test]
+fn a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree() {
+    // #617: a handoff card's session is named after the card, in a worktree
+    // of its own when the card asked for one.
+    let fixture = StartFixture::new();
+    fixture.install("Claude.app", true, true);
+    let mut starts = fixture.starts();
+    starts.update_offers(&fixture.sessions());
+    let mut request = fixture.request();
+    request.name = Some("【交接】门 A".into());
+    request.worktree = true;
+    assert_eq!(starts.start(request).unwrap().state, "started");
+    assert_eq!(
+        fixture.fake.calls.lock().unwrap()[0],
+        vec![
+            "--bg",
+            "--name",
+            "【交接】门 A",
+            "--worktree",
+            "--",
+            "Look at the failing test"
+        ]
+    );
+}
+
+#[test]
 fn a_turn_that_ended_with_a_question_moves_and_the_receipt_is_saved() {
     let fixture = StartFixture::new();
     fixture.install("Claude.app", false, true);
@@ -219,6 +244,8 @@ fn without_project(request_id: &str) -> StartRequest {
         text: "Plan a trip".into(),
         folder: String::new(),
         title: None,
+        name: None,
+        worktree: false,
     }
 }
 
@@ -386,4 +413,41 @@ fn launch_trusts_the_task_folder_only_where_claude_code_is_set_up() {
     fs::remove_file(fixture.home().join(".claude.json")).unwrap();
     fixture.starts().trust_task_folder().unwrap();
     assert!(!fixture.home().join(".claude.json").exists());
+}
+
+#[test]
+fn a_session_answered_only_by_the_log_in_line_stopped_on_login() {
+    // #617: the command line that started it was logged out; only then are
+    // its first words sent again once it is in the desktop app.
+    let fixture = StartFixture::new();
+    let starts = fixture.starts();
+    let folder = fixture.home().join(".claude/projects/-project");
+    fs::create_dir_all(&folder).unwrap(); // plain directory
+    let log = folder.join(format!("{SESSION}.jsonl"));
+    let said = |text: &str| {
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}).to_string()
+    };
+    assert!(!starts.stopped_on_login(SESSION), "no log yet");
+    fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
+    assert!(!starts.stopped_on_login(SESSION), "no answer yet");
+    fs::write(
+        &log,
+        format!("{}\n", said("Login expired · Please run /login")),
+    )
+    .unwrap();
+    assert!(starts.stopped_on_login(SESSION));
+    fs::write(
+        &log,
+        format!(
+            "{}\n{}\n",
+            said("Login expired · Please run /login"),
+            said("收到")
+        ),
+    )
+    .unwrap();
+    assert!(
+        !starts.stopped_on_login(SESSION),
+        "answered once in the desktop app"
+    );
+    assert!(!starts.stopped_on_login("not-a-session"));
 }

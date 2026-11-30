@@ -24,6 +24,7 @@ mod events;
 pub mod extension;
 mod float_notes;
 mod handoff;
+mod handoff_start;
 mod hud;
 mod instance;
 mod mcp_clients;
@@ -351,11 +352,9 @@ impl Service {
                     .map(|plugin| plugin.replies())
             });
         if let Some(replies) = replies {
-            backend
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .runtime
-                .set_session_replies(Some(replies));
+            let mut backend = backend.lock().unwrap_or_else(PoisonError::into_inner);
+            handoff_start::connect(&mut backend, &replies);
+            backend.runtime.set_session_replies(Some(replies));
         }
         // Before the first collection pass too, so the first reads already
         // reach the product's conversation store.

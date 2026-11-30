@@ -2,6 +2,7 @@
 pub mod account;
 mod background;
 pub mod cloud;
+pub mod handoff_brief;
 mod hooks;
 pub mod jobs;
 pub mod plans;

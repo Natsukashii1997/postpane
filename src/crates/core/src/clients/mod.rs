@@ -6,4 +6,5 @@
 pub(crate) mod antigravity;
 pub(crate) mod antigravity_whole;
 pub(crate) mod claude_desktop;
+pub(crate) mod handoff_start;
 pub(crate) mod workbuddy;

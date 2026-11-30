@@ -68,6 +68,14 @@ pub struct StartRequest {
     /// The new Codex thread's name; its first line of text when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The new Claude Code session's name (`--name`): a handoff card's
+    /// title (#617). Claude Code names it itself when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the new Claude Code session works in a git worktree of its
+    /// own (`--worktree`), as a handoff card may ask (#617).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -213,6 +213,8 @@ impl StartFixture {
             text: "Look at the failing test".into(),
             folder: "~/project".into(),
             title: None,
+            name: None,
+            worktree: false,
         }
     }
     pub fn saved_receipt(&self) -> StartReceipt {
