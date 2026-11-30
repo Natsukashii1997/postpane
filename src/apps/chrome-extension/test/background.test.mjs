@@ -1326,6 +1326,22 @@ test("a sending says whether send was pressed, on either try", async () => {
   assert.equal(wentSecond.ok, true);
 });
 
+// #544-6 (2026-11-30, the first daily self-check; relays 11-28 15:31,
+// 11-29 21:25 and 21:52): a tab opened or kept in the background showed no
+// composer in 15 seconds, and the words never went. Put in front, it does.
+test("a page that shows no composer is put in front and tried again", async () => {
+  const went = await sending([unsent("no-composer", false), { ok: true }]);
+  assert.equal(went.ok, true);
+  const never = await sending([
+    unsent("no-composer", false),
+    unsent("no-composer", false),
+  ]);
+  assert.deepEqual(
+    [never.ok, never.reason, never.pressed],
+    [false, "no-composer", false],
+  );
+});
+
 test("a sending never begun is told as not pressed, a tab gone meanwhile as not known", async () => {
   assert.deepEqual(await sending([], { watched: false }), {
     type: "sent",

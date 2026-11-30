@@ -244,10 +244,13 @@ async function submit(tabId, text, until, conversation) {
   try {
     first = await chrome.tabs.sendMessage(tabId, ask);
     const again =
-      !first.ok && ["send-failed", "composer-mismatch"].includes(first.reason);
+      !first.ok &&
+      ["send-failed", "composer-mismatch", "no-composer"].includes(first.reason);
     if (!again) return first;
-    // Some pages only accept input while the tab is in front; a draft that
-    // came back in the box (#410) is emptied again on the second try. Not in
+    // Some pages only accept input while the tab is in front, and a tab in
+    // the background may not draw the composer at all (#544-6: three relays
+    // 11-28 to 11-29, and the first daily self-check, never went); a draft
+    // that came back in the box (#410) is emptied again on the second try. Not in
     // front by `until`, the second try is not begun, and what the first said
     // of send stands (#466 review P1-02).
     const front = () => chrome.tabs.update(tabId, { active: true });

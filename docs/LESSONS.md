@@ -766,3 +766,11 @@
 - 补（2026-11-30 09:00–09:30，装机后真实页面复测）：翻到上方、标签页又不在前台时，点「滚动到底部」什么都不发生（ChatGPT 在不显示的页面里不画新内容，#410），「答完」一直不报；页面一显示出来，点击随即生效，1 秒内报出正确的最新回信，从不报旧的。实测：Claude in Chrome 的测试窗口不碰它约 20 秒就被 Chrome 当成不显示（`visibilitychange` → hidden），执行脚本、截图时又变回显示。#611 当时以为是「ChatGPT 不理太早的点击」而加了每秒再点（最多 10 次），时间线复核后改正：真正原因是页面不显示；再点无害，但作用不大。复测这类事先记 `document.visibilityState`，测试窗口会自己变成后台，结论要分「显示 / 不显示」两种写。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-544-scroll-end/`（`red-*.log`、`green-content.log`）；真实页面实测记录见同目录 `real-page.md`；点击被丢的时间线和红绿测试见 `2026-11-30-544-reveal-retry/`。
 - 升级：〔提醒〕未升级：同类读法已收在 `page.js` 一处（#548），新测试守住三处入口；后台标签页点按钮后画不画没能实测（测试标签页和常浩的窗口一起显示，切不到后台），按 #410 的切前台路径兜底。
+
+## L-96 后台打开的 ChatGPT 标签页可能根本不画输入框，插件等满 15 秒就报「没找到输入框」，接力没送出；「切前台再试」只给了另外两种原因（2026-11-30）
+
+- 现象：第一次每日自检（11-30 11:17）在新建的「驿窗自检」项目里开会话，报「没有找到 ChatGPT 输入框」；同一个页面切到前台一打开，输入框就在。翻 `handoffs.json`：11-28 15:31、11-29 21:52 两张接力新开会话失败（`notOpened`），11-29 21:25 一段送话没送成，原因全是这一句。
+- 根因：插件新开会话、送话都在后台标签页里做（`chrome.tabs.create({active:false})`）。ChatGPT 不在后台标签页画新内容（#410、L-95），刚打开的页面输入框可能一直不出现；`page.js` `press` 等 15 秒找不到就回 `no-composer`。`background.js` `submit` 原来只在 `send-failed`、`composer-mismatch` 时切前台再试一次，`no-composer` 不在里面。
+- 正确做法：凡是「页面没画出来」可能造成的失败，都先把标签页在它自己的窗口里切到前台再试一次（插件 0.2.19 把 `no-composer` 加进重试名单）。新加一种失败原因时，对照这份名单想一遍：后台不画会不会也造成它。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-544-no-composer/`（`red.log`、`green-background.log`）；自检报告 `<数据目录>/self-check/2026-11-30.md`。
+- 升级：〔机检〕每日自检每天在后台开一次新会话，这类失败当天就会通知；`background.test.mjs` "a page that shows no composer is put in front and tried again" 守住重试名单。
