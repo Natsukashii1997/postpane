@@ -30,6 +30,21 @@
 - 发布与回读：变基后从 main `0294153` + 本改动打包，`install.sh 616-project-root`：装前 `11e70e24d382` 已备份，产物 `29eb70db69f0` / 已装 `29eb70db69f0`，签名 `H"b773068e`；冒烟没截到侧栏（屏幕锁着），应用 13:52 已起、`postpane.log` 正常，本次无界面改动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-616-project-root/PostPane-11e70e24d382.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 本轮新坑：无
 - skill 进化：无
+## #544 验收第 1 条真实环境端到端通过：标签页里改掉回答标记，两次重读后卡上写明「认不出回答格子」并通知发起会话；#622 装机让给 #621（2026-11-30，Claude，常浩同意在「驿窗自检」项目里改坏页面验一次；已提交，PR 见描述，只改文档、无需装机）
+
+- 时间：开工 `2026-11-30 15:15`（`date '+%F %H:%M'` 记录）。来由：#544 第 7 步缺口 4，常浩回「都按推荐」同意在自检项目里做。
+- 做法：Claude in Chrome 在常浩 Chrome 里开「驿窗自检」项目新会话 `6b0d234c…`，标签页里用脚本把回答标记 `…:assistant` 改成 `…:bot-test` 并保持；本会话调 `relay_to_chatgpt` 送进这个会话（接力 `h1a22b52693501`）。
+- 结果（真实 Chrome + 真实 ChatGPT）：15:22:29、15:26:29 两次重读，体检报 `missing: ["answers"]`；15:26:29 停下，卡上停因「ChatGPT 页面改版：驿窗认不出回答格子，读不到回信，自动往返停下，交还常浩；要先修驿窗的 Chrome 插件；已发到 Claude 会话」，`postpane.log` 一行。验完断开脚本、刷新页面恢复，`relay_end` 收掉接力，关掉标签页；测试会话留在自检项目里。证据 `evidence/2026-11-30-544-page-changed-e2e/`。
+- 改了哪些文件：`CURRENT.md`（本节）。
+- 测试：只改文档。`node --test tests/handoff-format.test.mjs` `ℹ pass 2` / `ℹ fail 0`；推送前钩子跑 `node --test tests/*.test.mjs`。
+- 验证：见上，真实环境。发起会话收到通知这一步，卡上写「已发到 Claude 会话」，本会话这一轮还没看到转进来的通知，未回读。
+- 截图：侧栏面板 `evidence/2026-11-30-544-page-changed-e2e/panel.png`（停下的卡在折叠的积压里，面板截图里没露出；顶部 Claude 卡写着「Claude Code 已退出登录」，和 #622 查出的根因一致）。
+- 发布与回读：#622 已合并没装上：装机脚本发现装着的是 #621 分支包（另一会话 14:47 装的，PR 还开着），按 L-05 没抢；#621 合并后从 main 装就带上 #622。
+- 与授权不一致之处、遗留问题、范围外发现：
+  - 主线：接力治本｜✅ 0–6、#615、#618、#619、#622（未装机）、缺口 4（本节）⏳ 常浩带代理登录 claude、#622 跟 #621 装机、缺口 2 兜底比对去留、5 自动触发连跑 3 天、全表正文逐格改。
+- 本轮新坑：无。
+- skill 进化：无。
+
 ## 后台续接前先查本机 Claude Code 登没登录：没登录就留在会话队列、卡上说清，不再「转回失败两次交还常浩」（#544 第 7 步缺口 3）（2026-11-30，Claude，常浩对改动确认回「都按推荐」=换个改法；已提交，PR 见描述，合并后从 main 装机；已登记 DECIDED.md）
 
 - 时间：开工 `2026-11-30 13:55`（`date '+%F %H:%M'` 记录）。来由：#544 缺口「转回送不到自动重投」。查因：`/usr/local/bin/claude`（2.1.318）`claude auth status` 为 `loggedIn: false`；`postpane.log` 从 11-29 22:47 起每次后台续接都报「Failed to authenticate: OAuth session expired」，接力转回（11-30 01:56、11:39 两次「转回 Claude 失败两次，交还常浩」，13:57 又一次）和侧栏回答 Claude 提问的续接（11-29 23:10 起 6 次）都是。无限重投在没登录时没用，常浩选换个改法。
