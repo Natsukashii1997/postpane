@@ -194,3 +194,43 @@ fn the_owners_stuck_review_is_taken_when_read_again() {
         "a pass ends it"
     );
 }
+
+/// #544: the words are held to only when the page names no prompt
+/// (`desk_belongs`). Whether a finished turn came with ChatGPT's id is
+/// written down, never the id, so a few days of lines show whether that
+/// fallback is ever used.
+#[test]
+fn whether_a_finished_turn_named_its_prompt_is_logged_but_not_the_id() {
+    let (temp, desk) = desk_of(5);
+    let lines = Fake::default();
+    opened_with(&desk, &lines, "简短送审", Some("p1"));
+    desk.observe(
+        &json!({"type":"turn","phase":"start","conversation":"c-new","promptId":"p1"}),
+        3,
+    );
+    desk.observe(&answered("别的话", None, "随便聊聊", "m0"), 4);
+    desk.observe(
+        &answered("简短送审", Some("p1"), "审查出口：返修\n结论：需修改", "m1"),
+        5,
+    );
+    let log = std::fs::read_to_string(turns_path(&temp.path().join("data"))).unwrap();
+    assert!(!log.contains("\"p1\""), "the id itself is not kept: {log}");
+    let known: Vec<(String, Value)> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|l| {
+            (
+                l["phase"].as_str().unwrap().to_owned(),
+                l["promptIdKnown"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("start".to_owned(), Value::Null),
+            ("complete".to_owned(), Value::Bool(false)),
+            ("complete".to_owned(), Value::Bool(true)),
+        ]
+    );
+}
