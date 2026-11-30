@@ -709,8 +709,31 @@ fn handing_off(root: &Path, session: &str, title: &str) -> std::path::PathBuf {
             "content": [{"type": "text", "text": "上下文已到约 50%，建议切到新会话。"}]}),
         ),
     ];
+    // The session works in a project folder, where its handoff opens (#617).
+    let lines = lines.map(|line| {
+        let mut value: Value = serde_json::from_str(&line).unwrap();
+        value["cwd"] = json!("/work/repo");
+        value.to_string()
+    });
     fs::write(&path, lines.join("\n") + "\n").unwrap();
     path
+}
+
+/// A host that starts handoff cards' sessions: records each card it is
+/// given, and refuses with `refusal` when one is set (#617).
+#[derive(Default)]
+struct FakeStarts {
+    refusal: std::sync::Mutex<Option<String>>,
+    started: std::sync::Mutex<Vec<replies::HandoffStart>>,
+}
+impl replies::HandoffStarts for FakeStarts {
+    fn start(&self, card: replies::HandoffStart) -> Result<(), String> {
+        if let Some(refusal) = self.refusal.lock().unwrap().clone() {
+            return Err(refusal);
+        }
+        self.started.lock().unwrap().push(card);
+        Ok(())
+    }
 }
 
 fn append_line(path: &Path, line: String) {
@@ -740,20 +763,38 @@ fn a_handoff_card_hangs_a_start_tag_until_the_user_moves_on() {
     assert_eq!(card["title"], "【交接】驿窗｜START 小签");
     // The START tag says it already: no 「切换会话」 heading beside it (#559).
     assert!(card["questions"][0]["header"].is_null(), "{card:?}");
-    // With no host that reaches the session it can only be started in Claude's own window.
+    // With no host that starts sessions it can only be started in Claude's own window.
     assert_eq!(card["answersQuestion"], false);
     assert!(card["answerNote"].is_string());
-
-    // A host that reaches it: the sidebar's 开始 sends 「开始」 into the session, which starts the
-    // card itself, and the card goes (#292).
+    // A host that reaches the session but starts nothing changes nothing: 「开始」 sent into the
+    // session never started one, the Claude desktop app refuses a start from that turn (#617).
     let host = std::sync::Arc::new(FakeReplies::default());
     backend.set_session_replies(Some(host.clone()));
     host.reached.lock().unwrap().insert(handing.to_string());
+    assert_eq!(desktop_cards(&mut backend)[0]["answersQuestion"], false);
+
+    // A host that starts sessions: the sidebar's 开始 has it start the card's session, in the
+    // proposing session's folder, named after the card, with the card's words; nothing goes into
+    // the session from here, and the card goes (#617).
+    let starts = std::sync::Arc::new(FakeStarts::default());
+    backend.set_handoff_starts(Some(starts.clone()));
     let card = desktop_cards(&mut backend).remove(0);
     assert_eq!(card["badge"], "START");
     assert_eq!(card["answersQuestion"], true);
     let key = card["questions"][0]["answerKey"].clone();
     let start = json!({"kind": "answer", "answers": {key.as_str().unwrap(): {"selected": [], "custom": "开始"}}});
+    // A host that cannot begin the start leaves the card waiting, with why.
+    *starts.refusal.lock().unwrap() = Some("Claude Code is not installed".into());
+    let refused = backend.request(
+        "answer_request",
+        json!({"id": card["id"], "decision": start}),
+    );
+    assert!(
+        format!("{refused:?}").contains("Claude Code is not installed"),
+        "{refused:?}"
+    );
+    assert_eq!(desktop_cards(&mut backend).len(), 1, "still waiting");
+    *starts.refusal.lock().unwrap() = None;
     backend
         .request(
             "answer_request",
@@ -761,11 +802,22 @@ fn a_handoff_card_hangs_a_start_tag_until_the_user_moves_on() {
         )
         .unwrap();
     assert_eq!(
-        host.sent.lock().unwrap().clone(),
-        vec![("claude".into(), handing.into(), "开始".into())]
+        starts.started.lock().unwrap().clone(),
+        vec![replies::HandoffStart {
+            session: handing.into(),
+            folder: "/work/repo".into(),
+            title: "【交接】驿窗｜START 小签".into(),
+            words: "① 目标…".into(),
+            worktree: false,
+        }]
+    );
+    assert!(
+        host.sent.lock().unwrap().is_empty(),
+        "nothing sent into the session"
     );
     assert!(desktop_cards(&mut backend).is_empty(), "started");
     backend.set_session_replies(None);
+    backend.set_handoff_starts(None);
 
     // The user's next words in that session: the reminder has done its work.
     let at = Utc::now().to_rfc3339();

@@ -87,8 +87,9 @@ impl crate::AgentHudCore {
     /// here; Err gives why it can only be answered in the app. An offer's
     /// buttons are the app's own actions, which no words stand for; a box
     /// needs answering on and a host that reaches its session. A handoff card
-    /// is answered as a box is: the sidebar's 开始 sends 「开始」 into its
-    /// session, which starts the card itself (#292).
+    /// needs answering on and a host that starts sessions: the sidebar's 开始
+    /// has the host start the card's session itself (#617; the card's own
+    /// session cannot, #292).
     pub(crate) fn desktop_ask_way(
         &self,
         session: &str,
@@ -105,6 +106,12 @@ impl crate::AgentHudCore {
         }
         if let Some(off) = self.claude_answers_off() {
             return Err(off);
+        }
+        if ask.kind == "handoff" {
+            return match self.claude_desktop.starts {
+                Some(_) => Ok(()),
+                None => Err(Unreachable::new(super::handoff_start::cannot_start(), None)),
+            };
         }
         match &self.session_replies {
             Some(replies) => replies.reaches(CLAUDE.id, session),
@@ -157,7 +164,11 @@ impl crate::AgentHudCore {
         };
         let key = key.clone();
         let view = self.requests.checked(id, decision, now)?;
-        if let Some(words) = desktop_ask_words(&view, decision) {
+        if view["badge"] == "START" {
+            if decision["kind"] == "answer" {
+                self.start_handoff(&view)?;
+            }
+        } else if let Some(words) = desktop_ask_words(&view, decision) {
             if let Some(off) = self.claude_answers_off() {
                 return Err(off.note);
             }
@@ -198,6 +209,8 @@ pub(crate) struct ClaudeDesktop {
     /// The keys of next steps folded into another session's card: they stay
     /// away once that card is answered, while they stand (2026-11-28).
     pub(crate) forwarded: HashSet<String>,
+    /// The host's way to start a handoff card's session (#617).
+    pub(crate) starts: Option<std::sync::Arc<dyn crate::replies::HandoffStarts>>,
 }
 
 impl ClaudeDesktop {

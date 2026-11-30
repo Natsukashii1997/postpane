@@ -774,3 +774,19 @@
 - 正确做法：凡是「页面没画出来」可能造成的失败，都先把标签页在它自己的窗口里切到前台再试一次（插件 0.2.19 把 `no-composer` 加进重试名单）。新加一种失败原因时，对照这份名单想一遍：后台不画会不会也造成它。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-544-no-composer/`（`red.log`、`green-background.log`）；自检报告 `<数据目录>/self-check/2026-11-30.md`。
 - 升级：〔机检〕每日自检每天在后台开一次新会话，这类失败当天就会通知；`background.test.mjs` "a page that shows no composer is put in front and tried again" 守住重试名单。
+
+## L-97 侧栏交接卡「开始」靠原会话自己调 start_session，Claude 桌面应用拒绝插件送进来那一轮开新会话；上线 20 天点了 14 次一次没成，测试只在替身里过（2026-11-30）
+
+- 现象：#293（11-10）起侧栏 START 交接卡点「开始」，驿窗替常浩在原会话回一句「开始」。原会话照规则调 `mcp__ccd_session__start_session`，每次都回 "The user is working over Remote Control, and this turn can't start that session, so nothing was started"，会话转述成「你现在是远程控制，开不了」。11-10 至 11-30 本机 14 次：13 次被拒，1 次常浩已经手动开过。
+- 根因：插件送进来的话在会话记录里是 `origin.kind: plugin`，桌面应用把这一轮当成不是本人在场开的头，不许它开新会话（它只许提议）。#293 的核心测试用 `FakeReplies` 只验「开始」两个字送没送进会话，没人验送进去之后会话开不开得出来；实机验收那次也没真点一次看结果。
+- 正确做法：要替常浩开 Claude 会话，由驿窗自己开（`claude --bg` 起后台会话，第一轮停下再 `claude://resume` 搬进桌面应用，#617），不经过原会话的 start_session；原会话只用来通知撤卡。凡是「驿窗把话送进会话、靠会话去做某件事」的功能，验收要看到那件事真的发生，只看到话送到了不算（G-34 同类）。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/plugin-start-refusals.txt`（14 次逐条时间、会话和返回原文）。
+- 升级：〔机检〕已升级（2026-11-30，#617）：`a_handoff_card_hangs_a_start_tag_until_the_user_moves_on` 断言只有能开会话的宿主时卡才可点、点了不往会话里送字。
+
+## L-98 搬进 Claude 桌面应用的会话没有在跑的进程，驿窗往里送话会被「后台续接」用命令行接走；命令行没登录就又失败一次（2026-11-30）
+
+- 现象：#617 实机第一次点「开始」：驿窗用命令行起的后台会话（`41fc964a`）第一轮回「Login expired · Please run /login」，搬进桌面应用后，驿窗补的一句「照第一条消息开始做」11 秒后由 `Background Claude run for the HUD's answer` 接走，又回「OAuth session expired and could not be refreshed」。同一天 13:57 一次接力续跑也是同一句失败。
+- 根因：`claude://resume` 搬进桌面应用只是登记会话，桌面应用不会马上给它起进程，插件也就不签到；`ClaudeReplies::reply` 看到会话「已结束」就走 `wake`（#520），用命令行 `claude -p --resume` 续跑，用的是命令行自己的登录。命令行没登录（`claude auth status` 为 `loggedIn: false`），后台开会话、搬进去后再送话，两步都跑在同一个没登录的命令行上。手动经桌面应用自己的发消息工具送就能跑（试跑会话回了「收到」），因为那条路用的是桌面应用的登录。
+- 正确做法：驿窗凡是要靠命令行 Claude 跑的事（后台开会话、续跑），先 `claude auth status` 看 `loggedIn`；没登录就不开、把原因（含怎么登录）告诉发起方，不指望之后再补一句救回来。命令行登录本身只有常浩能做。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/real-run-41fc964a.txt`（会话逐句和驿窗日志）。
+- 升级：〔结构〕已升级（2026-11-30，#617）：后台开交接会话前用 #622 的同一处检查 `claude_wake::ready`（`host/src/messages/handoff.rs`），后台续接和开会话共用一个入口。可提议提升为全局坑：图形界面应用借用命令行工具时，命令行自己的登录状态要单独查。

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+uuid = { version = "1", features = ["v4"] }
 tauri = { version = "=2.12.4", features = ["tray-icon"] }
 serde_json.workspace = true
 chrono.workspace = true

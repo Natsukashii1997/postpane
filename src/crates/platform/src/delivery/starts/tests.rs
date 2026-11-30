@@ -129,6 +129,31 @@ fn a_claude_start_moves_only_where_the_desktop_app_is_installed() {
 }
 
 #[test]
+fn a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree() {
+    // #617: a handoff card's session is named after the card, in a worktree
+    // of its own when the card asked for one.
+    let fixture = StartFixture::new();
+    fixture.install("Claude.app", true, true);
+    let mut starts = fixture.starts();
+    starts.update_offers(&fixture.sessions());
+    let mut request = fixture.request();
+    request.name = Some("【交接】门 A".into());
+    request.worktree = true;
+    assert_eq!(starts.start(request).unwrap().state, "started");
+    assert_eq!(
+        fixture.fake.calls.lock().unwrap()[0],
+        vec![
+            "--bg",
+            "--name",
+            "【交接】门 A",
+            "--worktree",
+            "--",
+            "Look at the failing test"
+        ]
+    );
+}
+
+#[test]
 fn a_turn_that_ended_with_a_question_moves_and_the_receipt_is_saved() {
     let fixture = StartFixture::new();
     fixture.install("Claude.app", false, true);
@@ -219,6 +244,8 @@ fn without_project(request_id: &str) -> StartRequest {
         text: "Plan a trip".into(),
         folder: String::new(),
         title: None,
+        name: None,
+        worktree: false,
     }
 }
 

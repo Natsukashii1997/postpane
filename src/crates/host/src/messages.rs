@@ -22,6 +22,8 @@ use std::{
 };
 use tauri::Manager;
 
+mod handoff;
+
 const LOOK: Duration = Duration::from_secs(5);
 
 /// The host's own senders, shared with handoffs: a Codex doer's words go

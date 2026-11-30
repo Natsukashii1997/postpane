@@ -296,6 +296,8 @@ mod tests {
             text: "修一下登录页".into(),
             folder: String::new(),
             title: None,
+            name: None,
+            worktree: false,
         };
         // What `start` saves before it asks the client.
         intent(&fixture.receipts());
@@ -609,6 +611,8 @@ mod tests {
             text: "修一下登录页".into(),
             folder: String::new(),
             title: None,
+            name: None,
+            worktree: false,
         };
         let started = starts
             .start_agy(&fixture.home(), &request, "no server".into())
@@ -756,6 +760,8 @@ mod tests {
             text: "hi".into(),
             folder: String::new(),
             title: None,
+            name: None,
+            worktree: false,
         };
         let started = starts.start_agy(&fixture.home(), &request, "no server".into());
         assert!(matches!(started, Err(Failure::Unavailable(reason)) if reason == "no server"));

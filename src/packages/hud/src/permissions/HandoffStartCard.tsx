@@ -6,13 +6,15 @@ import { useGround } from "../ground";
 import { cardColumn } from "../card-column";
 import { usePaper } from "../paper";
 import { ApprovalTag } from "./ApprovalTag";
-import { START_WORDS, startDecision } from "./approval-list";
+import { startDecision } from "./approval-list";
 
 /**
  * A handoff card the sidebar can start (#292): its heading and title as the
- * question card prints them, what 开始 does, then 跳过 and 开始. 开始 sends
- * 「开始」 into the card's session, which starts the card it proposed, as
- * the person's own reply there would; 跳过 only puts the card away.
+ * question card prints them, what 开始 does, then 跳过 and 开始. 开始 has
+ * PostPane start the session the card proposed itself, in the background,
+ * and tell the card's session to put the card away (#617: the Claude desktop
+ * app refuses a start from a turn PostPane's plugin began, so 「开始」 sent
+ * into the card's session never started one); 跳过 only puts the card away.
  */
 export function HandoffStartCard({
   request,
@@ -105,8 +107,8 @@ export function HandoffStartCard({
           }}
         >
           {t(
-            `Start replies “${START_WORDS}” in the session for you; it starts this handoff card in ${vendor}, and the new session hangs under it.`,
-            `点「开始」会替你在原会话里回一句「${START_WORDS}」，由它在 ${vendor} 里启动这张交接卡，新会话挂在原会话下面。`,
+            `Start opens this handoff's session in the background; it shows up in ${vendor} once its first turn stops, and the card's session is told to put the card away.`,
+            `点「开始」，驿窗在后台按这张交接卡开新会话，它第一轮停下后出现在 ${vendor} 里；原会话会收到通知撤掉这张卡。`,
           )}
         </span>
       </div>

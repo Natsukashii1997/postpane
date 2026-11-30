@@ -90,9 +90,10 @@ export function goesToStart(entry: ApprovalEntry, canOpen: boolean): boolean {
   );
 }
 
-/** What the sidebar's 开始 sends into a handoff card's session: the owner's
- * word for "start the card you proposed" (CLAUDE.md §5), on which the
- * session starts it itself (#292). */
+/** The words of the sidebar's 开始 on a handoff card. They no longer go into
+ * the card's session: the app starts the card's session itself on any
+ * answer to a START card (#617), since the Claude desktop app refuses a
+ * start from a turn the plugin began (#292). */
 export const START_WORDS = "开始";
 
 /** Whether a handoff card starts from the sidebar: its client takes answers
@@ -105,7 +106,7 @@ export function startsHere(request: Approval): boolean {
   );
 }
 
-/** The answer 开始 gives: 「开始」 as the card's own words. */
+/** The answer 开始 gives, on which the app starts the card's session (#617). */
 export function startDecision(request: Approval): RequestDecision {
   const key = request.questions?.[0]?.answerKey ?? request.id;
   return {

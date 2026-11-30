@@ -17,12 +17,21 @@ impl SessionStarts {
             .claude_executable
             .as_ref()
             .ok_or_else(|| Failure::Unavailable("Claude Code executable".into()))?;
-        let output = self.runner.run(&self.plan(
-            executable,
-            vec!["--bg".into(), "--".into(), request.text.clone()],
-            Some(folder),
-            30,
-        ))?;
+        let mut arguments = vec!["--bg".to_owned()];
+        if let Some(name) = request
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            arguments.extend(["--name".to_owned(), name.to_owned()]);
+        }
+        if request.worktree {
+            arguments.push("--worktree".into());
+        }
+        arguments.extend(["--".to_owned(), request.text.clone()]);
+        let output = self
+            .runner
+            .run(&self.plan(executable, arguments, Some(folder), 30))?;
         if output.timed_out {
             return Err(Failure::AcceptanceUncertain);
         }

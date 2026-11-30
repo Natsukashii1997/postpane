@@ -68,6 +68,8 @@ impl Messaging {
                 text: delivered.clone(),
                 folder,
                 title: Some(text.to_owned()),
+                name: None,
+                worktree: false,
             },
             &offers,
         );

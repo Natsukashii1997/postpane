@@ -200,6 +200,10 @@ impl Runtime {
     pub fn set_session_replies(&mut self, replies: Option<Arc<dyn replies::SessionReplies>>) {
         self.core.set_session_replies(replies);
     }
+    /// The host's way to start a handoff card's session (#617).
+    pub fn set_handoff_starts(&mut self, starts: Option<Arc<dyn replies::HandoffStarts>>) {
+        self.core.set_handoff_starts(starts);
+    }
     /// The store that keeps conversations (`conversation_feed`).
     pub fn set_conversation_sink(&mut self, sink: Option<conversation_feed::Sink>) {
         self.core.set_conversation_sink(sink);
