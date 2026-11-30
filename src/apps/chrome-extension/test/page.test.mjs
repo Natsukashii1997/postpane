@@ -981,8 +981,27 @@ for (const old of [false, true]) {
 // with every word replaced, as a fixture; it must still read as the page
 // does, and hold none of the conversation's words.
 test("the self-check's copy of a page keeps what PostPane reads and none of its words", async () => {
-  const html = await page.evaluate(() => PostPanePage.snapshot(document));
-  assert.ok(!html.includes("审核意见") && !html.includes("修好边界"));
+  // Words in attributes, as the real page holds them (2026-11-30): a
+  // project's name on its button and in a data-* label, a chat's words.
+  const html = await page.evaluate(() => {
+    const extra = document.createElement("nav");
+    extra.innerHTML =
+      '<button aria-label="营销策划 的项目操作" data-sidebar-project-label="Marketing plan" data-note="汽配项目"></button>' +
+      '<button aria-label="恢复浮动聊天：自检 OK"></button>';
+    document.body.append(extra);
+    const copy = PostPanePage.snapshot(document);
+    extra.remove();
+    return copy;
+  });
+  for (const words of [
+    "审核意见",
+    "修好边界",
+    "营销策划",
+    "Marketing plan",
+    "汽配项目",
+    "自检 OK",
+  ])
+    assert.ok(!html.includes(words), words);
   assert.ok(!/<script|<style|href=/.test(html));
   const copy = await browser.newPage();
   await copy.setContent(html);
