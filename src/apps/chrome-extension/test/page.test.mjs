@@ -1,7 +1,9 @@
 // Runs page.js against a saved-structure fixture in real Chromium.
 import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -974,3 +976,51 @@ for (const old of [false, true]) {
     await fresh.close();
   });
 }
+
+// #544-6: the daily self-check keeps a copy of the real page's structure,
+// with every word replaced, as a fixture; it must still read as the page
+// does, and hold none of the conversation's words.
+test("the self-check's copy of a page keeps what PostPane reads and none of its words", async () => {
+  const html = await page.evaluate(() => PostPanePage.snapshot(document));
+  assert.ok(!html.includes("审核意见") && !html.includes("修好边界"));
+  assert.ok(!/<script|<style|href=/.test(html));
+  const copy = await browser.newPage();
+  await copy.setContent(html);
+  await copy.addScriptTag({ path: script });
+  const read = await copy.evaluate(() => ({
+    missing: PostPanePage.shape(document, true),
+    reply: PostPanePage.lastReply(document)?.messageId,
+    prompt: PostPanePage.lastPromptId(document),
+  }));
+  const real = await page.evaluate(() => ({
+    missing: PostPanePage.shape(document, true),
+    reply: PostPanePage.lastReply(document)?.messageId,
+    prompt: PostPanePage.lastPromptId(document),
+  }));
+  assert.deepEqual(read, real);
+  await copy.close();
+});
+
+// The newest copy the daily self-check saved from chatgpt.com on this
+// machine (#544-6): a page ChatGPT changed fails here the next day, before a
+// relay does. Not in the repository (the person's page); skipped without one.
+const latest = join(
+  homedir(),
+  "Library/Application Support/app.postpane.mac/self-check/snapshot-latest.html",
+);
+test(
+  "the newest real chatgpt.com page the self-check saved still has everything PostPane reads",
+  { skip: !existsSync(latest) && "no self-check copy on this machine" },
+  async () => {
+    const copy = await browser.newPage();
+    await copy.setContent(readFileSync(latest, "utf8"));
+    await copy.addScriptTag({ path: script });
+    const read = await copy.evaluate(() => ({
+      missing: PostPanePage.shape(document, true),
+      reply: !!PostPanePage.lastReply(document)?.messageId,
+      prompt: !!PostPanePage.lastPromptId(document),
+    }));
+    assert.deepEqual(read, { missing: [], reply: true, prompt: true });
+    await copy.close();
+  },
+);

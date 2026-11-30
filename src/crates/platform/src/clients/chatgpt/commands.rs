@@ -42,10 +42,16 @@ impl Channel {
     /// tabs in the relay group are closed. Told again only when it changes.
     pub fn ended(&self, ended: &Ended) {
         let mut state = self.shared.lock();
-        if state.ended == *ended {
+        // The self-check's own stay whatever the desk says (#544-6).
+        let checks = state.ended.checks.clone();
+        let ended = Ended {
+            checks,
+            ..ended.clone()
+        };
+        if state.ended == ended {
             return;
         }
-        state.ended = ended.clone();
+        state.ended = ended;
         tell_watch(&mut state, &self.shared.data);
     }
     /// Asks the extension to tell the newest reply of a watched conversation

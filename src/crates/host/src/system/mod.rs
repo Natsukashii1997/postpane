@@ -1,6 +1,7 @@
 //! Explicit operating-system actions. No login registration happens merely by
-//! constructing this owner. There are no system notifications: the HUD island
-//! is the alert surface on every platform.
+//! constructing this owner. The HUD island is the alert surface on every
+//! platform; the one system notification is the daily self-check's when it
+//! did not pass (#544-6, 常浩 2026-11-30), in `self_check/macos.rs`.
 use serde_json::{json, Value};
 use std::sync::{Mutex, PoisonError};
 use tauri::Manager;

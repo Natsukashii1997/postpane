@@ -20,6 +20,7 @@ mod listening;
 pub(crate) use commands::focus;
 pub mod files;
 mod manifest;
+mod self_check;
 mod sending;
 pub mod shadow;
 mod texts;
@@ -291,9 +292,9 @@ impl Shared {
                 shadow::heard(&self.data, watched, &message, now_ms());
             }
             // Heard as well, so words that arrive after the wait for them
-            // gave up still count (#223); what a read again found (#457).
-            Some(kind @ ("sent" | "reread" | "found")) => {
-                let ok = kind != "sent" || message["ok"] == true;
+            // gave up still count (#223); what a read again found (#457); the self-check's copy (#544-6) only answers.
+            Some(kind @ ("sent" | "reread" | "found" | "snapshot")) => {
+                let ok = (kind != "sent" || message["ok"] == true) && kind != "snapshot";
                 answer(&mut state, message.clone());
                 drop(state);
                 if ok {
@@ -460,6 +461,5 @@ impl Drop for Channel {
         self.shared.close();
     }
 }
-
 #[cfg(test)]
 mod tests;

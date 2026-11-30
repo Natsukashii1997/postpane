@@ -4614,3 +4614,49 @@ test("an answer done while PostPane is away is told once it is back", async () =
     "told once",
   );
 });
+
+// #544-6: the daily self-check asks the tab showing its conversation for the
+// page check and a copy of the page's structure, and says what it found.
+test("the self-check's question goes to the conversation's tab, and its answer back under the request id", async () => {
+  const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+  const posted = [];
+  const sent = [];
+  const tabs = [{ id: 2, url: `https://chatgpt.com/c/${conversation}` }];
+  const said = {
+    ok: true,
+    conversation,
+    hidden: false,
+    missing: [],
+    html: "<!doctype html><html><body></body></html>",
+  };
+  const { listeners } = load(tabs, { posted, sent, answers: [said] });
+  await new Promise((resolve) => setImmediate(resolve));
+  listeners.message(
+    { type: "page", conversation, hidden: false, streaming: false },
+    { tab: { id: 2 } },
+  );
+  await listeners.port({ type: "snapshot", conversation, requestId: "c1" });
+  assert.deepEqual(
+    sent.map(([tabId, m]) => [tabId, m.op]),
+    [[2, "snapshot"]],
+  );
+  const replies = () => posted.filter((m) => m.type === "snapshot");
+  assert.deepEqual(replies()[0], {
+    type: "snapshot",
+    requestId: "c1",
+    ...said,
+  });
+  // No tab shows it, or its page answers for another conversation: said so.
+  await listeners.port({
+    type: "snapshot",
+    conversation: "other",
+    requestId: "c2",
+  });
+  assert.deepEqual(replies()[1], {
+    type: "snapshot",
+    requestId: "c2",
+    conversation: "other",
+    ok: false,
+    error: "no-tab",
+  });
+});

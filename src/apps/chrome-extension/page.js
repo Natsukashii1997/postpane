@@ -752,10 +752,44 @@
     return missing;
   }
 
+  /** The page's structure for the daily self-check (#544-6), kept on this
+   * machine as a test fixture: what the reads here rely on, with every word
+   * replaced by a placeholder. Scripts, styles, pictures' insides and form
+   * values go; attributes stay only where they are structure (class, id,
+   * role, type, data-*, contenteditable, aria-hidden, and a button's own
+   * short label, which names a control and not a conversation). */
+  function snapshot(doc) {
+    const root = doc.body.cloneNode(true);
+    const dropped = "script, style, noscript, template, link, iframe, img";
+    for (const node of root.querySelectorAll(dropped)) node.remove();
+    for (const svg of root.querySelectorAll("svg")) svg.replaceChildren();
+    const kept = (node, name) =>
+      ["class", "id", "role", "type", "contenteditable", "aria-hidden"].includes(
+        name,
+      ) ||
+      name.startsWith("data-") ||
+      (name === "aria-label" &&
+        node.tagName === "BUTTON" &&
+        node.getAttribute(name).length <= 12);
+    for (const node of [root, ...root.querySelectorAll("*")])
+      for (const { name } of [...node.attributes])
+        if (!kept(node, name)) node.removeAttribute(name);
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    const words = [];
+    while (walker.nextNode()) words.push(walker.currentNode);
+    for (const node of words) {
+      if (node.nodeType === Node.COMMENT_NODE) node.remove();
+      else if (node.data.trim())
+        node.data = "字".repeat(Math.min(node.data.trim().length, 12));
+    }
+    return `<!doctype html><html><body>${root.innerHTML}</body></html>`;
+  }
+
   globalThis.PostPanePage = {
     SEL,
     WATCHED,
     shape,
+    snapshot,
     conversationId,
     streaming,
     title,

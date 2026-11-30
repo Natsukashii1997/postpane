@@ -603,7 +603,7 @@
 - 根因：一批 PR 在功能分支装机之后才合并，合并的会话打了包（`2026-11-25-merge-batch/build.log` 18:32）但没装；之后谁也没从 main 重装。没有任何地方比对「已装的包含不含 main 上的修复」，版本不一致只记一行日志。
 - 正确做法：查「修了还在犯」先确认修复在不在已装的包里：在 `/Applications/PostPane.app/Contents/MacOS/PostPane` 里搜那次修复新加的提示文字（中文串直接按 UTF-8 字节搜），比打包时间更可靠。一批合并的最后一个会话负责从 main（或已含最新 main 的分支）装机回读，交接里写装的提交号。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-27-relay-fixes-install/`（装前备份 `PostPane-1bce2b00156a.app`，装后二进制检索结果写在 #544 问题清单第 1 条）。
-- 升级：〔提醒〕未升级。#544-6 每日自检会比对已装版本落后 main 几个接力修复，做完改〔机检〕。
+- 升级：〔机检〕#544-6 每日自检每天比对已装驿窗落后 main 几个改了代码的提交、插件与驿窗版本，对不上就算没通过、发通知（`host/src/self_check/versions.rs`）。
 
 ## L-75 驿窗从图形界面启动、环境里没有代理变量，它启动的 claude 直连 Anthropic 被拒（403），登录续不上，Claude 额度和卡上暗印跟着消失（2026-11-28）
 

@@ -138,6 +138,13 @@ fn handle(
         }
         return host_request(extension.as_deref(), method, params);
     }
+    if method == super::cli::self_check::METHOD {
+        // The daily self-check's command (#544-6): not a HUD tool either.
+        if !active.load(Ordering::Acquire) {
+            return Err("Local tools are disabled".into());
+        }
+        return super::cli::self_check::start(app, &params);
+    }
     if super::handoff::RELAY_METHODS.contains(&method) {
         // Claude handing its work to ChatGPT, or listing and ending those
         // handoffs (#439): not HUD tools, so not behind their switch.

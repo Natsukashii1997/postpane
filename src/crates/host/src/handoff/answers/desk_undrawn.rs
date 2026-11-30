@@ -94,14 +94,7 @@ fn missing(message: &Value) -> Vec<String> {
 pub(super) fn changed_halt(missing: &[String]) -> String {
     let names: Vec<&str> = missing
         .iter()
-        .map(|code| match code.as_str() {
-            "composer" => "输入框",
-            "turns" => "对话轮次",
-            "prompt-ids" => "提问编号",
-            "answers" => "回答格子",
-            "bubbles" => "提问文字",
-            other => other,
-        })
+        .map(|code| crate::chatgpt::page_part(code))
         .collect();
     l10n::text(
         &format!(

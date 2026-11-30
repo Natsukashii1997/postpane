@@ -53,6 +53,7 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+pub(crate) use gate::read_ref;
 #[path = "handoff/gate/desk_guard.rs"]
 mod guard;
 #[path = "handoff/back/desk_held.rs"]

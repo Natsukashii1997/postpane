@@ -56,6 +56,7 @@ impl Desk {
                 conversations: ended_conversations(&book),
                 handoffs: ended_handoffs(&book),
                 live: live_conversations(&book),
+                ..Ended::default()
             }
         };
         lines.ended(&ended);

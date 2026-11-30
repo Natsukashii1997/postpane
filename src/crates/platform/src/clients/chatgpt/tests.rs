@@ -122,6 +122,17 @@ fn the_watch_list_names_the_ended_conversations_when_there_are_any() {
         watch_of(&state, &data),
         json!({"type":"watch","conversations":["68a1"],"endedRelays":["h1"],"live":["68b2"]})
     );
+    // The daily self-check's conversations done with (#544-6) are closed as
+    // an ended handoff's are, after the desk's.
+    state.ended = Ended {
+        conversations: vec!["68a1".into()],
+        checks: vec!["68c3".into()],
+        ..Ended::default()
+    };
+    assert_eq!(
+        watch_of(&state, &data),
+        json!({"type":"watch","conversations":["68a1"],"ended":["68a1","68c3"]})
+    );
 }
 
 // #544: the reads pausing on a refusal and going on again are kept while the
