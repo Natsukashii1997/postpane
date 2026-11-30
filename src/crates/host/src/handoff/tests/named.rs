@@ -491,3 +491,60 @@ fn a_project_is_its_folder_whatever_worktree() {
     assert_eq!(project_of("/p/niuma/"), "/p/niuma");
     assert_eq!(project_of("/p/niuma"), "/p/niuma");
 }
+
+#[test]
+fn a_project_is_found_by_its_git_folder_from_any_subfolder() {
+    // TR159-P2-05: a session started in `<project>/src` is the project's too.
+    use crate::handoff::named::project_of;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("niuma");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src/deep")).unwrap();
+    let root_s = root.to_string_lossy().into_owned();
+    assert_eq!(project_of(&format!("{root_s}/src/deep")), root_s);
+    assert_eq!(
+        project_of(&format!("{root_s}/.claude/worktrees/x/src")),
+        root_s
+    );
+    assert_eq!(project_of(&root_s), root_s);
+}
+
+#[test]
+fn a_thinking_review_from_a_subfolder_goes_into_the_conversation_named() {
+    // TR159-P2-05 and its round 2 ask: the new handoff's words really go
+    // into the conversation named, nothing opened.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("niuma");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let root_s = root.to_string_lossy().into_owned();
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    thinking_named(&desk, &lines, "s1", &root_s);
+    let Started::Opening { handoff, project } = desk
+        .start(
+            &lines,
+            "s2",
+            Some(&format!("{root_s}/src")),
+            "思维评审｜规划",
+            None,
+            "续审",
+            false,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("a new handoff");
+    };
+    assert_eq!(handoff.named.as_deref(), Some("c-mine"));
+    let opens = || lines.sent.borrow().iter().filter(|s| s.0 == "open").count();
+    let before = opens();
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "续审", project.as_deref(), || 6)
+            .unwrap(),
+        "c-mine"
+    );
+    let last = last_sent(&lines);
+    assert_eq!((last.0.as_str(), last.1.as_str()), ("send", "c-mine"));
+    assert_eq!(opens(), before, "nothing opened");
+}

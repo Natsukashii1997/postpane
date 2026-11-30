@@ -2,6 +2,19 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 思维评审跨会话接回：项目根按 git 认（#616）（2026-11-30，Claude，my-skills#159 第 2 轮审查 TR159-P2-05；已提交，PR 见描述）
+
+- 时间：开工 `2026-11-30 12:16`。来由：#604 的 `project_of` 只认 `<项目>/.claude/worktrees/<名>`，普通子目录（如 `<项目>/src`）认不出是同一项目，换会话续审会新开对话。
+- 改了哪些文件：
+  - 你要求的：`handoff/sending/desk_named.rs` 的 `project_of`：先去掉 worktree 段，再往上找最近含 `.git` 的目录当项目根；都没有就用原目录。改返回 `String`，`named_for` 跟着改比较写法。`docs/chatgpt-channel.md` 补一句。
+  - 我顺手改的：补第 2 轮审查建议的集成断言：跨会话继承的新接力 `open` 后实际送话目标是原对话、没有新开（`a_thinking_review_from_a_subfolder_goes_into_the_conversation_named`）。
+- 行为变化：同项目子目录里发起的同任务名评审，原来新开对话，现在接回指定对话。
+- 测试：先写 2 条跑红（`evidence/2026-11-30-616-project-root/red.txt`），实现后 `cargo test -p agent-hud-host handoff::` `309 passed; 0 failed`。TESTS_PLACEHOLDER
+- 验证：替身通过（单测）。VERIFY_PLACEHOLDER
+- 截图：无界面改动。
+- 发布与回读：INSTALL_PLACEHOLDER
+- 本轮新坑：无
+- skill 进化：无
 ## 插件 0.2.20 手动自检通过、页面副本不带中文；接力规范和异常全表的过期标注改正（#544 第 7 步缺口第 1 项）（2026-11-30，Claude，常浩回「都按推荐」：#544 不关、按缺口接着补；已提交，PR 见描述，只改文档、无需装机）
 
 - 时间：开工 `2026-11-30 13:47`（`date '+%F %H:%M'` 记录）。来由：常浩回「都按推荐」，插件重新加载后手动跑自检，再开始补 #544 第 7 步的缺口。
