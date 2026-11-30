@@ -756,8 +756,12 @@
    * machine as a test fixture: what the reads here rely on, with every word
    * replaced by a placeholder. Scripts, styles, pictures' insides and form
    * values go; attributes stay only where they are structure (class, id,
-   * role, type, data-*, contenteditable, aria-hidden, and a button's own
-   * short label, which names a control and not a conversation). */
+   * role, type, data-*, contenteditable, aria-hidden, a button's label).
+   * Words held in attributes are replaced too: a button's label (on the
+   * real page they name projects, and quote a chat's words), and a data-*
+   * value that is not plain ASCII or that names something by its attribute
+   * (2026-11-30, the first real copy held project names in both). Ids and
+   * markers the reads use are ASCII, and stay. */
   function snapshot(doc) {
     const root = doc.body.cloneNode(true);
     const dropped = "script, style, noscript, template, link, iframe, img";
@@ -768,12 +772,15 @@
         name,
       ) ||
       name.startsWith("data-") ||
-      (name === "aria-label" &&
-        node.tagName === "BUTTON" &&
-        node.getAttribute(name).length <= 12);
+      (name === "aria-label" && node.tagName === "BUTTON");
+    const worded = (name, value) =>
+      name === "aria-label" ||
+      (name.startsWith("data-") &&
+        (/[^\x20-\x7e]/.test(value) || /label|title|name|preview|tooltip/i.test(name)));
     for (const node of [root, ...root.querySelectorAll("*")])
-      for (const { name } of [...node.attributes])
+      for (const { name, value } of [...node.attributes])
         if (!kept(node, name)) node.removeAttribute(name);
+        else if (worded(name, value)) node.setAttribute(name, "字");
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
     const words = [];
     while (walker.nextNode()) words.push(walker.currentNode);

@@ -80,7 +80,10 @@ fn installed(home: &Path) -> Installed {
     };
     let main = match crate::handoff::read_ref(&url, "refs/heads/main") {
         Ok(main) => main,
-        Err(error) => return Installed::Unknown(format!("没读到 main（{error}）")),
+        // What git said goes to postpane.log (read_ref notes it), not the
+        // result: its words (fatal, timeout) read as a fault in the
+        // automation checkup though the run passed.
+        Err(_) => return Installed::Unknown("没连上 GitHub，没比对 main".into()),
     };
     behind(&repo, commit, &main)
 }
