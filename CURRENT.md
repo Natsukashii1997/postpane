@@ -2,6 +2,27 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## #544 第 7 步：全表正文逐格对齐代码、规范「目标」标注改正；turns.jsonl 记这一轮带没带提问编号（2026-11-30，Claude，#544 主线会话派出的子会话，按常浩常设授权合并装机；PR #625 已合并 `a91045e`、已从 main 装机回读，文档 PR 见描述）
+
+- 时间：开工 `2026-11-30 16:17`（会话草稿目录创建时间）。来由：#544 第 7 步剩两块——`docs/接力异常全表.md` 正文还是 11-27 的写法（只在文末标了已修），`docs/接力规范.md` 剩 6 处「目标」没核；`answers/desk_belongs.rs` 的文字比对兜底（问题清单第 3 条「查过没人用就删」）没法证明从不用到。
+- 改了哪些文件：
+  - PR #625（你要求的）：`handoff/answers/desk_prompt.rs` `note_turn`：插件报的「写完」行多一个布尔值 `promptIdKnown`（这一轮带没带提问编号，不记编号本身）；`handoff/tests/asked_id.rs` 新测试 1 条；`docs/chatgpt-channel.md` 回合日志字段说明。数据格式变化动手前已在会话里列出。
+  - 文档 PR（你要求的）：`docs/接力异常全表.md` E1–E15 逐格按 main `84c5e31` 重写「现在怎么处理 / 代码位置 / 测试 / 空格？」，代码位置全部改成文件和函数名，删掉开头「正文待逐格改」；文末汇总补复核结论、新增第 37–45 条。`docs/接力规范.md`：第 4 节「停下的话说哪一种」和「明确没成」改现行（写明现在分哪几种、还缺什么），第 3 节表里两处、第 5 节一处仍是目标并写清缺什么；第 8 节一句话现状和空格数按复核结果改。
+  - 我顺手改的：无。
+- 取证：三个只读子 agent 分 E1–E3、E4–E7、E8–E15 逐格对照代码，函数名、测试名都 grep 过；Claude 合稿、核表格列数、抽查最关键的一格（E10 页面体检只在两轮及以上提问时查回答格子和提问文字，`page.js` `shape` 里 `prompts.size >= 2` 属实）。两次取证都没重跑测试，「替身」是读测试代码得出的。
+- 复核结论（全表正文还剩 27 格空格，另 6 处待核、1 处待常浩定）：
+  - 汇总说「已由 #548 补上」的 28、29、30 只补了一半：新开会话第一轮审核认不出回答格子仍只表现为「30 分钟没回信」，只有一轮时提问文字一直误诊成附件，送达未确认期间不体检。
+  - 36（漏报后接着聊找不回旧回信）查清了：卡上没有收回入口，确定是空格。
+  - 新找到值得跟进的（只读代码，都没实测）：插件重连一建端口就发出暂存的「答完」、不等确认连上驿窗（第 39 条）；送进常浩指定对话的第一段说不清送没送到时当已送到、回信可按通过结束，和送审规则不一致（第 44 条，要常浩定）；判断「常浩插话」「超上限授权」没排除驿窗自己的出错和更正通知（第 45 条）。
+- 测试：PR #625 最终提交：新测试先跑红（撤掉实现 `FAILED. 0 passed; 1 failed`，证据 `red.txt`）。`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1337 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 254`，注入脚本 `ℹ pass 11`，各 `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 76` / `ℹ fail 0`。第一次全量时 Chrome 插件 2 条失败（本 PR 没碰插件），单独重跑两次 `ℹ pass 254 ℹ fail 0`、第二次全量也过，判为负载下偶发。日志在证据目录 `2026-11-30-544-prompt-id-known/`（`check2.log`、`test2.log`、`node-tests.log`）。文档 PR：`node --test tests/*.test.mjs` 见 PR 描述。
+- 验证：真实环境（装好的应用 + 常浩 Chrome 里的真实 ChatGPT）：装机后第一条真实「写完」行是另一个会话正在跑的接力审核（17:13:46，`outcome: taken`，回信 6384 字），这一行带 `promptIdKnown: true`，没有编号本身；证据 `real-complete-line.json`（只摘了时间、阶段、结果、这一项和字数）。缺编号的那一种这次没遇到，要靠之后几天的数据。
+- 截图：无界面改动。
+- 发布与回读：PR #625 合并后 main 的代码树和打包时一致（`55016e4`），即从 main `a91045e` 打的包。`install.sh 544-prompt-id-known`：装前 `173b318d1dc7` 已备份，产物 `a1003458ad93` / 已装 `a1003458ad93`，签名 `H"b773068e`；冒烟侧栏在动，装前装后差异只在小人一带。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-544-prompt-id-known/PostPane-173b318d1dc7.app" /Applications/PostPane.app; open /Applications/PostPane.app`。文档 PR 无需装机。
+- 什么时候回来看数据：**2026-12-03 起**（攒满 3 天每日自检加期间的真实接力）由 #544 主线会话查一次：`python3 -c "import json,os;f=os.path.expanduser('~/Library/Application Support/app.postpane.mac/chatgpt/turns.jsonl');r=[json.loads(l) for l in open(f)];c=[x for x in r if x.get('phase')=='complete' and 'promptIdKnown' in x];print(len(c),'complete',sum(not x['promptIdKnown'] for x in c),'missing')"`（文件超 1 MB 会改名 `turns.old.jsonl`，两份一起看）。缺的一直是 0、且 `handoffs.json` 里这几天的送审步都有 `askedId`，再问常浩删文字比对；有缺的，看是哪种页面、要不要留。
+- 与授权不一致之处：无。遗留：上面三条新发现没改代码，作为后续缺口交 #544 主线会话；关 #544 仍要常浩定。
+- 本轮新坑：无。
+- 主线：接力治本｜✅ 0–6、#615、#618、#619、#622、缺口 4、全表正文逐格改、规范目标标注（本节）⏳ 缺口 2 兜底比对去留（12-03 起看数据）、5 自动触发连跑 3 天、第 39/44/45 条新缺口。
+
 ## 交接卡「开始」改由驿窗在后台开新会话（#617）（2026-11-30，Claude，常浩看了甲乙两种做法回「按乙改」；PR #621 已合并 `e76f793`、已装机回读；已登记 DECIDED.md）
 
 - 时间：开工 `2026-11-30 12:36`（`date '+%F %H:%M'` 记录）。来由：常浩反馈「通过驿窗点击开始，并不能真的在 Claude 上实现开始新会话」。查本机会话记录：#293（11-10）上线以来点了 14 次，13 次被 Claude 桌面应用拒绝（插件送进来那一轮不许开新会话），1 次常浩已手动开过，没有一次成功（L-97）。
