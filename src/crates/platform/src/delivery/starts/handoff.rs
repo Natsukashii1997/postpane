@@ -193,41 +193,21 @@ fn registry(claude_config: &Path, session: &str) -> Vec<Value> {
 }
 
 impl SessionStarts {
-    /// Whether a started Claude session's turns so far got no answer but
-    /// Claude Code's own "log in" line (#617): the command line it started
-    /// with was logged out, which the desktop app it moved into is not, so
-    /// the session's first words want sending again there. False while its
-    /// log can't be read or holds no answer yet.
-    pub fn stopped_on_login(&self, session: &str) -> bool {
-        if !valid_uuid(session) {
-            return false;
+    /// Whether Claude Code's command line is logged in (`claude auth status`),
+    /// as a session it starts in the background needs (#617, L-98): logged
+    /// out, its first turn gets only "please log in", and words sent after it
+    /// moved into the desktop app are run by that same command line again.
+    /// None when it can't be told (not installed, no answer in time).
+    pub fn claude_logged_in(&self) -> Option<bool> {
+        let executable = self.config.claude_executable.as_ref()?;
+        let output = self
+            .runner
+            .run(&self.plan(executable, vec!["auth".into(), "status".into()], None, 15))
+            .ok()?;
+        if output.timed_out {
+            return None;
         }
-        let Ok(projects) = fs::read_dir(self.config.claude_config.join("projects")) else {
-            return false;
-        };
-        let Some(log) = projects
-            .flatten()
-            .map(|project| project.path().join(format!("{session}.jsonl")))
-            .find(|path| path.is_file())
-            .and_then(|path| fs::read_to_string(path).ok())
-        else {
-            return false;
-        };
-        let answers = log
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|value| value["type"] == "assistant")
-            .flat_map(|value| {
-                value["message"]["content"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .filter_map(|block| block["text"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        !answers.is_empty()
-            && answers
-                .iter()
-                .all(|text| text.contains("/login") || text.contains("Not logged in"))
+        let status = serde_json::from_slice::<Value>(&output.stdout).ok()?;
+        status["loggedIn"].as_bool()
     }
 }

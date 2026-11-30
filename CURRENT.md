@@ -5,20 +5,20 @@
 ## 交接卡「开始」改由驿窗在后台开新会话（#617）（2026-11-30，Claude，常浩看了甲乙两种做法回「按乙改」；已提交、PR #617 待合并；装机见下）
 
 - 时间：开工 `2026-11-30 12:36`（`date '+%F %H:%M'` 记录）。来由：常浩反馈「通过驿窗点击开始，并不能真的在 Claude 上实现开始新会话」。查本机会话记录：#293（11-10）上线以来点了 14 次，13 次被 Claude 桌面应用拒绝（插件送进来那一轮不许开新会话），1 次常浩已手动开过，没有一次成功（L-97）。
-- 做法（常浩选乙）：点「开始」后驿窗读交接卡的标题、背景和第一句话，在原会话目录用 `claude --bg --name <卡标题>`（卡要独立工作区时加 `--worktree`）起会话，第一轮停下或卡在批准上就搬进 Claude 桌面应用（沿用 `ClaudeMove`，`claude://resume`）；开完给原会话送一句「已在后台开出新会话，请 dismiss_task 撤卡」，开不成送原因、卡留着。命令行 Claude 没登录时第一轮只回「请登录」，搬进桌面应用后驿窗自动再推一句「照第一条消息开始做」。
+- 做法（常浩选乙）：点「开始」后驿窗读交接卡的标题、背景和第一句话，在原会话目录用 `claude --bg --name <卡标题>`（卡要独立工作区时加 `--worktree`）起会话，第一轮停下或卡在批准上就搬进 Claude 桌面应用（沿用 `ClaudeMove`，`claude://resume`）；开完给原会话送一句「已在后台开出新会话，请 dismiss_task 撤卡」，开不成送原因、卡留着。开之前先查命令行 Claude 登没登录（`claude auth status`），没登录就不开、告诉原会话原因和怎么登录（L-98）。
 - 改了哪些文件：
   - `agents/src/claude/handoff_brief.rs`（新）：从交接卡那一行读回标题、背景＋第一句话、要不要独立工作区。
   - `core/src/replies.rs`：新接口 `HandoffStarts`、`HandoffStart`；`core/src/clients/handoff_start.rs`（新）：START 卡的回答改为找到卡所在会话记录、读出内容交给宿主开会话；`claude_desktop.rs`：START 卡可点的条件从「插件够得着原会话」改成「宿主能开会话」，回答不再往原会话送「开始」。
-  - `platform/src/delivery/starts/`：`StartRequest` 加 `name`、`worktree`，Claude 起后台会话时带 `--name`/`--worktree`；`handoff.rs` 加 `stopped_on_login`（第一轮只有「请登录」）。其余构造处补两个字段。
-  - `host/src/handoff_start.rs`（新）：宿主实现，另起线程开会话、通知原会话、未登录时搬进桌面应用后再推一句；`host/src/messages/handoff.rs`（新）：用驿窗自己的开会话通道开、跟着搬进桌面应用；`lib.rs`、`runtime/src/lib.rs` 接线；`host/Cargo.toml` 加 `uuid`（工作区已有同版本）。
+  - `platform/src/delivery/starts/`：`StartRequest` 加 `name`、`worktree`，Claude 起后台会话时带 `--name`/`--worktree`；`handoff.rs` 加 `claude_logged_in`（读 `claude auth status`）。其余构造处补两个字段。
+  - `host/src/handoff_start.rs`（新）：宿主实现，另起线程开会话、通知原会话；`host/src/messages/handoff.rs`（新）：先查命令行登录，再用驿窗自己的开会话通道开、跟着搬进桌面应用；`lib.rs`、`runtime/src/lib.rs` 接线；`host/Cargo.toml` 加 `uuid`（工作区已有同版本）。
   - `hud/src/permissions/HandoffStartCard.tsx`：卡上说明改成「点『开始』，驿窗在后台按这张交接卡开新会话，它第一轮停下后出现在 Claude 里；原会话会收到通知撤掉这张卡」；`approval-list.ts` 注释。
   - `docs/LESSONS.md` L-97、`docs/DECIDED.md` 新登一行并在 11-09 #293 行标明被取代。
-- 测试：`pnpm run check` 通过（`check exit 0`）；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 pass 1331 fail 0，前端 `ℹ pass 586` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 83` `ℹ fail 0`。新测试：`a_handoff_cards_brief_is_its_background_then_its_prompt_from_its_line`、`a_card_without_the_handoff_title_or_any_words_has_no_brief`、改写的 `a_handoff_card_hangs_a_start_tag_until_the_user_moves_on`、`a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree`、`a_session_answered_only_by_the_log_in_line_stopped_on_login`、`the_cards_session_is_told_to_put_the_card_away_or_why_it_stays`。未先单独跑红：测试和实现同时写的。日志在证据目录 `check.log` `test.log` `node-tests.log`。
-- 验证：真实环境里分段实测——`claude --bg --name "【交接】驿窗617命令行试跑" -- …` 起出后台会话、名字生效；本机命令行 Claude 当时没登录（`claude auth status` 为 `loggedIn: false`），第一轮回「Login expired · Please run /login」；`claude://resume` 搬进桌面应用后再发一句，会话回「收到」（会话 `local_2b0fab64-…`，测试用，可归档）。整条链（侧栏点开始 → 新会话 → 原会话撤卡）见下方装机一行。
+- 测试：`pnpm run check` 通过（`check exit 0`）；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 pass 1331 fail 0，前端 `ℹ pass 586` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 83` `ℹ fail 0`。新测试：`a_handoff_cards_brief_is_its_background_then_its_prompt_from_its_line`、`a_card_without_the_handoff_title_or_any_words_has_no_brief`、改写的 `a_handoff_card_hangs_a_start_tag_until_the_user_moves_on`、`a_handoff_start_names_the_claude_session_and_may_ask_for_a_worktree`、`whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status`、`the_cards_session_is_told_to_put_the_card_away_or_why_it_stays`。未先单独跑红：测试和实现同时写的。日志在证据目录 `check.log` `test.log` `node-tests.log`。
+- 验证：真实环境里分段实测——`claude --bg --name "【交接】驿窗617命令行试跑" -- …` 起出后台会话、名字生效；本机命令行 Claude 当时没登录（`claude auth status` 为 `loggedIn: false`），第一轮回「Login expired · Please run /login」；`claude://resume` 搬进桌面应用后再发一句，会话回「收到」（会话 `local_2b0fab64-…`，测试用，可归档）。实机第一次侧栏实点（15:14，常浩点）：驿窗收到点击、后台开出会话 `41fc964a`（名字是卡标题），搬进桌面应用，本会话收到撤卡通知并 `dismiss_task` 成功（插件送进来的一轮可以撤卡）；但命令行没登录，新会话第一轮只回「请登录」，原来加的「搬进去后自动补一句」被后台续接用命令行接走、又失败（L-98）。于是去掉自动补话，改成开之前先查登录。
 - 截图：无（卡片版式没变，只改说明文字）。
 - 发布与回读：见下（装机后补）。
 - 与授权不一致之处：无。顺手改的：无。遗留：新会话不再挂在原会话下面（常浩看方案时已知）；命令行 Claude 经常掉登录（L-75），掉了也能用，只是第一轮多一次往返。
-- 本轮新坑：L-97。
+- 本轮新坑：L-97、L-98。
 
 ## 钩子和规则检查换成 agent-kit 共用实现（#551）（2026-11-30，Claude，常浩 2026-11-27 批 agent-kit 深度梳理第 8 项，agent-kit#141 已合并、本机已装机；已提交，PR #553，合并后拉齐主目录，无需装驿窗）
 

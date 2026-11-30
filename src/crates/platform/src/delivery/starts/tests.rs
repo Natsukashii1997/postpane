@@ -416,38 +416,14 @@ fn launch_trusts_the_task_folder_only_where_claude_code_is_set_up() {
 }
 
 #[test]
-fn a_session_answered_only_by_the_log_in_line_stopped_on_login() {
-    // #617: the command line that started it was logged out; only then are
-    // its first words sent again once it is in the desktop app.
+fn whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status() {
+    // #617, L-98: a background start needs the command line logged in.
     let fixture = StartFixture::new();
     let starts = fixture.starts();
-    let folder = fixture.home().join(".claude/projects/-project");
-    fs::create_dir_all(&folder).unwrap(); // plain directory
-    let log = folder.join(format!("{SESSION}.jsonl"));
-    let said = |text: &str| {
-        json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}).to_string()
-    };
-    assert!(!starts.stopped_on_login(SESSION), "no log yet");
-    fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
-    assert!(!starts.stopped_on_login(SESSION), "no answer yet");
-    fs::write(
-        &log,
-        format!("{}\n", said("Login expired · Please run /login")),
-    )
-    .unwrap();
-    assert!(starts.stopped_on_login(SESSION));
-    fs::write(
-        &log,
-        format!(
-            "{}\n{}\n",
-            said("Login expired · Please run /login"),
-            said("收到")
-        ),
-    )
-    .unwrap();
-    assert!(
-        !starts.stopped_on_login(SESSION),
-        "answered once in the desktop app"
-    );
-    assert!(!starts.stopped_on_login("not-a-session"));
+    assert_eq!(starts.claude_logged_in(), Some(true));
+    *fixture.fake.logged_in.lock().unwrap() = Some(false);
+    assert_eq!(starts.claude_logged_in(), Some(false));
+    *fixture.fake.logged_in.lock().unwrap() = None;
+    assert_eq!(starts.claude_logged_in(), None);
+    assert_eq!(fixture.fake.ran("auth"), 3);
 }

@@ -782,3 +782,11 @@
 - 正确做法：要替常浩开 Claude 会话，由驿窗自己开（`claude --bg` 起后台会话，第一轮停下再 `claude://resume` 搬进桌面应用，#617），不经过原会话的 start_session；原会话只用来通知撤卡。凡是「驿窗把话送进会话、靠会话去做某件事」的功能，验收要看到那件事真的发生，只看到话送到了不算（G-34 同类）。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/plugin-start-refusals.txt`（14 次逐条时间、会话和返回原文）。
 - 升级：〔机检〕已升级（2026-11-30，#617）：`a_handoff_card_hangs_a_start_tag_until_the_user_moves_on` 断言只有能开会话的宿主时卡才可点、点了不往会话里送字。
+
+## L-98 搬进 Claude 桌面应用的会话没有在跑的进程，驿窗往里送话会被「后台续接」用命令行接走；命令行没登录就又失败一次（2026-11-30）
+
+- 现象：#617 实机第一次点「开始」：驿窗用命令行起的后台会话（`41fc964a`）第一轮回「Login expired · Please run /login」，搬进桌面应用后，驿窗补的一句「照第一条消息开始做」11 秒后由 `Background Claude run for the HUD's answer` 接走，又回「OAuth session expired and could not be refreshed」。同一天 13:57 一次接力续跑也是同一句失败。
+- 根因：`claude://resume` 搬进桌面应用只是登记会话，桌面应用不会马上给它起进程，插件也就不签到；`ClaudeReplies::reply` 看到会话「已结束」就走 `wake`（#520），用命令行 `claude -p --resume` 续跑，用的是命令行自己的登录。命令行没登录（`claude auth status` 为 `loggedIn: false`），后台开会话、搬进去后再送话，两步都跑在同一个没登录的命令行上。手动经桌面应用自己的发消息工具送就能跑（试跑会话回了「收到」），因为那条路用的是桌面应用的登录。
+- 正确做法：驿窗凡是要靠命令行 Claude 跑的事（后台开会话、续跑），先 `claude auth status` 看 `loggedIn`；没登录就不开、把原因（含怎么登录）告诉发起方，不指望之后再补一句救回来。命令行登录本身只有常浩能做。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/real-run-41fc964a.txt`（会话逐句和驿窗日志）。
+- 升级：〔机检〕已升级（2026-11-30，#617）：`whether_claude_codes_command_line_is_logged_in_is_read_from_auth_status`；后台开交接会话前查登录（`host/src/messages/handoff.rs`）。可提议提升为全局坑：图形界面应用借用命令行工具时，命令行自己的登录状态要单独查。

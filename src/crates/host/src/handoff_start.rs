@@ -8,10 +8,7 @@ use agent_hud_runtime::{
     l10n,
     replies::{HandoffStart, HandoffStarts, SessionReplies},
 };
-use std::{
-    sync::{Arc, Weak},
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, Weak};
 
 /// Why a handoff card's session can't be started from the sidebar.
 pub(crate) fn cannot() -> String {
@@ -47,9 +44,8 @@ impl HandoffStarts for HandoffStarter {
         std::thread::Builder::new()
             .name("agenthud-handoff-start".into())
             .spawn(move || {
-                let started_session = messages.start_handoff(&card);
-                let words = match &started_session {
-                    Ok(session) => started(&card, session),
+                let words = match messages.start_handoff(&card) {
+                    Ok(session) => started(&card, &session),
                     Err(reason) => {
                         agent_hud_runtime::note!(
                             "Handoff card {:?} of session {}: start failed: {reason}",
@@ -66,43 +62,11 @@ impl HandoffStarts for HandoffStarter {
                         card.session
                     );
                 }
-                if let Ok(session) = started_session {
-                    again_if_logged_out(&messages, replies.as_ref(), &session);
-                }
             })
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 }
-
-/// How long a handoff's session is watched for its move into the desktop app.
-const MOVE_WAIT: Duration = Duration::from_secs(180);
-
-/// The command line PostPane starts Claude Code with may be logged out
-/// (L-75) while the desktop app is not: the session's first turn then gets
-/// only "please log in", and it moves into the desktop app at once. Once it
-/// moved, its first words are asked for again there, so it starts working
-/// with no one typing 「继续」 (#617).
-fn again_if_logged_out(messages: &AgentMessages, replies: &dyn SessionReplies, session: &str) {
-    let began = Instant::now();
-    while began.elapsed() < MOVE_WAIT {
-        std::thread::sleep(Duration::from_secs(2));
-        let (moved, logged_out) = messages.handoff_state(session);
-        if !moved {
-            continue;
-        }
-        if logged_out {
-            if let Err(error) = replies.reply("claude", session, AGAIN) {
-                agent_hud_runtime::note!("Handoff session {session}: asking again failed: {error}");
-            }
-        }
-        return;
-    }
-}
-
-/// What a handoff's session is told when its first turn stopped on log-in.
-pub(crate) const AGAIN: &str = "【驿窗】上一轮没跑起来：驿窗是用命令行里的 Claude 开的这个会话，\
-     那边没登录；现在会话已在 Claude 桌面应用里，请照上面第一条消息开始做。";
 
 /// What the card's session is told once its session started: put the card
 /// away, so it is not started twice.

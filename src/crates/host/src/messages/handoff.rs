@@ -14,6 +14,14 @@ impl AgentMessages {
     ) -> Result<String, String> {
         use agent_hud_runtime::delivery::{Provider, StartRequest};
         let own = self.own.as_ref().ok_or_else(crate::handoff_start::cannot)?;
+        // Logged out, the session would start and stop on "please log in",
+        // and nothing PostPane sends it after runs anywhere else (L-98).
+        if own.starts.claude_logged_in() == Some(false) {
+            return Err(agent_hud_runtime::l10n::text(
+                "命令行里的 Claude Code 没有登录（终端运行 claude 后输入 /login 可以登录）",
+                "Claude Code's command line is logged out (run claude in a terminal and /login)",
+            ));
+        }
         let snapshot = self.snapshot()?;
         let sessions = snapshot["sessions"].as_array().cloned().unwrap_or_default();
         let folder = own.starts.offered_folder(&card.folder).ok_or_else(|| {
@@ -52,22 +60,5 @@ impl AgentMessages {
             .unwrap_or_else(PoisonError::into_inner)
             .follow(&own.starts, &receipt, own.clients.waits_for(&session));
         Ok(session)
-    }
-
-    /// Where a handoff's session stands (#617): whether it no longer waits
-    /// to move into the desktop app, and whether its first turn stopped on
-    /// Claude Code's own log-in line.
-    pub(crate) fn handoff_state(&self, session: &str) -> (bool, bool) {
-        let Some(own) = &self.own else {
-            return (false, false);
-        };
-        let owed = own
-            .handoffs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending()
-            .iter()
-            .any(|pending| pending == session);
-        (!owed, own.starts.stopped_on_login(session))
     }
 }
