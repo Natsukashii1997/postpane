@@ -157,6 +157,21 @@
     }, 600);
   }
 
+  // ChatGPT drops a click on its scroll-to-bottom button made while the
+  // answer is still settling, and the page then sits still with no change to
+  // sample it again (#544, chatgpt.com 2026-11-30): clicked again each second
+  // until the end is drawn, whose change tells the reply.
+  let revealing = null;
+  function revealEnd(tries = 10) {
+    page.reveal(document);
+    clearTimeout(revealing);
+    revealing = setTimeout(() => {
+      revealing = null;
+      if (tries > 1 && expecting && !stopped && page.behind(document))
+        revealEnd(tries - 1);
+    }, 1000);
+  }
+
   function settle() {
     if (stopped) return;
     const now = page.conversationId(location.href);
@@ -197,7 +212,7 @@
         // older turn's. One PostPane waits on is drawn by going to the end,
         // and told when it is; Changhao's own turn is left where he reads.
         if (page.behind(document)) {
-          if (expecting) page.reveal(document);
+          if (expecting) revealEnd();
           return;
         }
         const reply = page.lastReply(document);

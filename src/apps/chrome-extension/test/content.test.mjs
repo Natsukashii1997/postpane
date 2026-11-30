@@ -1256,6 +1256,8 @@ const scrolledUp = () => {
   button.setAttribute("aria-label", "滚动到底部");
   button.addEventListener("click", () => {
     window.toEnd = (window.toEnd ?? 0) + 1;
+    // ChatGPT drops a click made while the answer is still settling.
+    if ((window.dropped ?? 0) > 0) return void window.dropped--;
     room.remove();
     main.append(...later);
     main.insertAdjacentHTML(
@@ -1324,6 +1326,33 @@ test("an answer ending while the page is scrolled up is not told as an older tur
     slot.setAttribute("aria-label", "发送");
   }, scrolledUp.toString());
   await page.waitForTimeout(2500);
+  const done = (await turns(page)).filter((m) => m.phase === "complete");
+  assert.deepEqual(
+    done.map((m) => m.messageId),
+    ["m9"],
+  );
+});
+
+// #544 (2026-11-30 09:00, real chatgpt.com): the click on the button made
+// about two seconds after the answer ended did nothing, and the page then
+// sat still, so no change sampled it again: the end was told only when
+// something else stirred the page, minutes later. The tab clicks again
+// until the end is drawn.
+test("a click on the scroll-to-bottom button the page drops is made again", async () => {
+  const page = await open();
+  await page.evaluate(async (scrolledUp) => {
+    window.dropped = 1;
+    const slot = document.getElementById("slot");
+    slot.type = "button";
+    slot.setAttribute("aria-label", "停止");
+    await new Promise((r) => setTimeout(r, 900));
+    new Function(`(${scrolledUp})()`)();
+    await new Promise((r) => setTimeout(r, 900));
+    slot.type = "submit";
+    slot.setAttribute("aria-label", "发送");
+  }, scrolledUp.toString());
+  await page.waitForTimeout(4000);
+  assert.equal(await page.evaluate(() => window.toEnd), 2);
   const done = (await turns(page)).filter((m) => m.phase === "complete");
   assert.deepEqual(
     done.map((m) => m.messageId),
