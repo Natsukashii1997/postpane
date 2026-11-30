@@ -2,6 +2,19 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 思维评审跨会话接回：项目根按 git 认（#616）（2026-11-30，Claude，my-skills#159 第 2 轮审查 TR159-P2-05；已提交，PR 见描述）
+
+- 时间：开工 `2026-11-30 12:16`。来由：#604 的 `project_of` 只认 `<项目>/.claude/worktrees/<名>`，普通子目录（如 `<项目>/src`）认不出是同一项目，换会话续审会新开对话。
+- 改了哪些文件：
+  - 你要求的：`handoff/sending/desk_named.rs` 的 `project_of`：先去掉 worktree 段，再往上找最近含 `.git` 的目录当项目根；都没有就用原目录。改返回 `String`，`named_for` 跟着改比较写法。`docs/chatgpt-channel.md` 补一句。
+  - 我顺手改的：补第 2 轮审查建议的集成断言：跨会话继承的新接力 `open` 后实际送话目标是原对话、没有新开（`a_thinking_review_from_a_subfolder_goes_into_the_conversation_named`）。
+- 行为变化：同项目子目录里发起的同任务名评审，原来新开对话，现在接回指定对话。
+- 测试：先写 2 条跑红（`evidence/2026-11-30-616-project-root/red.txt`），实现后 `cargo test -p agent-hud-host handoff::` `309 passed; 0 failed`。三条全量（变基前 `dbb95cc`）：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1328 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 254`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。变基到 main `0294153`（#618，只改自检文件）后重跑 `cargo test -p agent-hud-host` `364 passed; 0 failed`。
+- 验证（真实环境，装好的应用）：用新版工具程序以测试会话 A（`842eba4b…`，cwd 仓库根）发思维评审「思维评审｜驿窗｜跨会话接回实测」，指定驿窗自己以前开的审核对话 `6b0c2215…`：接力 `h1a22b04603600` 绑定该对话、页面拿到提问编号（送进去了）。再以另一个测试会话 B（`594a25ed…`，cwd `src/crates` 子目录）同任务名、不填对话发：被拒为「这个 ChatGPT 对话正被另一次接力（h1a22b04603600…）用着」，说明跨会话、子目录都认回了同一个对话，且什么都没新建（B 名下 0 张接力）。证据 `evidence/2026-11-30-616-project-root/real-*.txt`。没做到的：A 的回信没读回来（屏幕锁着，后台标签页不画回信，#544 已知），所以 B 真正送出那一步没在真实环境跑；A 已按常浩授权结束。
+- 截图：无界面改动。
+- 发布与回读：变基后从 main `0294153` + 本改动打包，`install.sh 616-project-root`：装前 `11e70e24d382` 已备份，产物 `29eb70db69f0` / 已装 `29eb70db69f0`，签名 `H"b773068e`；冒烟没截到侧栏（屏幕锁着），应用 13:52 已起、`postpane.log` 正常，本次无界面改动。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-11-30-616-project-root/PostPane-11e70e24d382.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 本轮新坑：无
+- skill 进化：无
 ## 插件 0.2.20 手动自检通过、页面副本不带中文；接力规范和异常全表的过期标注改正（#544 第 7 步缺口第 1 项）（2026-11-30，Claude，常浩回「都按推荐」：#544 不关、按缺口接着补；已提交，PR 见描述，只改文档、无需装机）
 
 - 时间：开工 `2026-11-30 13:47`（`date '+%F %H:%M'` 记录）。来由：常浩回「都按推荐」，插件重新加载后手动跑自检，再开始补 #544 第 7 步的缺口。

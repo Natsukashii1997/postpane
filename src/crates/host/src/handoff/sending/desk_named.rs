@@ -30,10 +30,15 @@ pub(super) fn set(book: &mut Book, id: &str, conversation: Option<&str>) {
 }
 
 /// The project a working folder belongs to: a worktree's
-/// (`<project>/.claude/worktrees/<name>`) is its project's (#604).
-pub(crate) fn project_of(cwd: &str) -> &str {
+/// (`<project>/.claude/worktrees/<name>`) is its project's (#604), and so
+/// is any folder under it: the nearest holding `.git` (#616). A folder in
+/// no repository is its own.
+pub(crate) fn project_of(cwd: &str) -> String {
     let cwd = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
-    cwd.trim_end_matches('/')
+    let path = std::path::Path::new(cwd.trim_end_matches('/'));
+    let mut up = path.ancestors();
+    let root = up.find(|dir| dir.join(".git").exists()).unwrap_or(path);
+    root.to_string_lossy().into_owned()
 }
 
 /// Whether the handoff `relay_to_chatgpt` began goes into a conversation
@@ -71,7 +76,7 @@ impl Desk {
             let project = cwd.map(project_of);
             let ours = |h: &&Handoff| {
                 h.claude_session == session
-                    || project.is_some_and(|p| h.cwd.as_deref().map(project_of) == Some(p))
+                    || (project.is_some() && h.cwd.as_deref().map(project_of) == project)
             };
             let mine = || {
                 let mut mine = book.list.iter().rev();
