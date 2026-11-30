@@ -73,14 +73,23 @@ pub struct Ended {
     /// The conversations a handoff not closed has: a tab of one is kept,
     /// whatever opened it (review round 2, P2-09).
     pub live: Vec<String>,
+    /// The daily self-check's conversations, done with (#544-6): closed as
+    /// an ended handoff's are. Kept by the channel, not told by the desk.
+    pub checks: Vec<String>,
 }
 /// The watch message for the list `state` keeps: with the shadow switch
 /// as kept in `data`, and what ended (#542), each part when it holds any.
 pub(super) fn watch_of(state: &State, data: &Path) -> Value {
     let mut message = watch_message(&state.watched, shadow::on(data));
     let ended = &state.ended;
+    let done: Vec<String> = ended
+        .conversations
+        .iter()
+        .chain(&ended.checks)
+        .cloned()
+        .collect();
     for (key, list) in [
-        ("ended", &ended.conversations),
+        ("ended", &done),
         ("endedRelays", &ended.handoffs),
         ("live", &ended.live),
     ] {

@@ -2,6 +2,37 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 接力治本第 6 步：每日自检（#544）（2026-11-30，Claude，常浩回「都按推荐」：每天在 ChatGPT 项目「驿窗自检」发一句短话、在他连续用电脑满 10 分钟时跑、出问题发 macOS 通知；已提交，PR 见描述，发布见下一节）
+
+- 时间：开工 `2026-11-30 09:45`（`date '+%F %H:%M'` 记录）。来由：#544 验收第 4 条「每天真浏览器自检一次，体检里看得到」，问题清单第 11 条；方案三问常浩经驿窗回「都按推荐」，已登记 DECIDED.md（新建 launchd 任务一并批准）。
+- 校准：原方案「每天 9:00 定时跑」改成「常浩连续用电脑满 10 分钟时跑」：上午 #611 的复测查实，屏幕锁着或窗口被挡住时 ChatGPT 不画新内容，定点跑会报假警（L-95）。
+- 改了哪些文件：
+  - 你要求的：
+    - 新 `src/crates/host/src/self_check.rs` 和 `self_check/`：`gate.rs`（什么时候跑：每天一次、连续用满 10 分钟、睡过重新计时、23:00 或睡过一整天记「没跑成」和原因）、`run.rs`（驿窗这边一次只跑一个、插件没连上不跑；跑完写结果、`postpane.log` 一行、没通过发通知）、`checks.rs`（送话往返：在项目里新开会话发「自检 <日期>，只回 OK」、等 `turns.jsonl` 的 `complete`，过半没等到先重读；页面体检和副本；过去一天驿窗自己停下的地方）、`versions.rs`（插件对驿窗、已装对 main 落后几个改代码的提交）、`report.rs`（`<数据目录>/self-check/<日期>.json`、`.md`）、`macos.rs`（读空闲秒数、发通知）、`linux.rs`/`windows.rs`（空着）、`tests.rs`。
+    - `src/crates/host/src/cli.rs`：`--self-check` 开关（launchd 跑的那条命令）；`tools.rs`：本机工具通道的 `self_check` 方法，不受「允许智能体调整侧栏」管。
+    - 插件 0.2.18：`page.js` 新 `snapshot`（页面结构副本，正文每段换成「字」，去脚本、样式、图片、链接，属性只留结构用的）；`content.js` 新操作 `snapshot`（页面体检 + 副本）；`background.js` 新指令 `snapshot`（问显示这个会话的标签页）。
+    - 插件通道 `platform/src/clients/chatgpt/self_check.rs`：`Channel::snapshot`（等插件回副本）、`Channel::checked`（自检会话移出名单、标签页按接力结束那样关）；`watched.rs` 的 `Ended` 多一个 `checks`（通道自己记，台子刷新不冲掉）；`mod.rs` 收 `snapshot` 回答。
+    - `scripts/self-check-agent.sh`：装、卸、看 launchd 任务 `app.postpane.self-check`（卸完再装，G-18）。
+    - 测试：`self_check/tests.rs` 6 条、`tests_unix.rs` 1 条、`tests.rs` 1 处、`page.test.mjs` 2 条（副本读法和原页一致且不含正文；本机最新真实副本读得全，没有就跳过）、`background.test.mjs` 1 条。
+    - 文档：`docs/chatgpt-channel.md` 新一节「每日自检」和消息表两行、`docs/接力规范.md` 第 6、7 节改「现行」、`docs/LESSONS.md` L-74 升级改〔机检〕、`AGENTS.md`「AI 接入」和设置页 `AiAccessPane.tsx` 接力那一项补一句、`docs/DECIDED.md` 登记常浩的决定。
+  - 我顺手改的：
+    - 页面缺项的中文叫法原来只在接力停下时写一份，收成一处（`host/src/chatgpt.rs` `page_part`），接力停下和自检共用。
+    - 审核门读 PR 提交的 `git ls-remote`（带代理失败直连）改成也能读任意分支（`read_ref`），自检读 main 复用它；`handoff.rs` 多一行再导出，行数名单 2024 → 2025 写明理由。
+    - `system/mod.rs` 开头「驿窗没有系统通知」一句改成写明唯一的例外。
+- 行为变化：新功能，不改已有行为。插件多一个指令；名单里关掉的标签页多了自检会话（只关自检自己开的会话）；驿窗第一次会发系统通知（只在自检没通过时）。
+- 同类：搜了缺项代码的中文叫法（`"prompt-ids"`），命中 1 处，收成共用；搜了 `git ls-remote` 的调用，只有审核门一处，改成共用。
+- 测试：`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1326 passed、0 failed，插件 `ℹ pass 252` / `ℹ fail 0` / `ℹ skipped 1`：本机还没有自检存的真实页面副本，那条跳过）；`node --test tests/*.test.mjs` `ℹ pass 83` / `ℹ fail 0`。`pnpm run check` 第一次没过：一个测试文件没过格式化、一条新测试写了 Unix 根路径（check:test-paths），改后 `check exit 0`；这两处改动之后只重跑了 `self_check` 6 条和插件自检相关 3 条（全过），没再跑一遍全量（证据目录 `2026-11-30-544-self-check/`）。
+- 验证：`驿窗自检` 项目已在常浩的 ChatGPT 里建好（记忆选「仅限项目」，不进账号记忆），网址写进 `chatgpt/config.json` 的 `selfCheckProject`（按键合并写入，原有三项回读没变）。真实跑一次要等装机、装 launchd 任务、常浩把插件重新加载到 0.2.18 之后，结果写在下一节。
+- 截图：无界面改动（设置页只多一句说明文字）。
+- 发布与回读：合并后从 main 装机、装 launchd 任务；结果写在下一节。
+- 与授权不一致之处、遗留问题、范围外发现：
+  - 自动化体检里会按任务名 `app.postpane.self-check` 显示；要显示中文名得改 automation-checkup 的配置，那属于改 skill，要走技能仓库的进化流程，这次没改。
+  - 自检会话在插件里报「答完」，侧栏可能闪一下 ChatGPT 回复的小签；`turns.jsonl` 里会多出这个会话的 `early` 记录。
+  - 全表第 14 条（Chrome 整体重启后延迟加载的标签页）原写「由 #544-6 处理」，每日自检测不到它，留给第 7 步。
+  - 主线：接力治本｜✅ 0、1、2（端到端待验）、3、4、5、旧回信来源（#609）、复测与改正（#611、#612）、6 每日自检（本节，待真实跑一次）⏳ 7 真实环境逐条验收与关 #544。
+- 本轮新坑：无。
+- skill 进化：无。
+
 ## 接力治本：#609、#611 装机后真实页面复测，改正 #611 的原因说明（#544）（2026-11-30，Claude，常浩「查清修掉」的收尾验证；已提交，PR 见描述；无需发布：只改注释和文档）
 
 - 时间：开工 `2026-11-30 09:20`（`date '+%F %H:%M'` 记录）。来由：#611 装机、常浩把插件重新加载到 0.2.17 后做翻到最上方的严格复测。

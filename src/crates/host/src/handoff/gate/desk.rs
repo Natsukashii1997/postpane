@@ -11,6 +11,7 @@ use agent_hud_runtime::{chatgpt::SendFailed, l10n};
 #[path = "desk_pr_head.rs"]
 mod pr_head;
 pub(super) use pr_head::read_pr_head;
+pub(crate) use pr_head::read_ref;
 
 impl Desk {
     /// Whether words may go into `id`'s `conversation` now, else why not:

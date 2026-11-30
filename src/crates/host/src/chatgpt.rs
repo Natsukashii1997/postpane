@@ -12,6 +12,20 @@ use std::{
 };
 use tauri::Manager;
 
+/// What the page check (#548) found missing, named as the person sees it:
+/// the same names wherever PostPane says so (a stopped relay, the daily
+/// self-check).
+pub(crate) fn page_part(code: &str) -> &str {
+    match code {
+        "composer" => "输入框",
+        "turns" => "对话轮次",
+        "prompt-ids" => "提问编号",
+        "answers" => "回答格子",
+        "bubbles" => "提问文字",
+        other => other,
+    }
+}
+
 pub struct ChatGpt {
     channel: Option<Channel>,
     /// Why the channel is not listening, when it is not.

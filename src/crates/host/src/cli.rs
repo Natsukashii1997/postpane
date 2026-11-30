@@ -13,7 +13,13 @@ pub(super) fn resource(name: &str) -> Option<PathBuf> {
     .into_iter()
     .find(|path| path.is_file())
 }
+#[path = "self_check.rs"]
+pub(crate) mod self_check;
 pub fn entry(arguments: &[String]) -> Option<i32> {
+    // The daily self-check's tick, run by launchd (#544-6).
+    if arguments.iter().skip(1).any(|arg| arg == "--self-check") {
+        return Some(self_check::tick());
+    }
     if !arguments.iter().skip(1).any(|arg| arg == "--mcp") {
         return None;
     }

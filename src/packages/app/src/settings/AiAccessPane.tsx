@@ -183,8 +183,8 @@ export function AiAccessPane({
                 <>
                   {path("app.postpane.mac/chatgpt/handoffs.json")}
                   {t(
-                    "; every answer in full under chatgpt/replies/, the review cap set in Agent plugins (kept in chatgpt/config.json as reviewLimit); replies go back to the Claude or Codex session that started it; what a shadow read found, one line each, in chatgpt/shadow.jsonl (#488)",
-                    "；每封回信全文另存 chatgpt/replies/，审核轮数上限在「智能体插件」里设（存 chatgpt/config.json 的 reviewLimit）；回信转回发起的那个 Claude 或 Codex 会话；影子读取每次读到什么记一行在 chatgpt/shadow.jsonl（#488）",
+                    "; every answer in full under chatgpt/replies/, the review cap set in Agent plugins (kept in chatgpt/config.json as reviewLimit); replies go back to the Claude or Codex session that started it; what a shadow read found, one line each, in chatgpt/shadow.jsonl (#488); the daily self-check (#544) sends one short line a day into the ChatGPT project 驿窗自检 the same way, results in self-check/",
+                    "；每封回信全文另存 chatgpt/replies/，审核轮数上限在「智能体插件」里设（存 chatgpt/config.json 的 reviewLimit）；回信转回发起的那个 Claude 或 Codex 会话；影子读取每次读到什么记一行在 chatgpt/shadow.jsonl（#488）；每日自检（#544）每天同样在 ChatGPT 项目「驿窗自检」里发一句短话，结果在 self-check/",
                   )}
                 </>,
               ],

@@ -58,15 +58,25 @@ fn args(url: &str, reference: &str, straight: bool) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-/// A pull request's current commit, 「owner/repo#n」, as GitHub has it:
-/// `git ls-remote`, with the person's own git credentials.
+/// A pull request's current commit, 「owner/repo#n」, as GitHub has it.
 fn ls_remote(pr: &str, straight: bool) -> Result<String, String> {
     let (repo, number) = pr.split_once('#').ok_or("不是 PR")?;
     let url = format!("https://github.com/{repo}.git");
-    let reference = format!("refs/pull/{number}/head");
+    ref_at(&url, &format!("refs/pull/{number}/head"), straight)
+}
+
+/// `reference`'s commit in the repository at `url` (the daily self-check
+/// reads main, #544-6), through the proxy and then straight, as a pull
+/// request's is read.
+pub(crate) fn read_ref(url: &str, reference: &str) -> Result<String, String> {
+    with_fallback(|straight| ref_at(url, reference, straight))
+}
+
+/// `git ls-remote`, with the person's own git credentials.
+fn ref_at(url: &str, reference: &str, straight: bool) -> Result<String, String> {
     // Never asks anyone for credentials: what git has, or it fails.
     let mut git = Command::new("/usr/bin/git");
-    git.args(args(&url, &reference, straight));
+    git.args(args(url, reference, straight));
     if straight {
         for name in PROXY_VARS {
             git.env_remove(name);

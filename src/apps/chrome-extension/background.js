@@ -107,6 +107,12 @@ async function onHost(message) {
     case "reread":
       await using(message.conversation, () => reread(message.conversation));
       break;
+    case "snapshot": {
+      const { conversation, requestId } = message;
+      const found = await using(conversation, () => snapshotOf(conversation));
+      post({ type: "snapshot", requestId, conversation, ...found });
+      break;
+    }
     case "find": {
       const { conversation, request, after } = message;
       const found = await using(conversation, () =>
@@ -116,6 +122,19 @@ async function onHost(message) {
       break;
     }
   }
+}
+
+/** The daily self-check (#544-6): the page check and a copy of the page's
+ * structure, from the tab showing `conversation`. */
+async function snapshotOf(conversation) {
+  const tabId = tabFor(conversation);
+  if (tabId === null) return { ok: false, error: "no-tab" };
+  const said = await by(Date.now() + ASK_BY, () =>
+    chrome.tabs.sendMessage(tabId, { op: "snapshot" }),
+  ).catch(() => null);
+  if (said?.ok !== true || said.conversation !== conversation)
+    return { ok: false, error: "unanswered" };
+  return said;
 }
 
 // --- Tabs --------------------------------------------------------------------

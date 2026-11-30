@@ -249,7 +249,7 @@ fn the_extension_opens_a_conversation_and_reports_its_reply() {
     let ended = Ended {
         conversations: vec!["68a1".into()],
         handoffs: vec!["h1".into()],
-        live: vec![],
+        ..Ended::default()
     };
     channel.ended(&ended);
     assert_eq!(
@@ -448,4 +448,59 @@ fn a_conversation_the_person_named_is_watched() {
     channel.watch("6a2f-mine", "思维评审｜规划").unwrap();
     assert_eq!(next(&mut extension)["type"], "watch");
     assert_eq!(load_watched(&data).len(), 1);
+}
+
+// #544-6: the daily self-check asks the tab for the page check and a copy of
+// the page, and once done, its conversation is off the watched list and
+// closed as an ended handoff's is.
+#[test]
+fn the_self_check_gets_the_page_copy_and_then_lets_its_conversation_go() {
+    let temp = tempfile::Builder::new().prefix("").tempdir().unwrap();
+    let data = temp.path().join("d");
+    let _one = one_channel();
+    let channel = Arc::new(Channel::start(data.clone()).unwrap());
+    let mut extension = connect(&data);
+    assert_eq!(next(&mut extension)["type"], "watch");
+    channel.watch("6a2f-check", "驿窗自检").unwrap();
+    assert_eq!(next(&mut extension)["type"], "watch");
+    assert!(channel.snapshot("../x").is_err());
+    let asking = {
+        let channel = channel.clone();
+        std::thread::spawn(move || channel.snapshot("6a2f-check"))
+    };
+    let asked = next(&mut extension);
+    assert_eq!(
+        (asked["type"].as_str(), asked["conversation"].as_str()),
+        (Some("snapshot"), Some("6a2f-check"))
+    );
+    let answer = json!({"type":"snapshot","requestId":asked["requestId"],"ok":true,
+        "conversation":"6a2f-check","missing":[],"html":"<html></html>"});
+    write_frame(&mut extension, &answer, OUTBOUND_LIMIT).unwrap();
+    assert_eq!(asking.join().unwrap().unwrap()["html"], "<html></html>");
+    // A tab that is not there says so.
+    let asking = {
+        let channel = channel.clone();
+        std::thread::spawn(move || channel.snapshot("6a2f-check"))
+    };
+    let asked = next(&mut extension);
+    let answer =
+        json!({"type":"snapshot","requestId":asked["requestId"],"ok":false,"error":"no-tab"});
+    write_frame(&mut extension, &answer, OUTBOUND_LIMIT).unwrap();
+    assert_eq!(asking.join().unwrap().unwrap_err(), "no-tab");
+    // Done with: off the list, and closed with the desk's ended ones, which
+    // the desk telling its own again does not undo.
+    channel.checked("6a2f-check").unwrap();
+    assert_eq!(
+        next(&mut extension),
+        json!({"type":"watch","conversations":[],"ended":["6a2f-check"]})
+    );
+    assert!(load_watched(&data).is_empty());
+    channel.ended(&Ended {
+        conversations: vec!["68a1".into()],
+        ..Ended::default()
+    });
+    assert_eq!(
+        next(&mut extension),
+        json!({"type":"watch","conversations":[],"ended":["68a1","6a2f-check"]})
+    );
 }

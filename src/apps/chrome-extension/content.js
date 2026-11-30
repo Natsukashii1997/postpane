@@ -427,6 +427,18 @@
       reply(idleFor(command.conversation));
       return false;
     }
+    // The daily self-check (#544-6): what of the page PostPane cannot find,
+    // and its structure with every word replaced, for a test fixture.
+    if (command.op === "snapshot") {
+      reply({
+        ok: true,
+        conversation: page.conversationId(location.href),
+        hidden: document.visibilityState === "hidden",
+        missing: page.shape(document, true),
+        html: page.snapshot(document),
+      });
+      return false;
+    }
     if (command.op === "state") {
       reply({
         conversation: page.conversationId(location.href),
