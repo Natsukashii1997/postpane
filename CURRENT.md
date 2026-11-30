@@ -10,7 +10,7 @@
   - 变基时：main 在 #543、#548 给旧 `check-rules` 加了只驿窗用的两条（插件认网页的写法只许在适配文件、shell 变量后跟中文要写 `${变量}`）。共用实现约定只一个仓库用的写进该仓库自己的测试，挪到新文件 `tests/project-rules.test.mjs`（规则和样本原样搬，外加查整个仓库），推送前照样必经。
   - 我顺手改的：两份转发脚本提示里的 `（$h）` 改成 `（${h}）`：挪过来的 shell 规则当场抓到，中文语言环境下 macOS 自带 shell 把路径吞成乱码（仍会拦下，只是提示读不懂）；agent-kit 原件也有，没改 agent-kit，另提。`AGENTS.md`、`docs/LESSONS.md`（第 14、17、18 行和 L-83 升级行）、`docs/chatgpt-channel.md`、`docs/接力规范.md` 的说法改成新位置；`.agents/skills/postpane-round/` 认的命令。
 - 行为变化：本机没装 agent-kit 共用钩子时提交、推送都被拦下；规则检查多三条（G-07 来源校验、G-08 `set -u` 可选开关、大改动的改前改后对照）。
-- 测试：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1326 passed、0 failed，前端 `ℹ pass 586`，Chrome 插件 `ℹ pass 254`，其余 `ℹ pass 11`、`14`、`11`，各 `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 75` / `ℹ fail 0`；共用 `check-rules`「通用规则检查通过」。新规则测试在改前的转发脚本上 `ℹ fail 1`（抓到两处 `（$h）`）。日志在证据目录 `2026-11-30-551-shared-hooks/`。
+- 测试：`pnpm run check` `check exit 0`；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1326 passed、0 failed，前端 `ℹ pass 586`，Chrome 插件 `ℹ pass 254`，其余 `ℹ pass 11`、`14`、`11`，各 `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 75` / `ℹ fail 0`；共用 `check-rules`「通用规则检查通过」。新规则测试在改前的转发脚本上 `ℹ fail 1`（抓到两处 `（$h）`）。日志在证据目录 `2026-11-30-551-shared-hooks/`。ChatGPT 审查第 1 轮 P2-01：shell 规则多跳过了 `dist`、`target`，改回只跳过 `node_modules`，新测试在改前 `ℹ fail 1`（`round2/red.log`）、改后过。合并前在最终提交上跑的全量写在 PR 正文。
 - 验证：真实运行目录 `~/Library/Application Support/agent-kit/runtime/git-hooks/`（#141 装机那版）；本分支提交、推送都经转发走共用实现。
 - 截图：无界面改动。
 - 发布与回读：合并后主目录拉齐，钩子随之换成转发；驿窗本身不用重装。

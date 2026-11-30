@@ -19,13 +19,15 @@ const EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'];
 // shell 脚本：$变量 后面直接跟非 ASCII 字符（L-83）
 const SHELL_DIRS = ['scripts', '.agents/skills'];
 const SHELL = /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/;
-const SKIP = ['node_modules', 'dist', 'target'];
+// 跳过的目录和改前的 scripts/check-rules.mjs 一样：页面规则跳过构建产物，shell 规则只跳过 node_modules（#553 审查 P2-01）
+const PAGE_SKIP = ['node_modules', 'dist', 'target'];
+const SHELL_SKIP = ['node_modules'];
 
-function walk(dir, keep) {
+function walk(dir, skip, keep) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry => {
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) return SKIP.includes(entry.name) ? [] : walk(file, keep);
+    if (entry.isDirectory()) return skip.includes(entry.name) ? [] : walk(file, skip, keep);
     return keep(file, entry.name) ? [file] : [];
   });
 }
@@ -41,11 +43,11 @@ export function checkProjectRules(root) {
     }));
   // 插件目录下、不在测试目录里、又不是适配文件的源码
   const pageDir = path.join(root, PAGE_DIR);
-  scan(walk(pageDir, (file, name) => {
+  scan(walk(pageDir, PAGE_SKIP, (file, name) => {
     const rel = path.relative(pageDir, file);
     return EXTS.includes(path.extname(name)) && !rel.split(path.sep).includes('test') && !PAGE_OK.includes(rel);
   }), 'page', PAGE);
-  scan(SHELL_DIRS.flatMap(dir => walk(path.join(root, dir), isShell)), 'shell', SHELL);
+  scan(SHELL_DIRS.flatMap(dir => walk(path.join(root, dir), SHELL_SKIP, isShell)), 'shell', SHELL);
   return found;
 }
 
@@ -74,6 +76,16 @@ test('shell 脚本里变量后面紧跟中文的抓得到，写成 ${变量} 的
     'scripts/hooks/pre-push': '#!/bin/bash\necho "分支 $BRANCH：推送"\n',
     'scripts/hooks/note': 'not a script $X：\n',
   }), ['scripts/hooks/pre-push:2 shell', '.agents/skills/x/scripts/install.sh:1 shell']);
+});
+
+test('shell 规则也查 dist、target 下的脚本，只跳过 node_modules；页面规则照旧跳过三者（#553 审查 P2-01）', () => {
+  assert.deepEqual(sandbox({
+    'scripts/dist/install.sh': 'echo "$OLD，备份完成"\n',
+    'scripts/target/run.sh': 'echo "$OLD，备份完成"\n',
+    'scripts/node_modules/x/install.sh': 'echo "$OLD，备份完成"\n',
+    'src/apps/chrome-extension/dist/content.js': 'document.querySelector(".ProseMirror");\n',
+    'src/apps/chrome-extension/target/content.js': 'document.querySelector(".ProseMirror");\n',
+  }), ['scripts/dist/install.sh:1 shell', 'scripts/target/run.sh:1 shell']);
 });
 
 test('认网页的写法只许在插件的适配文件里：别的插件文件出现选择器各报一次，适配文件和测试不误报', () => {
