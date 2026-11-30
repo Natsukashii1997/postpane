@@ -157,10 +157,10 @@
     }, 600);
   }
 
-  // ChatGPT drops a click on its scroll-to-bottom button made while the
-  // answer is still settling, and the page then sits still with no change to
-  // sample it again (#544, chatgpt.com 2026-11-30): clicked again each second
-  // until the end is drawn, whose change tells the reply.
+  // A click on its scroll-to-bottom button does nothing while the tab is not
+  // shown (ChatGPT draws nothing then, #410); it takes effect once the tab is
+  // shown, and the newest turn drawn then is told (#544, chatgpt.com
+  // 2026-11-30). Clicked again each second for a while, in case one is lost.
   let revealing = null;
   function revealEnd(tries = 10) {
     page.reveal(document);

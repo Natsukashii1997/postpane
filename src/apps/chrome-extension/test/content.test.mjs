@@ -1333,11 +1333,9 @@ test("an answer ending while the page is scrolled up is not told as an older tur
   );
 });
 
-// #544 (2026-11-30 09:00, real chatgpt.com): the click on the button made
-// about two seconds after the answer ended did nothing, and the page then
-// sat still, so no change sampled it again: the end was told only when
-// something else stirred the page, minutes later. The tab clicks again
-// until the end is drawn.
+// #544 (2026-11-30, real chatgpt.com): a click on the button made while the
+// tab was not shown did nothing until it was shown. One that is lost is
+// made again, a few times.
 test("a click on the scroll-to-bottom button the page drops is made again", async () => {
   const page = await open();
   await page.evaluate(async (scrolledUp) => {
