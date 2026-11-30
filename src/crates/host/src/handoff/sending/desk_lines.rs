@@ -204,6 +204,9 @@ impl Lines for AppLines<'_> {
     fn wake(&self, handoff: &str, session: &str, text: &str) -> Result<(), String> {
         super::wake::wake(self.0, handoff, session, text)
     }
+    fn wakeable(&self) -> Result<(), String> {
+        crate::claude_wake::ready()
+    }
 }
 
 /// The senders agent messages keep, which Codex words go through.

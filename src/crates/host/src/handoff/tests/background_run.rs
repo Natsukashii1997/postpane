@@ -217,3 +217,91 @@ fn the_background_run_takes_the_sessions_own_mode_model_and_effort() {
         assert!(wake_arguments("s1", &json!({"permissionMode": mode}), "意见").is_err());
     }
 }
+
+#[test]
+fn signed_out_the_words_wait_in_the_sessions_queue_and_run_once_signed_in() {
+    const SIGNED_OUT: &str = "本机 Claude Code 命令行没登录";
+    // Its process stopped, Claude Code signed out: queued, not run, not
+    // left to the person (#544).
+    let (_temp, desk) = desk();
+    let lines = Fake {
+        unreachable: true,
+        ..Fake::default()
+    };
+    lines.stopped.set(true);
+    *lines.unwakeable.borrow_mut() = Some(SIGNED_OUT.into());
+    opened(&desk, &lines);
+    desk.observe(
+        &turn("complete", "1. 补测试\n审查出口：返修\n结论：需修改"),
+        4,
+    );
+    assert!(desk.drive(&lines, 5));
+    assert!(sent_as(&lines, "wake").is_empty());
+    assert_eq!(sent_as(&lines, "queue").len(), 1);
+    let shown = desk.projection(5);
+    assert_eq!(shown[0]["auto"], true);
+    assert_eq!(shown[0]["phase"], "returned");
+    assert_eq!(shown[0]["queuedAt"], 5);
+    assert_eq!(last_back(&desk, 5).1, "waiting");
+    let said = |at| {
+        desk.projection(at)[0]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| {
+                step["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains(SIGNED_OUT))
+            })
+            .count()
+    };
+    assert_eq!(said(5), 1);
+
+    // Quiet long enough: still signed out, the words stay queued, said once.
+    let wake_at = 5 + book::WAKE_AFTER_MS;
+    assert!(desk.wake_queued(&lines, wake_at));
+    assert!(!desk.wake_queued(&lines, wake_at + 60_000), "said once");
+    assert!(sent_as(&lines, "withdraw").is_empty());
+    assert!(sent_as(&lines, "wake").is_empty());
+    assert_eq!(said(wake_at + 60_000), 2);
+    assert_eq!(desk.projection(wake_at + 60_000)[0]["queuedAt"], 5);
+
+    // Signed in again: taken back and run.
+    *lines.unwakeable.borrow_mut() = None;
+    assert!(desk.wake_queued(&lines, wake_at + 120_000));
+    assert_eq!(sent_as(&lines, "withdraw").len(), 1);
+    assert_eq!(sent_as(&lines, "wake").len(), 1);
+    assert_eq!(desk.projection(wake_at + 120_000)[0]["auto"], true);
+}
+
+#[test]
+fn a_background_run_that_found_claude_code_signed_out_says_so() {
+    let (_temp, desk) = desk();
+    let lines = Fake {
+        unreachable: true,
+        ..Fake::default()
+    };
+    lines.stopped.set(true);
+    let handoff = opened(&desk, &lines);
+    desk.observe(&turn("complete", "审查出口：返修\n结论：需修改"), 4);
+    desk.drive(&lines, 5);
+    let error = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    assert!(desk.woke_up(&handoff.id, Err(error.into()), 9));
+    let shown = desk.projection(9);
+    assert_eq!(shown[0]["auto"], false);
+    assert_eq!(shown[0]["halt"], woke_signed_out());
+}
+
+#[test]
+fn claude_codes_sign_in_is_read_from_auth_status() {
+    use crate::claude_wake::{logged_in, signed_out};
+    let out = r#"{"loggedIn": false, "authMethod": "none", "loginExpiresAt": null}"#;
+    assert_eq!(logged_in(out), Some(false));
+    assert_eq!(logged_in("{\"loggedIn\": true}\n"), Some(true));
+    assert_eq!(logged_in("Unknown command: auth"), None);
+    assert!(signed_out(
+        "Failed to authenticate: OAuth session expired and could not be refreshed"
+    ));
+    assert!(signed_out("Not logged in · Please run /login"));
+    assert!(!signed_out("exit 1"));
+}
