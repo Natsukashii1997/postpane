@@ -11,11 +11,11 @@
 ## 怎么升级
 
 - 同类坑第 2 次出现：把正确做法写进 AGENTS.md 或 docs/OPERATIONS.md（一句话硬约束进 AGENTS.md，操作细节进 OPERATIONS.md），条目的「升级」改成写到了哪里。
-- 能用机器判定的：写成测试或脚本（如 `scripts/check-rules.mjs`），条目注明。
+- 能用机器判定的：写成测试或脚本（各仓库通用的进 agent-kit 共用 `check-rules`，只驿窗用的进 `tests/project-rules.test.mjs`），条目注明。
 - 换个项目也成立的（不依赖本项目的业务、页面、发布脚本）：提议提升到全局坑 `/Users/nat/Documents/ChatGPT/个人/work/agent-kit/LESSONS.md`，写成 G-xx；原条目保留，末尾加一行「提升：已提升为全局 G-xx（日期）」。只出提案，用户批准才写。
 - 条目超过约 30 条时整理一次：已升级、且之后没再犯的，归档到 `docs/history/`。
-- 「升级」一行每条都要有，开头写层级词〔结构〕〔机检〕〔体检〕〔文字〕〔提醒〕之一，再写状态（未升级 / 不升级 / 部分升级 / 已升级 / 关闭）、日期、编号和去处；还没升级的写「〔提醒〕未升级。」。层级变了就改标签，原来的记录保留。层级的含义和怎么选，以全局 LESSONS「怎么升级」为准。`scripts/check-rules.mjs` 的 `lessons` 规则会查。
-- 本项目没有 CI（GitHub Actions 已停用）；提交、推送前钩子 2026-11-20 起有了（`scripts/hooks/`，每个克隆要自己 `git config core.hooksPath scripts/hooks` 装一次），只查修复类提交有没有「同类：」一行，推送前跑 `check-rules` 和根目录 `tests/`，不跑 `pnpm run check` 和 `pnpm test`；`tauri build` 的 `beforeBuildCommand` 只生成资源、构建前端，不跑测试（2026-11-19 核实）：只写成测试的条目标〔提醒〕部分升级，不算〔机检〕。算〔机检〕的只有每次都必经、自动报错的检查：装机脚本 `install.sh` 里的步骤（装机锁、归属检查、接力检查、装后冒烟），以及本机 Claude Code 的 Bash 预检钩子（agent-kit `hooks/bash-precheck.mjs`）。
+- 「升级」一行每条都要有，开头写层级词〔结构〕〔机检〕〔体检〕〔文字〕〔提醒〕之一，再写状态（未升级 / 不升级 / 部分升级 / 已升级 / 关闭）、日期、编号和去处；还没升级的写「〔提醒〕未升级。」。层级变了就改标签，原来的记录保留。层级的含义和怎么选，以全局 LESSONS「怎么升级」为准。agent-kit 共用 `check-rules` 的 `lessons` 规则会查。
+- 本项目没有 CI（GitHub Actions 已停用）；提交、推送前钩子 2026-11-20 起有了（`scripts/hooks/`，每个克隆要自己 `git config core.hooksPath scripts/hooks` 装一次；2026-11-30 起只转发到 agent-kit 共用实现，#551），只查修复类提交有没有「同类：」一行，推送前跑 `check-rules` 和根目录 `tests/`，不跑 `pnpm run check` 和 `pnpm test`；`tauri build` 的 `beforeBuildCommand` 只生成资源、构建前端，不跑测试（2026-11-19 核实）：只写成测试的条目标〔提醒〕部分升级，不算〔机检〕。算〔机检〕的只有每次都必经、自动报错的检查：装机脚本 `install.sh` 里的步骤（装机锁、归属检查、接力检查、装后冒烟），以及本机 Claude Code 的 Bash 预检钩子（agent-kit `hooks/bash-precheck.mjs`）。
 - 坑本身已被代码消除、不再需要升级的，状态写「关闭」：「〔层级〕关闭（日期，依据）：证据」，层级写现在靠什么守住，不和其他状态叠写（不写「已升级，关闭」）；靠测试守住、测试未接进必经检查的标〔提醒〕，写明测试名和「未接进必经检查」（2026-11-19 统一写法，同全局 LESSONS「怎么升级」，agent-kit#84）。确认不升级的写「〔提醒〕不升级（理由）」。（2026-11-19，积压清单组 15、16）
 
 ---
@@ -666,7 +666,7 @@
 - 根因：`install.sh` 第 91 行 `echo "装前 $OLD，已备份到 …"`，`$OLD` 后面直接是中文逗号。`/bin/bash` 3.2 在 `LANG` 是任何 UTF-8 语言（`en_US.UTF-8`、`zh_CN.UTF-8`、`C.UTF-8`）时，把中文的字节也算进变量名，变量名成了 `OLD�`，`set -u` 下没定义就整段退出；`LANG` 没设（C）时才不出事。前几轮跑测试的环境没设 `LANG`，这一轮的会话环境是 `LANG=C.UTF-8`。常浩的终端若是 UTF-8 语言，照着 skill 装机会停在备份之后、退出应用之前。全仓库搜到 4 处（`install.sh` 两处、`install-guard.sh`、`setup-worktree.sh`）。
 - 正确做法：变量后面紧跟非 ASCII 字符时一律写 `${变量}`。验证：`LANG=en_US.UTF-8 bash -c 'set -u; OLD=x; echo "$OLD，"'` 报错，换成 `${OLD}，` 就好。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-26-542-close-tabs/round9/`（`node.log` 改前 14 条失败，`red-check-rules.log` 新检查在改前脚本上抓到 4 处）。
-- 升级：〔机检〕已升级（2026-11-28，#543）：`scripts/check-rules.mjs` 的 `shell` 一条扫 `scripts/`、`.agents/skills/` 下的 shell 脚本。可提议提升为全局坑（和 G-08 同属 `set -u` 一类）。
+- 升级：〔机检〕已升级（2026-11-28，#543）：`scripts/check-rules.mjs` 的 `shell` 一条扫 `scripts/`、`.agents/skills/` 下的 shell 脚本。2026-11-30 #551 规则检查换成 agent-kit 共用实现，这一条挪到 `tests/project-rules.test.mjs`，推送前照样必经；挪过去当场抓到 agent-kit 转发脚本原件里的 `（$h）`（中文语言环境下提示里的路径变乱码），本仓库两份已改。可提议提升为全局坑（和 G-08 同属 `set -u` 一类）。
 
 ## L-84 客户端升级后把本地服务的令牌从启动参数挪进发现文件，驿窗只看启动参数，整家报「没有正在运行的服务」（2026-11-27）
 
