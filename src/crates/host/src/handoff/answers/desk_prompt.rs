@@ -38,8 +38,13 @@ impl Desk {
     /// `evicted`). Never the words themselves. A lost reply is then traced to
     /// the extension (no line) or to the desk (a line that says why); what
     /// each read again found is there too (`heard_reread`, #457).
+    ///
+    /// A finished turn also says whether the page named the prompt it
+    /// answers (`promptIdKnown`, never the id itself, #544): the words are
+    /// held to only when an id is missing (`desk_belongs`), and these lines
+    /// show whether that ever happens, before it is taken out.
     pub(super) fn note_turn(&self, message: &Value, at: i64, outcome: &str) {
-        self.append_turn(&json!({
+        let mut line = json!({
             "at": at,
             "conversation": message["conversation"],
             "phase": message["phase"],
@@ -48,7 +53,11 @@ impl Desk {
             "outcome": outcome,
             "promptFingerprint": fingerprint(message["prompt"].as_str()),
             "promptUnreadable": message["unreadable"] == true,
-        }));
+        });
+        if message["phase"] == "complete" {
+            line["promptIdKnown"] = Value::Bool(message["promptId"].is_string());
+        }
+        self.append_turn(&line);
     }
 }
 
