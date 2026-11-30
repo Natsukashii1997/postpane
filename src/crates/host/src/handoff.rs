@@ -7,7 +7,7 @@
 //! the ChatGPT channel tells the desk when ChatGPT starts and finishes.
 use crate::extension::Flight;
 use crate::handoff::book::{
-    by_doer, Book, Delivery, Handoff, Next, Notice, Phase, Risk, Status, Step, StepKind,
+    by_doer, Book, Delivery, Handoff, Next, Notice, Phase, Risk, Status, StepKind,
 };
 use agent_hud_runtime::chatgpt::SendFailed;
 use agent_hud_runtime::claude_plugin::Opener;
@@ -73,6 +73,11 @@ mod reread;
 pub mod settings;
 #[path = "handoff/back/desk_texts.rs"]
 mod texts;
+#[path = "handoff/toss.rs"]
+mod toss;
+pub(crate) use toss::toss;
+#[cfg(test)]
+use toss::Toss;
 #[path = "handoff/answers/desk_undrawn.rs"]
 mod undrawn;
 use back::back_text;
@@ -80,7 +85,7 @@ use lines::AppLines;
 #[path = "handoff/back/desk_wake.rs"]
 mod wake;
 use texts::*;
-use wake::{wake_failed, woke_stopped};
+use wake::{unwakeable, wake_failed, woke_stopped, woke_stopped_short};
 
 /// Claude Code's source id: the doer of a handoff that names none. Words go
 /// back into a Claude session or a Codex thread (#280).
@@ -166,6 +171,11 @@ pub(crate) trait Lines {
     /// the desktop app would (its folder, model and permission mode). The
     /// run's end comes back through `Desk::woke_up` for `handoff`.
     fn wake(&self, handoff: &str, session: &str, text: &str) -> Result<(), String>;
+    /// Whether Claude Code can run sessions in the background now (`wake`),
+    /// and why not: signed out (#544).
+    fn wakeable(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// A pull request's current commit, 「owner/repo#n」 (#347).
     fn pr_head(&self, pr: &str) -> Result<String, String>;
 }
@@ -1439,7 +1449,11 @@ impl Desk {
             // Its process stopped: nothing runs in it to take the words, so
             // Claude Code runs for it in the background (L-14). A Codex
             // thread is left to Codex's queue (#280).
-            if doer == CLAUDE && lines.stopped(session) {
+            // Unable to run it now (Claude Code signed out, #544): the words
+            // wait in its queue as below, and run once it can.
+            let stopped = doer == CLAUDE && lines.stopped(session);
+            let wakeable = if stopped { lines.wakeable() } else { Ok(()) };
+            if stopped && wakeable.is_ok() {
                 return match lines.wake(id, session, &text) {
                     Ok(()) => self.change(|book| {
                         book.returned(id, StepKind::Back, &text, &prompt, true, now)
@@ -1451,6 +1465,16 @@ impl Desk {
                         give_up(book)
                     }),
                 };
+            }
+            if let Err(why) = wakeable {
+                if lines.queue(doer, session, &prompt, &text).is_ok() {
+                    return self.change(|book| {
+                        book.trouble(id, &unwakeable(&woke_stopped_short(), &why), now);
+                        book.returned(id, StepKind::Back, &text, &prompt, true, now)
+                            && book.queued(id, now)
+                            && then(book, Sent::Queued)
+                    });
+                }
             }
             self.change(|book| book.trouble(id, &named(back_retry(&first)), now));
             if let Err(Unsent::Failed(again)) = send() {
@@ -1716,66 +1740,6 @@ fn no_plugin() -> String {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-
-/// Which way a letter flies between the two marks on the sidebar (#171).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Toss {
-    /// The words reached ChatGPT.
-    ToChatGPT,
-    /// ChatGPT answered.
-    ToClaude,
-    /// Words for ChatGPT could not be sent: it falls halfway.
-    FallsToChatGPT,
-    /// ChatGPT's answer could not go back to Claude: it falls halfway.
-    FallsToClaude,
-}
-
-impl Toss {
-    /// The letter between ChatGPT and the doer's mark (#282: Codex's when
-    /// Codex does the work).
-    fn flight(self, id: &str, doer: &str) -> Flight {
-        let to_chatgpt = matches!(self, Self::ToChatGPT | Self::FallsToChatGPT);
-        let (from, to) = if to_chatgpt {
-            (doer, "chatgpt")
-        } else {
-            ("chatgpt", doer)
-        };
-        Flight {
-            lane: format!("relay:{id}:{from}"),
-            from: from.into(),
-            to: to.into(),
-            // Around the notch the doer stands on the left either way.
-            from_left: to_chatgpt,
-            arrives: false,
-            falls: matches!(self, Self::FallsToChatGPT | Self::FallsToClaude),
-        }
-    }
-}
-
-/// The letter for a handoff's steps after the first `seen`: the latest step
-/// that moved words decides. A failure falls on the way the words were
-/// going: back to Claude after a reply, to ChatGPT otherwise; one after
-/// ChatGPT already had the words (it did not answer) flies nothing.
-pub(crate) fn toss(steps: &[Step], seen: usize) -> Option<Toss> {
-    let moved = |kind: StepKind| matches!(kind, StepKind::Ask | StepKind::Reply | StepKind::Fail);
-    let at = (seen..steps.len())
-        .rev()
-        .find(|&at| moved(steps[at].kind))?;
-    match steps[at].kind {
-        StepKind::Ask => Some(Toss::ToChatGPT),
-        StepKind::Reply => Some(Toss::ToClaude),
-        _ => match steps[..at].iter().rev().map(|step| step.kind).find(|kind| {
-            matches!(
-                kind,
-                StepKind::Work | StepKind::Ask | StepKind::Reply | StepKind::Back | StepKind::Again
-            )
-        }) {
-            Some(StepKind::Reply) => Some(Toss::FallsToClaude),
-            Some(StepKind::Ask) => None,
-            _ => Some(Toss::FallsToChatGPT),
-        },
-    }
 }
 
 /// Sends the snapshot again with the handoffs as they are now.

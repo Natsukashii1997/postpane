@@ -8,6 +8,15 @@ use super::{Book, Delivery, Phase, Step, StepKind};
 pub const WAKE_AFTER_MS: i64 = 3 * 60 * 1000;
 
 impl Book {
+    /// `trouble`, unless it is what was said last: a tick that finds the
+    /// same says nothing new (#544).
+    pub fn trouble_once(&mut self, id: &str, text: &str, now: i64) -> bool {
+        let said = self
+            .get(id)
+            .and_then(|h| h.steps.last())
+            .is_some_and(|step| step.kind == StepKind::Fail && step.text.as_deref() == Some(text));
+        !said && self.trouble(id, text, now)
+    }
     /// Auto round trips whose words back waited in a session's queue for
     /// longer than `WAKE_AFTER_MS`, not taken, and that nothing runs for
     /// yet: (id, session, the words' id).
