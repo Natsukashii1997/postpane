@@ -1,7 +1,8 @@
-//! #440: what the extension says is booked on the channel's one reading
-//! thread and driven on another. Driving may send words through the channel
-//! and wait for word of them, and only the reading thread brings that word.
-use super::super::driver::{hearing, Driver};
+//! #444: what the extension says is booked in order on a listener thread,
+//! leaving the channel's reading thread free to deliver words to senders.
+//! Driving may send words through the channel and wait for them, and only
+//! the reading thread brings those words.
+use super::super::driver::{hearing, Driver, ListenerProgress};
 use super::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -217,12 +218,13 @@ fn went_in((came, now): (bool, Handoff)) {
 /// An answer whose last lines do not hold comes in over the channel, and
 /// PostPane asks ChatGPT to mend them: the extension's word that the ask
 /// went in is right behind the answer on the same reading thread, and is
-/// heard. Driven on the reading thread itself, the ask waited out its own
-/// word and was booked as never known to have gone in (#440).
+/// heard. The listener records it off that thread, so the ask does not wait
+/// out its own word and get booked as never known to have gone in (#440).
 #[test]
 fn an_ask_to_mend_hears_that_it_went_in() {
     let rig = rig();
     let hear = hearing(
+        rig.desk.listener_progress(),
         {
             let desk = rig.desk.clone();
             move |message| desk.observe(message, 10)
@@ -245,6 +247,7 @@ fn an_ask_to_mend_hears_that_it_went_in() {
 fn the_sidebar_is_not_refreshed_on_the_reading_thread() {
     let rig = rig();
     let hear = hearing(
+        rig.desk.listener_progress(),
         {
             let desk = rig.desk.clone();
             move |message| desk.observe(message, 10)
@@ -264,6 +267,7 @@ fn a_refresh_that_waits_for_the_data_thread_does_not_hold_the_reading_thread() {
     let rig = rig();
     let backend = Arc::new(Mutex::new(()));
     let hear = hearing(
+        rig.desk.listener_progress(),
         {
             let desk = rig.desk.clone();
             move |message| desk.observe(message, 10)
@@ -349,4 +353,170 @@ fn the_driver_never_works_on_the_asking_thread() {
     driver.ask();
     let worked_on = does.recv_timeout(Duration::from_secs(5)).expect("it works");
     assert_ne!(worked_on, std::thread::current().id());
+}
+
+/// A sender's fence waits for every message already queued, and no more.
+#[test]
+fn listener_progress_waits_for_the_queued_bookkeeping() {
+    let progress = Arc::new(ListenerProgress::default());
+    let (entered, enters) = channel();
+    let (go, release) = channel();
+    let (finished, finishes) = channel();
+    let release = Mutex::new(release);
+    let hear = hearing(
+        Arc::clone(&progress),
+        move |message| {
+            if message["sequence"] == 1 {
+                entered.send(()).unwrap();
+                release.lock().unwrap().recv().unwrap();
+            }
+            finished.send(()).unwrap();
+            false
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"sequence":1}));
+    hear(&json!({"sequence":2}));
+    enters
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the first message is being recorded");
+    assert!(
+        !progress.wait(Duration::from_millis(50)),
+        "the fence times out while earlier bookkeeping is blocked"
+    );
+    go.send(()).unwrap();
+    assert!(progress.wait(Duration::from_secs(2)));
+    finishes.recv_timeout(Duration::from_secs(2)).unwrap();
+    finishes.recv_timeout(Duration::from_secs(2)).unwrap();
+    drop(hear);
+}
+
+/// A listener panic is logged and counted; later messages can still pass
+/// the sender's fence.
+#[test]
+fn listener_progress_recovers_after_observe_panics() {
+    let progress = Arc::new(ListenerProgress::default());
+    let (continued, continues) = channel();
+    let hear = hearing(
+        Arc::clone(&progress),
+        move |message| {
+            if message["sequence"] == 1 {
+                panic!("the first message cannot be observed");
+            }
+            continued.send(()).unwrap();
+            false
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"sequence":1}));
+    hear(&json!({"sequence":2}));
+    continues
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the listener continues after the panic");
+    assert!(progress.wait(Duration::from_secs(2)));
+    drop(hear);
+}
+
+/// While a notice is on its way, the queued listener must not keep the
+/// channel's reading thread from answering another sender (#444).
+#[test]
+fn a_notice_waiting_on_its_reply_does_not_hold_up_another_sent_word() {
+    let (_temp, desk) = desk();
+    let desk = Arc::new(desk);
+    let failing = Fake {
+        open_fails: true,
+        ..Fake::default()
+    };
+    let Started::Opening { handoff, .. } = desk
+        .start(&failing, "s1", None, "修登录", None, "brief", false, 1)
+        .unwrap()
+    else {
+        panic!("a first brief opens a conversation");
+    };
+    assert!(desk
+        .open(&failing, &handoff.id, "brief", None, || 2)
+        .is_err());
+    let (id, at, trouble) = desk.lock().untold(0).remove(0);
+
+    let (entered, held) = channel();
+    let (go, release) = channel();
+    let (observing, observed) = channel();
+    let (finished, finishes) = channel();
+    let observed_desk = Arc::clone(&desk);
+    let hear = hearing(
+        desk.listener_progress(),
+        move |message| {
+            if message["requestId"] == "other~first" {
+                observing.send(()).unwrap();
+            }
+            let changed = observed_desk.observe(message, 3);
+            finished.send(()).unwrap();
+            changed
+        },
+        || {},
+        || {},
+    );
+
+    std::thread::scope(|scope| {
+        let telling_desk = Arc::clone(&desk);
+        let telling = scope.spawn(move || {
+            telling_desk.tell_one(
+                &Held {
+                    entered,
+                    go: release,
+                },
+                &id,
+                at,
+                &trouble,
+                4,
+            )
+        });
+        let notice_blocked = held.recv_timeout(Duration::from_secs(2)).is_ok();
+
+        let (incoming, messages) = channel::<Value>();
+        let (waiting, sent_word) = channel();
+        let reading_hear = hear;
+        let reading = scope.spawn(move || {
+            while let Ok(message) = messages.recv() {
+                if message["type"] == "sent" && message["requestId"] == "other~second" {
+                    waiting.send(()).unwrap();
+                }
+                reading_hear(&message);
+            }
+        });
+        incoming
+            .send(json!({
+                "type":"sent", "requestId":"other~first", "ok":true
+            }))
+            .unwrap();
+        let first_started = observed.recv_timeout(Duration::from_secs(2)).is_ok();
+        let bookkeeping_stayed_blocked = finishes.recv_timeout(Duration::from_millis(50)).is_err();
+        incoming
+            .send(json!({
+                "type":"sent", "requestId":"other~second", "ok":true
+            }))
+            .unwrap();
+        let second_delivered = sent_word.recv_timeout(Duration::from_millis(250)).is_ok();
+
+        go.send(()).unwrap();
+        assert!(telling.join().unwrap(), "the notice was recorded");
+        let first_finished = finishes.recv_timeout(Duration::from_secs(2)).is_ok();
+        let second_finished = finishes.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(incoming);
+        reading.join().unwrap();
+        assert!(notice_blocked, "the notice is blocked while replying");
+        assert!(first_started, "the first sent callback starts bookkeeping");
+        assert!(
+            bookkeeping_stayed_blocked,
+            "bookkeeping waits for the notice to finish"
+        );
+        assert!(
+            second_delivered,
+            "the next sent word reaches its waiting sender"
+        );
+        assert!(first_finished, "the first queued message is booked later");
+        assert!(second_finished, "the second queued message is not lost");
+    });
 }
