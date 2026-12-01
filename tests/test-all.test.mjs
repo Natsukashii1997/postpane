@@ -41,13 +41,36 @@ test("前面一套失败，后面的照跑；汇总写清哪套挂了，整体�
     "ignore",
   );
   assert.deepEqual(results, [
-    { name: "甲", status: 3 },
-    { name: "乙", status: 0 },
+    { name: "甲", status: 3, timedOut: false },
+    { name: "乙", status: 0, timedOut: false },
   ]);
   assert.ok(existsSync(ran), "第一套失败后第二套也跑了");
   const { failed, text } = summary(results);
   assert.equal(failed, 1);
   assert.match(text, /失败（退出码 3）\s+甲/);
   assert.match(text, /通过\s+乙/);
-  assert.equal(summary([{ name: "丙", status: 0 }]).failed, 0);
+  assert.equal(summary([{ name: "丙", status: 0, timedOut: false }]).failed, 0);
+});
+
+test("一套测试超时后记失败并继续运行后续套，汇总写明超时", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "test-all-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ran = join(dir, "ran");
+  const results = runSuites(
+    [
+      ["卡住的一套", process.execPath, ["-e", "setInterval(() => {}, 1000)"], 50],
+      ["后续一套", process.execPath, ["-e", `require("fs").writeFileSync(${JSON.stringify(ran)}, "")`], 1000],
+    ],
+    undefined,
+    "ignore",
+  );
+  assert.deepEqual(results, [
+    { name: "卡住的一套", status: 1, timedOut: true },
+    { name: "后续一套", status: 0, timedOut: false },
+  ]);
+  assert.ok(existsSync(ran), "超时后后续套也跑了");
+  const { failed, text } = summary(results);
+  assert.equal(failed, 1);
+  assert.match(text, /失败（超时）\s+卡住的一套/);
+  assert.match(text, /通过\s+后续一套/);
 });

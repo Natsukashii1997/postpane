@@ -19,6 +19,23 @@ async function until(check, ms = 2000) {
   throw new Error("timed out");
 }
 
+async function awaitPluginResult(promise, what, onTimeout) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          onTimeout();
+          reject(new Error(`Timed out waiting for ${what} after 2000 ms`));
+        }, 2000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Harness's ctx as far as the plugin uses it. */
 function harness() {
   const listeners = new Map();
@@ -77,11 +94,12 @@ function setup(t) {
   // holding the event loop, and Node ends the file with the promise
   // pending (2026-11-23, every run from then on). Kept alive till the end.
   const alive = setInterval(() => {}, 1_000);
-  t.after(() => {
+  const cleanup = () => {
     clearInterval(alive);
     plugin.stop();
     fs.rmSync(channel, { recursive: true, force: true });
-  });
+  };
+  t.after(cleanup);
   const json = (...parts) => JSON.parse(fs.readFileSync(path.join(channel, ...parts), "utf8"));
   const files = (...parts) => {
     try {
@@ -90,7 +108,14 @@ function setup(t) {
       return [];
     }
   };
-  return { channel, h, plugin, json, files };
+  return {
+    channel,
+    h,
+    plugin,
+    json,
+    files,
+    awaitResult: (promise, what) => awaitPluginResult(promise, what, cleanup),
+  };
 }
 
 const session = "session-11111111-2222-4333-8444-555555555555";
@@ -221,7 +246,7 @@ function question(signal) {
 }
 
 test("the HUD's answer wins a question and takes the client's card away", async (t) => {
-  const { h, channel, files, json } = setup(t);
+  const { h, channel, files, json, awaitResult } = setup(t);
   const request = question(new AbortController().signal);
   let card;
   const asked = h.waterfall("user-questions/request", request, () => {
@@ -241,13 +266,13 @@ test("the HUD's answer wins a question and takes the client's card away", async 
     path.join(channel, "asks", name.replace(".json", ".answer")),
     JSON.stringify({ answers: [{ id: "q1", selected: ["Red"] }] }),
   );
-  assert.deepEqual(await asked, { answers: [{ id: "q1", selected: ["Red"] }] });
+  assert.deepEqual(await awaitResult(asked, "the HUD answer to a question"), { answers: [{ id: "q1", selected: ["Red"] }] });
   assert.equal(card.aborted, true, "the client's card was withdrawn");
   await until(() => files("asks").length === 0);
 });
 
 test("the client's answer wins a question, and the HUD's card goes away", async (t) => {
-  const { h, files } = setup(t);
+  const { h, files, awaitResult } = setup(t);
   let answer;
   const asked = h.waterfall("user-questions/request", question(new AbortController().signal), () =>
     new Promise((resolve) => {
@@ -256,12 +281,12 @@ test("the client's answer wins a question, and the HUD's card goes away", async 
   );
   await until(() => answer && files("asks").length === 1);
   answer({ answers: [{ id: "q1", selected: ["Blue"] }] });
-  assert.deepEqual(await asked, { answers: [{ id: "q1", selected: ["Blue"] }] });
+  assert.deepEqual(await awaitResult(asked, "the client's answer to a question"), { answers: [{ id: "q1", selected: ["Blue"] }] });
   assert.deepEqual(files("asks"), []);
 });
 
 test("a wrong answer from the HUD is ignored", async (t) => {
-  const { h, channel, files } = setup(t);
+  const { h, channel, files, awaitResult } = setup(t);
   let answer;
   const asked = h.waterfall("user-questions/request", question(new AbortController().signal), () =>
     new Promise((resolve) => {
@@ -272,22 +297,22 @@ test("a wrong answer from the HUD is ignored", async (t) => {
   fs.writeFileSync(path.join(channel, "asks", name.replace(".json", ".answer")), JSON.stringify({ answers: [{ id: "other", selected: [] }] }));
   await until(() => !files("asks").some((file) => file.endsWith(".answer")));
   answer({ answers: [{ id: "q1", selected: ["Blue"] }] });
-  assert.equal((await asked).answers[0].selected[0], "Blue");
+  assert.equal((await awaitResult(asked, "the client's answer after ignoring a wrong HUD answer")).answers[0].selected[0], "Blue");
 });
 
 test("with no client to answer, the HUD answers while the app watches", async (t) => {
-  const { h, channel, files } = setup(t);
+  const { h, channel, files, awaitResult } = setup(t);
   const nobody = () => Promise.reject(Object.assign(new Error("no answerer"), { code: "NO_PROVIDER" }));
   await assert.rejects(h.waterfall("user-questions/request", question(new AbortController().signal), nobody), /no answerer/);
   fs.writeFileSync(path.join(channel, "app.json"), JSON.stringify({ at: Date.now() }));
   const asked = h.waterfall("user-questions/request", question(new AbortController().signal), nobody);
   const name = await until(() => files("asks").find((file) => file.endsWith(".json")));
   fs.writeFileSync(path.join(channel, "asks", name.replace(".json", ".answer")), JSON.stringify({ answers: [{ id: "q1", selected: [], custom: "green" }] }));
-  assert.deepEqual(await asked, { answers: [{ id: "q1", selected: [], custom: "green" }] });
+  assert.deepEqual(await awaitResult(asked, "the HUD answer while the app watches"), { answers: [{ id: "q1", selected: [], custom: "green" }] });
 });
 
 test("a cancelled question ends the HUD's card too", async (t) => {
-  const { h, files } = setup(t);
+  const { h, files, awaitResult } = setup(t);
   const controller = new AbortController();
   const request = question(controller.signal);
   let listening = false;
@@ -299,12 +324,12 @@ test("a cancelled question ends the HUD's card too", async (t) => {
   );
   await until(() => listening && files("asks").length === 1);
   controller.abort();
-  await assert.rejects(asked, /aborted/);
+  await assert.rejects(awaitResult(asked, "the cancelled question result"), /aborted/);
   assert.deepEqual(files("asks"), []);
 });
 
 test("an approval shows the call it is about, and the HUD can reject it", async (t) => {
-  const { h, channel, files, json } = setup(t);
+  const { h, channel, files, json, awaitResult } = setup(t);
   await h.waterfall(
     "tools/pre-execute",
     { name: "bash", callId: "call-7", arguments: { command: "rm -rf build" }, agent: { id: session } },
@@ -332,7 +357,7 @@ test("an approval shows the call it is about, and the HUD can reject it", async 
   fs.writeFileSync(path.join(channel, "asks", name.replace(".json", ".answer")), JSON.stringify("maybe"));
   await wait(30);
   fs.writeFileSync(path.join(channel, "asks", name.replace(".json", ".answer")), JSON.stringify("rejected"));
-  assert.equal(await decided, "rejected");
+  assert.equal(await awaitResult(decided, "the HUD approval decision"), "rejected");
   assert.equal(card.aborted, true);
 });
 

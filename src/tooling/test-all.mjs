@@ -6,31 +6,38 @@ import { fileURLToPath } from "node:url";
 import { enqueue } from "./heavy-queue.mjs";
 
 export const SUITES = [
-  ["Rust", "cargo", ["test", "--workspace"]],
-  ["前端", "pnpm", ["run", "test:ts"]],
-  ["MCP", "pnpm", ["run", "test:mcp"]],
-  ["插件", "pnpm", ["run", "test:plugins"]],
-  ["Chrome 插件", "pnpm", ["run", "test:extension"]],
-  ["注入脚本", "pnpm", ["run", "test:host"]],
+  ["Rust", "cargo", ["test", "--workspace"], 60 * 60 * 1000],
+  ["前端", "pnpm", ["run", "test:ts"], 10 * 60 * 1000],
+  ["MCP", "pnpm", ["run", "test:mcp"], 10 * 60 * 1000],
+  ["插件", "pnpm", ["run", "test:plugins"], 10 * 60 * 1000],
+  ["Chrome 插件", "pnpm", ["run", "test:extension"], 10 * 60 * 1000],
+  ["注入脚本", "pnpm", ["run", "test:host"], 10 * 60 * 1000],
 ];
 
 /** 依次跑每一套，前面失败不影响后面；返回各套的退出码（被信号杀掉、起不来的算 1）。 */
 export function runSuites(suites, run = spawnSync, stdio = "inherit") {
-  return suites.map(([name, command, args]) => {
+  return suites.map(([name, command, args, timeout = 10 * 60 * 1000]) => {
     const result = run(command, args, {
       stdio,
       shell: process.platform === "win32",
+      timeout,
     });
-    return { name, status: result.status ?? 1 };
+    const timedOut = result.error?.code === "ETIMEDOUT";
+    return { name, status: result.status ?? 1, timedOut };
   });
 }
 
 export function summary(results) {
   const failed = results.filter((result) => result.status !== 0).length;
-  const lines = results.map(
-    ({ name, status }) =>
-      `  ${status === 0 ? "通过" : `失败（退出码 ${status}）`}  ${name}`,
-  );
+  const lines = results.map(({ name, status, timedOut }) => {
+    const outcome =
+      status === 0
+        ? "通过"
+        : timedOut
+          ? "失败（超时）"
+          : `失败（退出码 ${status}）`;
+    return `  ${outcome}  ${name}`;
+  });
   return {
     failed,
     text: `全量测试汇总：${results.length} 套，失败 ${failed} 套\n${lines.join("\n")}`,
