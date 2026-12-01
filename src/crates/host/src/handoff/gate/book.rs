@@ -96,11 +96,11 @@ impl Handoff {
     /// one that paused for evidence too; an answer only mending its last
     /// lines does not.
     pub fn counted(&self) -> u32 {
-        let carried = if self.rounds_from == 0 {
-            self.carried
-        } else {
-            0
-        };
+        // `allow_extra` can start a new period before the new handoff has
+        // any steps, so `rounds_from == 0` alone does not mean it was never
+        // reset. `extra` also preserves that boundary after a restart.
+        let reset = self.rounds_from > 0 || self.extra > 0;
+        let carried = if reset { 0 } else { self.carried };
         carried + reviewed(&self.steps[self.rounds_from.min(self.steps.len())..])
     }
     /// The review chain's reviews so far, this handoff's included; never reset.
