@@ -33,13 +33,16 @@ pub(super) fn versions(channel: &Channel, home: &Path) -> Finding {
     match installed {
         Installed::Unknown(why) => notes.push(why),
         Installed::Current => notes.push("装机版与 main 的构建内容一致".into()),
-        Installed::DocsOnly(behind) => {
-            notes.push(format!("比 main 落后 {behind} 个提交，都只改文档"))
+        Installed::NonBuildInputs(behind) => {
+            notes.push(format!("main 多了 {behind} 个提交，构建输入一致"))
         }
         Installed::Behind(behind) => problems.push(format!(
             "已装的驿窗比 main 落后 {behind} 个改了代码的提交：从 main 重新装机"
         )),
         Installed::Different => problems.push("装机版与 main 的构建内容不同，核对装机记录".into()),
+        Installed::UnverifiedBuild => {
+            problems.push("装机记录显示有未提交改动或缺少干净标记，无法确认装机版的构建内容".into())
+        }
     }
     if problems.is_empty() {
         notes.insert(0, format!("插件 {wanted} 与驿窗一致"));
@@ -52,11 +55,13 @@ pub(super) fn versions(channel: &Channel, home: &Path) -> Finding {
 pub(super) enum Installed {
     Current,
     /// Behind main by this many commits, none changing app build inputs.
-    DocsOnly(u64),
+    NonBuildInputs(u64),
     /// Behind main by this many commits that change the app build inputs.
     Behind(u64),
     /// The installed build has changes not on main.
     Different,
+    /// The recorded commit does not establish what this artifact was built with.
+    UnverifiedBuild,
     Unknown(String),
 }
 
@@ -74,8 +79,13 @@ fn installed(home: &Path) -> Installed {
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
+    // Install records do not save the dirty files. The checkout on disk now
+    // may have been edited, restored, or removed since the build.
+    if field("dirty=") != Some("no") {
+        return Installed::UnverifiedBuild;
+    }
     let (Some(commit), Some(worktree)) = (field("commit="), field("worktree=")) else {
-        return Installed::Unknown("装机记录里没有提交号，没比对 main".into());
+        return Installed::Unknown("装机记录缺少提交号或工作目录，没比对 main".into());
     };
     let repo = main_checkout(Path::new(worktree));
     let Some(url) = git(&repo, &["remote", "get-url", "origin"]) else {
@@ -113,6 +123,13 @@ fn behind(repo: &Path, commit: &str, main: &str) -> Installed {
         "pnpm-workspace.yaml",
         "tsconfig.base.json",
         ".cargo",
+        // Keep embedded Markdown resources, such as the HUD's built-in skill.
+        ":(exclude,glob)src/**/README.md",
+        ":(exclude,glob)src/**/test/**",
+        ":(exclude,glob)src/**/tests/**",
+        ":(exclude,glob)src/**/tests.rs",
+        ":(exclude,glob)src/**/*_tests.rs",
+        ":(exclude,glob)src/**/*.test.*",
     ];
     // A squash changes the commit history even if the build on disk matches.
     let mut diff = vec![
@@ -132,7 +149,7 @@ fn behind(repo: &Path, commit: &str, main: &str) -> Installed {
         git(repo, &args)?.parse().ok()
     };
     match (changed, count(&[]), count(&inputs)) {
-        (Some(false), Some(all), Some(0)) if all > 0 => Installed::DocsOnly(all),
+        (Some(false), Some(all), Some(0)) if all > 0 => Installed::NonBuildInputs(all),
         (Some(false), Some(_), Some(_)) => Installed::Current,
         (Some(true), Some(_), Some(0)) => Installed::Different,
         (Some(true), Some(_), Some(code)) => Installed::Behind(code),
@@ -182,6 +199,40 @@ mod tests {
     }
 
     #[test]
+    fn a_dirty_install_record_cannot_prove_build_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let repo = home.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        run(&repo, &["init", "-q", "--template=", "-b", "main"]);
+        let source = repo.join("src/app.txt");
+        fs::write(&source, "original").unwrap();
+        let head = commit(&repo, "clean build inputs");
+        run(&repo, &["remote", "add", "origin", repo.to_str().unwrap()]);
+        let install = home.join("Library/Application Support/postpane/install");
+        fs::create_dir_all(&install).unwrap();
+        let record = install.join("installed.txt");
+        let fields = format!("commit={head}\nworktree={}\n", repo.display());
+        fs::write(&record, format!("{fields}dirty=no\n")).unwrap();
+        assert!(matches!(installed(home), Installed::Current));
+
+        fs::write(&source, "uncommitted build inputs").unwrap();
+        fs::write(&record, format!("{fields}dirty=yes\n")).unwrap();
+        assert!(matches!(installed(home), Installed::UnverifiedBuild));
+
+        // A later edit, or removal of the worktree, cannot certify an installed artifact.
+        fs::write(&source, "original").unwrap();
+        fs::write(repo.join("src/README.md"), "notes after building").unwrap();
+        assert!(matches!(installed(home), Installed::UnverifiedBuild));
+        fs::rename(repo, home.join("removed-worktree")).unwrap();
+        assert!(matches!(installed(home), Installed::UnverifiedBuild));
+        fs::write(&record, fields).unwrap();
+        assert!(matches!(installed(home), Installed::UnverifiedBuild));
+        fs::write(&record, "dirty=yes\n").unwrap();
+        assert!(matches!(installed(home), Installed::UnverifiedBuild));
+    }
+
+    #[test]
     fn installation_comparison_uses_the_build_inputs() {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
@@ -209,17 +260,35 @@ mod tests {
             Installed::Different
         ));
 
-        fs::write(repo.join("README.md"), "a note").unwrap();
-        let docs_only = commit(repo, "docs only");
+        let host = repo.join("src/crates/host");
+        fs::create_dir_all(host.join("src/tests")).unwrap();
+        fs::write(host.join("README.md"), "a note").unwrap();
+        let docs = commit(repo, "standalone documentation");
         assert!(matches!(
-            behind(repo, &squashed, &docs_only),
-            Installed::DocsOnly(1)
+            behind(repo, &squashed, &docs),
+            Installed::NonBuildInputs(1)
+        ));
+        fs::write(host.join("src/tests/read_again.rs"), "test").unwrap();
+        fs::write(host.join("src/another_tests.rs"), "another test").unwrap();
+        fs::write(repo.join("src/app.test.ts"), "test").unwrap();
+        fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+        fs::write(repo.join(".github/workflows/check.yml"), "workflow").unwrap();
+        let non_build = commit(repo, "standalone tests and workflow configuration");
+        assert!(matches!(
+            behind(repo, &squashed, &non_build),
+            Installed::NonBuildInputs(2)
         ));
 
         fs::write(repo.join("Cargo.lock"), "# changed build input").unwrap();
         let updated = commit(repo, "dependency change");
         assert!(matches!(
-            behind(repo, &docs_only, &updated),
+            behind(repo, &non_build, &updated),
+            Installed::Behind(1)
+        ));
+        fs::write(repo.join("src/customize-agent-hud.md"), "embedded help").unwrap();
+        let embedded = commit(repo, "embedded text change");
+        assert!(matches!(
+            behind(repo, &updated, &embedded),
             Installed::Behind(1)
         ));
     }

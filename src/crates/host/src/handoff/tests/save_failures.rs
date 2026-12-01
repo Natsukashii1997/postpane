@@ -9,6 +9,28 @@ fn block_saves(temp: &tempfile::TempDir, desk: &mut Desk) {
 }
 
 #[test]
+fn a_sidebar_refresh_retries_a_failed_reply_save_without_a_new_event() {
+    let (temp, mut desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let data = temp.path().join("data");
+    block_saves(&temp, &mut desk);
+    assert!(desk.observe(&turn("complete", FIX), 4));
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Replied);
+    assert_ne!(
+        book::load(&data).get(&handoff.id).unwrap().phase,
+        Phase::Replied
+    );
+
+    desk.data = Some(data.clone());
+    desk.projection(5);
+    assert_eq!(
+        book::load(&data).get(&handoff.id).unwrap().phase,
+        Phase::Replied
+    );
+}
+
+#[test]
 fn a_sidebar_end_is_failed_and_rolled_back_when_the_save_fails() {
     let (temp, mut desk) = desk();
     let lines = Fake::default();

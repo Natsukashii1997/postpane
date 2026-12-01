@@ -516,15 +516,16 @@ impl Desk {
     /// Openings that took too long fail, and auto round trips waited on too
     /// long stop. Whether any did.
     fn late(&self, now: i64) -> bool {
-        let late = {
+        let (late, retry_save) = {
             let _quiet = self.quiet();
             let mut book = self.lock();
-            book.expire(now, &timed_out())
+            let late = book.expire(now, &timed_out())
                 | book.overdue(now, &no_answer(), &no_wake())
-                | book.idle(now, &idle_end())
+                | book.idle(now, &idle_end());
+            (late, book.save_pending)
         };
-        if late {
-            self.change(|_| ());
+        if late || retry_save {
+            self.change_if(|_| late, |changed| *changed);
         }
         late
     }
