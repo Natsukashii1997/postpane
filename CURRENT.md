@@ -2,6 +2,22 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 设置：「跨AI审核轮数上限」3/5/7/10/不限、单独一节；「连续来回上限」改名「本AI连续来回上限」（2026-12-01，Claude，常浩当轮点名要改；PR 见 #631 关联 PR，按常设授权合并；已从本分支打包装机回读）
+
+- 时间：开工 `2026-12-01 20:18`（`date` 记录）。来由：常浩说设置里没有「跨AI审核轮数上限」（其实有，叫「审核轮数上限」、1–9 轮，藏在默认折叠的 ChatGPT 卡片里），要可选 3、5、7、10、不限；随后纠正「审核不一定是 ChatGPT 审，Claude、Codex、Antigravity 也能审，一方交给另一方审一轮就是一轮」，要设置据此调整。
+- 改了哪些文件：
+  - 你要求的：`app/settings/agent-plugins/ReviewSection.tsx`（新）「智能体插件」页单独一节「跨AI审核」，行名「跨AI审核轮数上限」，选项 3/5/7/10/不限、默认 5，说明写清审核方可以是 ChatGPT、Claude、Codex、Antigravity，目前按它停下的是 ChatGPT 接力；`ChatGptRows.tsx`、`ClientCards.tsx` 从 ChatGPT 卡里移走这一行；`AgentMessagesRow.tsx`「连续来回上限」改名「本AI连续来回上限」；`lib/review-limit.ts`、`services.ts` 选项与「不限」；`host/handoff/gate/book.rs`、`book_io.rs`、`settings.rs` 上限改成 `CHOICES = [3,5,7,10,不限]`，不限在 `config.json` 存 `reviewLimit: null`，之前设的 1–9 照旧生效到改掉为止。
+  - 跟着「不限」要改的：发给审核方的附注（`book_chain.rs`「第 n 轮（不限轮数）」）、转回 Claude 的话（`back/desk.rs`「本次授权周期不限轮数」）、`relay_list` 的 `budget` 不限给 `null`（`end.rs`、MCP 说明）、侧栏接力卡头（`HandoffHead.tsx` 只写「第 n 轮」、不画方点）、「接力 n/m」签（`RelayTag.tsx`、`ReviewSlip.tsx`、`chatgpt-desk.ts`）、图例和按钮提示（`relay-legend.ts`、`handoff-actions.ts`）、时间线「不限轮数；写「结论：通过」就停」（`handoff-card.ts`）。
+  - 我顺手改的：轮数计算从 `handoff-card.ts` 拆到新文件 `handoff-rounds.ts`（原文件超行数上限），所有「n/上限」文字收成 `roundText` 一个入口；行数名单 `handoff-card.ts` 上限 568→546、基线收紧；测试夹具改为直接写旧上限 1、2（设置已不让选）；AI 接入页、AGENTS.md、`chatgpt-channel.md`、`安装与使用.md` 同步说法。
+- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各套 0 failed，前端 `ℹ pass 587`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`；此前一次 Chrome 插件 `a page too busy to answer…` 超时失败 1 条，未改插件代码，重跑通过）；之后拆文件只动了侧栏，侧栏 `node --test test/*.test.ts` `ℹ pass 488` / `ℹ fail 0`，再跑 `pnpm run check` 退出 0；`node --test tests/*.test.mjs` `ℹ pass 77` / `ℹ fail 0`。新测试：`no_limit_reviews_on_until_a_pass`、`the_review_cap_is_three_five_seven_ten_or_none_five_unless_set`、前端「the cross-AI review cap offers 3, 5, 7, 10 or no limit」（先红后绿，红在 `evidence/2026-12-01-631-review-cap/red-settings.txt`）、侧栏「no limit shows the round alone and never a top」。Rust 两条是实现后补的，没有先跑红。
+- 验证：场景预览台新场景 `relay-unlimited`（127.0.0.1:1483）：ChatGPT 卡「接力 7」、展开卡头「第 7 轮」无方点、时间线「第 8 轮：ChatGPT 再审核 · 不限轮数；写「结论：通过」就停」——替身通过；途中抓到「接力 7/null」已修。设置页新一节：类型检查和单元测试通过；**真实设置页未看**（申请控制驿窗窗口被拒，浏览器里设置页要本机数据服务才出内容）。
+- 截图：`evidence/2026-12-01-631-review-cap/scene-relay-unlimited-card.jpg`、`scene-relay-unlimited-tag.png`。
+- 发布与回读：从本分支 `79b2834` 打包，`install.sh 631-review-cap --takeover`（原装的是已合并的 #525 分支包）：装前 `6b2567752b0c` 已备份，产物 `0aeac4368acb` / 已装 `0aeac4368acb`，签名一致，侧栏在动；回滚 `osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-01-631-review-cap/PostPane-6b2567752b0c.app" /Applications/PostPane.app; open /Applications/PostPane.app`。你现在的上限仍是 5 轮（`config.json` 未动）。
+- 与授权不一致之处：上限一行从 ChatGPT 卡片挪成单独一节，是按常浩「审核不只 ChatGPT」的纠正做的位置调整（原 11-19 登记的是「ChatGPT 行」）。遗留待定：智能体之间用互发消息互审（如 Claude 请 Codex 审）现在只按「本AI连续来回上限」数来回次数，不按「跨AI审核轮数上限」数轮，要不要也让它管，等常浩定。
+- 已登记 DECIDED.md。
+- skill 进化：无。
+- 本轮新坑：无。
+
 ## Codex 派单三张：接力存盘失败不报成功（#580）、插件测试等回答加上限（#522）、插件问 Chrome 加时限（#525）（2026-12-01，Claude 派单与审查、Codex 写代码，协调会话按常浩「18:00 前用掉 Codex 额度」派来；PR #627、#628 已合并，#525 见本 PR；已从本分支打包装机回读，插件 0.2.21 待常浩重新加载）
 
 - 时间：开工 `2026-12-01 14:27`（`date` 记录）。来由：协调会话挑出的三张纯工程单，代码交 Codex（agent-kit `tools/codex-worker.mjs`），Claude 写派单、审 diff、宿主机测试、提交合并。
