@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { frame, frames, sandbox } from "./install-stubs.mjs";
+import { buildSource } from "../src/tooling/build-source.mjs";
 
 const SH = fileURLToPath(
   new URL(
@@ -75,15 +76,16 @@ function build(box, name, cwd) {
   let binary = `#!/bin/sh\n# build ${name}\n`;
   if (cwd) {
     const resources = join(app, "Contents/Resources");
-    const head = git(cwd, "rev-parse", "HEAD");
-    const dirty = git(cwd, "diff", "--name-only", "HEAD") ? "yes" : "no";
-    const fingerprint = "a".repeat(64);
-    mkdirSync(resources, { recursive: true });
-    writeFileSync(
-      join(resources, "postpane-build.txt"),
-      `commit=${head}\ndirty=${dirty}\ninputs_dirty=${dirty}\ninputs_sha256=${fingerprint}\n`,
+    const manifest = buildSource(cwd);
+    const fields = Object.fromEntries(
+      manifest
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
     );
-    binary += `# postpane-build-v1:${head}:${dirty}:${dirty}:${fingerprint}\n`;
+    mkdirSync(resources, { recursive: true });
+    writeFileSync(join(resources, "postpane-build.txt"), manifest);
+    binary += `# postpane-build-v1:${fields.commit}:${fields.dirty}:${fields.inputs_dirty}:${fields.inputs_sha256}\n`;
   }
   writeFileSync(join(app, "Contents/MacOS/PostPane"), binary);
   chmodSync(join(app, "Contents/MacOS/PostPane"), 0o755);
@@ -169,7 +171,7 @@ test("换了提交再装旧包，归属仍是打出产物的提交", () => {
   assert.equal(res.status, 0, res.stderr);
   assert.equal(installedBuild(box), "from-a");
   assert.equal(record(box).commit, built);
-  assert.equal(record(box).inputs_sha256, "a".repeat(64));
+  assert.match(record(box).inputs_sha256, /^[0-9a-f]{64}$/);
 });
 
 test("旧包缺构建记录，安装后不冒用当前提交", () => {
@@ -194,6 +196,60 @@ test("旧主程序配上新构建记录，装机前拦下", () => {
   assert.equal(installedBuild(box), "old");
 });
 
+test("main 有未跟踪的构建输入，跨工作区覆盖须明确接管", () => {
+  const { box, r } = setup();
+  mkdirSync(join(r.main, "src"));
+  writeFileSync(join(r.main, "src/local.rs"), "locally generated source");
+  assert.equal(
+    install(box, r.main, ["main-local", build(box, "main-local", r.main)])
+      .status,
+    0,
+  );
+  assert.equal(record(box).dirty, "no");
+  assert.equal(record(box).inputs_dirty, "yes");
+  const next = build(box, "a1", r.a);
+  const denied = install(box, r.a, ["a1", next]);
+  assert.equal(denied.status, 5, denied.stdout + denied.stderr);
+  assert.equal(installedBuild(box), "main-local");
+  assert.equal(install(box, r.a, ["a1", next, "--takeover"]).status, 0);
+});
+
+test("升级前留下的无来源 main 记录，跨工作区覆盖须明确接管", () => {
+  const { box, r } = setup();
+  mkdirSync(STATE(box), { recursive: true });
+  const binary = join(box.app, "Contents/MacOS/PostPane");
+  const hash = execFileSync("shasum", [binary], { encoding: "utf8" }).slice(
+    0,
+    12,
+  );
+  writeFileSync(
+    join(STATE(box), "installed.txt"),
+    `worktree=${r.main}\nbranch=main\ncommit=${git(r.main, "rev-parse", "HEAD")}\ndirty=no\nhash=${hash}\n`,
+  );
+  const next = build(box, "a1", r.a);
+  const denied = install(box, r.a, ["a1", next]);
+  assert.equal(denied.status, 5, denied.stdout + denied.stderr);
+  assert.equal(installedBuild(box), "old");
+  assert.equal(install(box, r.a, ["a1", next, "--takeover"]).status, 0);
+});
+
+test("装机记录的构建指纹与包不符，不能认成 main 包", () => {
+  const { box, r } = setup();
+  assert.equal(
+    install(box, r.main, ["main", build(box, "main", r.main)]).status,
+    0,
+  );
+  const path = join(STATE(box), "installed.txt");
+  const installed = readFileSync(path, "utf8");
+  writeFileSync(
+    path,
+    installed.replace(/^inputs_sha256=.*$/m, `inputs_sha256=${"b".repeat(64)}`),
+  );
+  const denied = install(box, r.a, ["a1", build(box, "a1", r.a)]);
+  assert.equal(denied.status, 5, denied.stdout + denied.stderr);
+  assert.equal(installedBuild(box), "main");
+});
+
 test("归属：装着的是别的会话的分支包就拒装，写清是谁、什么时候、怎么继续；--takeover 才装", () => {
   const { box, r } = setup();
   assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
@@ -204,7 +260,10 @@ test("归属：装着的是别的会话的分支包就拒装，写清是谁、�
     refused.stderr,
     /wt-a（分支 claude\/a，提交 [0-9a-f]{12}）\d{4}-\d\d-\d\d \d\d:\d\d:\d\d 装的/,
   );
-  assert.match(refused.stderr, /不是 main 构建的，也不是本 worktree 装的/);
+  assert.match(
+    refused.stderr,
+    /无法确认是 main 构建的，也不是本 worktree 装的/,
+  );
   assert.match(refused.stderr, /先确认对方的包不再需要.*--takeover/);
   assert.equal(installedBuild(box), "a1", "没覆盖");
   assert.equal(quits(box), before, "没退出旧应用");

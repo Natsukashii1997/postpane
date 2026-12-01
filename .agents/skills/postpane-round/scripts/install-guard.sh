@@ -26,8 +26,8 @@ who_am_i() {
   if git -C "$ROOT" diff --quiet HEAD --; then echo "dirty=no"; else echo "dirty=yes"; fi
 }
 
-bundle_source() {
-  local file="$1/$SOURCE_FILE" commit dirty inputs_dirty fingerprint
+source_fields() {
+  local file="$1" executable="${2:-}" commit dirty inputs_dirty fingerprint
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
   commit=$(field "$file" commit)
   dirty=$(field "$file" dirty)
@@ -35,9 +35,13 @@ bundle_source() {
   fingerprint=$(field "$file" inputs_sha256)
   [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || return 1
   [[ "$dirty" =~ ^(yes|no)$ && "$inputs_dirty" =~ ^(yes|no)$ ]] || return 1
-  LC_ALL=C grep -aFq "postpane-build-v1:$commit:$dirty:$inputs_dirty:$fingerprint" "$1/$BIN" || return 1
+  if [ -n "$executable" ]; then
+    LC_ALL=C grep -aFq "postpane-build-v1:$commit:$dirty:$inputs_dirty:$fingerprint" "$executable" || return 1
+  fi
   printf 'commit=%s\ndirty=%s\ninputs_dirty=%s\ninputs_sha256=%s\n' "$commit" "$dirty" "$inputs_dirty" "$fingerprint"
 }
+
+bundle_source() { source_fields "$1/$SOURCE_FILE" "$1/$BIN"; }
 
 take_lock() {
   mkdir "$LOCK" 2>/dev/null || return 1
@@ -87,13 +91,17 @@ release_lock() {
   return 0
 }
 
-# 记录里的包是不是 main 构建的：从没改动的工作区打的，而且提交已经在 origin/main 里，
+# 包内已核对的来源是不是 main 构建的：从没改动的工作区打的，而且提交已经在 origin/main 里，
 # 或者它的分支已经 squash 合进 main（整支改动在 main 里有一模一样的补丁）。后一条让「分支装机验收 → 合并 →
 # 从 main 重装」（SKILL.md 第 5 步）不用每次都 --takeover。
 from_main() {
-  local c base squashed
-  c=$(field "$RECORD" commit)
+  local recorded source c base squashed
   [ "$(field "$RECORD" dirty)" = no ] || return 1
+  [ "$(field "$RECORD" inputs_dirty)" = no ] || return 1
+  recorded=$(source_fields "$RECORD") || return 1
+  source=$(bundle_source "$APP") || return 1
+  [ "$source" = "$recorded" ] || return 1
+  c=$(field "$RECORD" commit)
   git -C "$ROOT" merge-base --is-ancestor "$c" origin/main 2>/dev/null && return 0
   base=$(git -C "$ROOT" merge-base origin/main "$c" 2>/dev/null) || return 1
   squashed=$(git -C "$ROOT" commit-tree "$c^{tree}" -p "$base" -m squash-check) || return 1
@@ -116,7 +124,7 @@ check_owner() {
   if [ "$installed" = "$(field "$RECORD" hash)" ]; then
     [ "$(field "$RECORD" worktree)" = "$ROOT" ] && return 0
     from_main && return 0
-    reason="现在装着的是 $(describe_record)，不是 main 构建的，也不是本 worktree 装的。"
+    reason="现在装着的是 $(describe_record)，无法确认是 main 构建的，也不是本 worktree 装的。"
   else
     reason="现在装着的 $installed 不在归属记录里（记录里最后一次是 $(describe_record)）：可能是用旧版 install.sh 的会话装的，或有人手动 ditto、回滚过。"
   fi
