@@ -8,6 +8,7 @@
     "beforeDevCommand": "pnpm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "node ../../tooling/package-resources.mjs && pnpm run build",
+    "beforeBundleCommand": "node ../../tooling/package-resources.mjs --verify-source",
     "frontendDist": "../dist"
   },
   "app": {

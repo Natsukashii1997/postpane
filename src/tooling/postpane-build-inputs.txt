@@ -1,0 +1,14 @@
+src
+Cargo.toml
+Cargo.lock
+package.json
+pnpm-lock.yaml
+pnpm-workspace.yaml
+tsconfig.base.json
+.cargo
+:(exclude,glob)src/**/README.md
+:(exclude,glob)src/**/test/**
+:(exclude,glob)src/**/tests/**
+:(exclude,glob)src/**/tests.rs
+:(exclude,glob)src/**/*_tests.rs
+:(exclude,glob)src/**/*.test.*

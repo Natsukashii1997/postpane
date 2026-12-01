@@ -422,18 +422,18 @@ impl Desk {
     }
     /// Changes the book and keeps it.
     fn change<R>(&self, change: impl FnOnce(&mut Book) -> R) -> R {
-        match self.change_inner(change, |_| true, false, false, |_| unreachable!()) {
+        self.change_if(change, |_| true)
+    }
+    /// For refreshes and repeated events that may leave the book unchanged.
+    fn change_if<R>(
+        &self,
+        change: impl FnOnce(&mut Book) -> R,
+        changed: impl FnOnce(&R) -> bool,
+    ) -> R {
+        match self.change_inner(change, changed, false, false, |_| unreachable!()) {
             Ok(result) => result,
             Err(_) => unreachable!("change without save errors cannot fail"),
         }
-    }
-    /// Changes the book, keeps it, and reports a failed save to the caller.
-    fn change_saved<R>(
-        &self,
-        change: impl FnOnce(&mut Book) -> R,
-        save_error: impl FnOnce(&str) -> String,
-    ) -> Result<R, String> {
-        self.change_inner(change, |_| true, true, true, save_error)
     }
     /// Changes and saves only when the result says the book changed.
     fn change_saved_if<R>(
@@ -465,12 +465,12 @@ impl Desk {
         let mut book = self.lock();
         let before = rollback_on_save_error.then(|| book.clone());
         let result = change(&mut book);
-        let should_save = should_save(&result);
+        // A refresh with no new changes can still save a previously failed update.
+        let should_save = should_save(&result) || (!report_save_error && book.save_pending);
         self.log_stops(&book);
         if should_save {
             if let Some(data) = &self.data {
-                book::slim_kept(data, &mut book);
-                if let Err(error) = book::save(data, &book) {
+                if let Err(error) = book::persist(data, &mut book) {
                     agent_hud_runtime::note!("{error}");
                     if let Some(before) = before {
                         *book = before;
@@ -516,15 +516,16 @@ impl Desk {
     /// Openings that took too long fail, and auto round trips waited on too
     /// long stop. Whether any did.
     fn late(&self, now: i64) -> bool {
-        let late = {
+        let (late, retry_save) = {
             let _quiet = self.quiet();
             let mut book = self.lock();
-            book.expire(now, &timed_out())
+            let late = book.expire(now, &timed_out())
                 | book.overdue(now, &no_answer(), &no_wake())
-                | book.idle(now, &idle_end())
+                | book.idle(now, &idle_end());
+            (late, book.save_pending)
         };
-        if late {
-            self.change(|_| ());
+        if late || retry_save {
+            self.change_if(|_| late, |changed| *changed);
         }
         late
     }
@@ -1080,7 +1081,7 @@ impl Desk {
     /// A turn starting or finishing in `conversation`, into the book.
     fn take(&self, message: &Value, conversation: &str, at: i64) -> bool {
         if message["phase"] == "start" {
-            return self.change(|book| book.working(conversation, at));
+            return self.change_if(|book| book.working(conversation, at), |changed| *changed);
         }
         if message["unreadable"] == true {
             return self.unreadable_prompt(conversation, at);
@@ -1097,16 +1098,19 @@ impl Desk {
         // make an answer to the earlier ones count for them. Every answer
         // kept in full (#347), in the same change as it is booked: nothing
         // cuts it between (L3 P2-10).
-        self.change(|book| {
-            if !belongs::fits(book, conversation, prompt, prompt_id) {
-                return false;
-            }
-            let took = book.replied(conversation, reply, message_id, at);
-            if let Some(id) = id.filter(|_| took) {
-                self.keep_answer(book, &id, reply);
-            }
-            took
-        })
+        self.change_if(
+            |book| {
+                if !belongs::fits(book, conversation, prompt, prompt_id) {
+                    return false;
+                }
+                let took = book.replied(conversation, reply, message_id, at);
+                if let Some(id) = id.filter(|_| took) {
+                    self.keep_answer(book, &id, reply);
+                }
+                took
+            },
+            |changed| *changed,
+        )
     }
 
     /// Whether a turn in `conversation` must wait: it is bound to no handoff

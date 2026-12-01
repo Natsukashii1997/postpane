@@ -57,6 +57,9 @@ if [ "$MODE" = check ]; then
   built=$(hash12 "$NEW"); installed=$(hash12 "$APP")
   echo "产物 $built / 已装 $installed"
   if [ "$installed" = "$(field "$RECORD" hash)" ]; then echo "已装的是 $(describe_record)"; else echo "已装的包不在归属记录里"; fi
+  if [ -e "$NEW/$SOURCE_FILE" ] || [ -e "$APP/$SOURCE_FILE" ]; then
+    cmp -s "$NEW/$SOURCE_FILE" "$APP/$SOURCE_FILE" || { echo "产物和已装包的构建记录不同" >&2; exit 1; }
+  fi
   if [ "$built" = "$installed" ]; then echo "一致"; exit 0; fi
   echo "不一致：已被别的会话覆盖，或还没装（L-05）。先重装再请常浩看。" >&2
   exit 1
@@ -81,6 +84,14 @@ fi
 if [ -n "$LIVE" ]; then
   echo "照装（--force）：这些接力的回信正在转回，重启后由驿窗接着转："
   echo "$LIVE" | sed 's/^/  /'
+fi
+
+if [ -e "$NEW/$SOURCE_FILE" ] || [ -L "$NEW/$SOURCE_FILE" ]; then
+  BUILD_ORIGIN=$(bundle_source "$NEW") || { echo "产物的构建记录无效，没有装。" >&2; exit 1; }
+  codesign --verify --deep --strict "$NEW" || { echo "产物签名验证失败，没有装。" >&2; exit 1; }
+else
+  BUILD_ORIGIN=
+  echo "旧产物没有构建记录，装机版本将标为无法确认。"
 fi
 
 E="$HOME/Library/Application Support/postpane/evidence/$(date +%F)-$MODE"   # G-01：证据不放 /tmp
@@ -109,7 +120,11 @@ built=$(hash12 "$NEW"); installed=$(hash12 "$APP")
 leaf=$(codesign -d -r- "$APP" 2>&1 | grep -o 'certificate leaf = H"[0-9a-f]\{8\}' || echo "没有固定证书（L-06）")
 echo "产物 $built / 已装 $installed / 签名 $leaf"
 [ "$built" = "$installed" ] || { echo "回读不一致" >&2; exit 1; }
-record_owner
+if [ -n "$BUILD_ORIGIN" ] && [ "$(bundle_source "$APP" || true)" != "$BUILD_ORIGIN" ]; then
+  echo "已装包的构建记录回读不一致" >&2
+  exit 1
+fi
+record_owner "$BUILD_ORIGIN"
 echo "回滚：osascript -e 'quit app \"PostPane\"'; ditto \"$BACKUP\" $APP; open $APP"
 
 # L-35：隔 2 秒截侧栏，小人必须在动；再和装前对比，差异图放证据目录。

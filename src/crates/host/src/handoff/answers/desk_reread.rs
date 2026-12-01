@@ -46,13 +46,11 @@ impl Desk {
             .collect::<Vec<_>>();
         let mut count = 0;
         for (id, conversation) in quiet {
-            let mut sent = false;
-            // 与记账持同一把锁，快回报不会被发送后的计数覆盖。
-            self.change(|book| {
-                let (changed, posted) = book.read_again(&id, now, || lines.reread(&conversation));
-                sent = posted;
-                changed
-            });
+            // 与记账持同一把锁，快回报不会被发送后的计数覆盖。等待重读期间不写盘。
+            let (_, sent) = self.change_if(
+                |book| book.read_again(&id, now, || lines.reread(&conversation)),
+                |(changed, _)| *changed,
+            );
             count += usize::from(sent);
         }
         count

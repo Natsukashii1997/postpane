@@ -297,7 +297,7 @@ chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messag
 - 跑什么（驿窗里，`host/src/self_check/run.rs`、`checks.rs`、`versions.rs`）：
   1. 送话往返：在 `chatgpt/config.json` 的 `selfCheckProject`（ChatGPT 项目「驿窗自检」的网址）里新开会话，发「自检 <日期>，只回 OK」，走正式的 `open`，等 `turns.jsonl` 里出现这个会话的 `complete`（最多 4 分钟，过半没等到先重读一次，后台标签页会照 #410 短暂切到前台）。不转回任何会话，也不进接力账本。
   2. 页面体检和副本：向插件要 `snapshot`，缺项照「页面结构」末条的名字说（和接力停下时同一份叫法，`host/src/chatgpt.rs` `page_part`）；页面副本存 `<数据目录>/self-check/snapshot-<日期>.html` 和 `snapshot-latest.html`，不进仓库。插件测试 `page.test.mjs` 拿 `snapshot-latest.html` 跑一遍读法，页面一改第二天测试先红；本机没有副本就跳过。做完把这个会话移出名单，标签页按接力结束那样关（#542 的 `ended` 里多带自检的会话，最多记 7 个）。
-  3. 版本：插件版本对驿窗内置的版本；已装驿窗对 main（读装机脚本写的 `postpane/install/installed.txt` 的提交号，用审核门同一套 `git ls-remote` 读 main，本机仓库里数落后几个改了 `src/` 的提交；只差文档不算问题）。没有装机记录就跳过。
+  3. 版本：插件版本对驿窗内置的版本。桌面构建把提交号、本地改动状态和构建输入指纹写进安装包，并在打包前复核输入没有变。安装时核对签名和主程序内的构建标记，把包内的来源记入 `postpane/install/installed.txt`。自检对照包内来源和装机记录，再用审核门同一套 `git ls-remote` 读 main。压缩合并后构建内容一致视为一致，独立说明文档和测试文件不触发版本告警。应用源码、依赖锁文件或构建配置不同会告警，区分落后和两边各有改动。旧包缺构建来源、构建输入带本地改动或来源和装机记录不一致时，报无法确认版本。没有装机记录就跳过。
   4. 驿窗自己停下的地方：`postpane.log`（含挪开的旧文件）里过去 24 小时的「PostPane stopped / gave up on handoff」和影子读取暂停、恢复，只列不判。
 - 结果：`<数据目录>/self-check/<日期>.json` 和 `.md`，`postpane.log` 一行「PostPane self-check <日期> 结果通过 / 失败 / 没跑成：…」。前三项有一项不成立就是没通过，发一条 macOS 通知（标题「驿窗自检没通过」，正文是哪一项、坏在哪；驿窗唯一的系统通知）。下一次命令把最新的结果打进 `self-check.log`，失败那行带「失败」二字，自动化体检照日志报出来；同一天再跑一次（比如失败后手动复跑），新结果也再打一行，体检看到的就是最新那次（#544）。
 - 代价：每天常浩 ChatGPT 账号的「驿窗自检」项目里多一个短会话（不删）、一次很短的 ChatGPT 用量；侧栏可能闪一下 ChatGPT 回复的小签。

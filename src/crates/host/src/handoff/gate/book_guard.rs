@@ -240,6 +240,7 @@ mod tests {
         assert_eq!(reply(&book, &id), long.trim());
         // Kept first, then cut.
         let data = temp.path().join("data");
+        archive(&data, &id, 1, "旧版截短的回信").unwrap();
         slim_kept(&data, &mut book);
         assert!(reply(&book, &id).chars().count() <= EXCERPT + 1);
         assert_eq!(archived(&data, &id, 1).as_deref(), Some(long.trim()));

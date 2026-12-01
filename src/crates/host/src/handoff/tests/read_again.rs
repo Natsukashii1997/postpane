@@ -51,6 +51,71 @@ fn a_quiet_review_is_read_again_and_its_answer_taken_once() {
     assert_eq!(sent_as(&lines, "reread").len(), asked);
 }
 
+// The refresh still finds this handoff quiet during backoff. It should
+// neither ask the browser again nor replace the book with identical data.
+#[test]
+fn a_reread_in_backoff_does_not_rewrite_the_book() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let first = desk.lock().get(&handoff.id).unwrap().phase_at + super::super::reread::QUIET_MS;
+    assert_eq!(desk.reread(&lines, first), 1);
+    let file = temp.path().join("data/chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    // Whitespace survives a read but cannot survive an atomic re-save.
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
+
+    assert_eq!(desk.reread(&lines, first + 1), 0);
+    assert_eq!(sent_as(&lines, "reread").len(), 1);
+    assert!(
+        std::fs::read(&file).unwrap() == saved,
+        "the book was rewritten"
+    );
+}
+
+#[test]
+fn a_repeated_start_keeps_the_original_phase_time_without_rewriting() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let data = temp.path().join("data");
+    let start = turn("start", "");
+    assert!(desk.observe(&start, 3));
+    let file = data.join("chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
+
+    assert!(!desk.observe(&start, 4));
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    let reloaded = book::load(&data);
+    let kept = reloaded.get(&handoff.id).unwrap();
+    assert_eq!(kept.phase, Phase::Working);
+    assert_eq!(kept.phase_at, 3);
+}
+
+#[test]
+fn a_failed_reread_save_is_retried_during_backoff() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let first = desk.lock().get(&handoff.id).unwrap().phase_at + super::super::reread::QUIET_MS;
+    let data = temp.path().join("data");
+    let file = data.join("chatgpt/handoffs.json");
+    let before = file.with_extension("before");
+    std::fs::rename(&file, &before).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(desk.reread(&lines, first), 1);
+
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&before, &file).unwrap();
+    assert_eq!(desk.reread(&lines, first + 1), 0);
+    let restarted = Desk::new(Some(data));
+    assert_eq!(restarted.reread(&lines, first + 2), 0);
+    assert_eq!(sent_as(&lines, "reread").len(), 1);
+}
+
 // #356: with no extension connected there is no one to ask.
 #[test]
 fn a_quiet_review_is_not_read_again_without_the_extension() {
@@ -79,12 +144,20 @@ fn another_prompts_answer_is_not_taken_as_the_review() {
     let lines = Fake::default();
     let handoff = opened(&desk, &lines);
     let review = asked();
+    let file = temp.path().join("data/chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
     let theirs = json!({"type":"turn","phase":"complete","conversation":"c-new","prompt":asked(),
         "prompt":"顺便问一下，周末天气怎么样？","reply":"晴。","messageId":"a4"});
     assert!(!desk.observe(&theirs, 3));
     let unread = json!({"type":"turn","phase":"complete","conversation":"c-new","prompt":asked(),
         "prompt":null,"reply":"1. 少一项\n结论：需修改","messageId":"a5"});
     assert!(!desk.observe(&unread, 4));
+    assert!(
+        std::fs::read(&file).unwrap() == saved,
+        "the book was rewritten"
+    );
     assert_eq!(
         desk.lock().get(&handoff.id).unwrap().phase,
         Phase::Delivered
