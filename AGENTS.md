@@ -128,6 +128,7 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 - Clawd 小人素材版权归 Anthropic，不可对外发布。
 - agent-hud 插件转进会话的消息可能与实际状态不符，据此改动前先核实。
 - GitHub Actions 已停用，只允许 squash 合并。
+- 合并与装机（2026-12-02 改，施工方案第 4 节改动确认，常浩回「开工并放开例外」）：测试全过、另一家 AI 审查通过，会话直接 squash 合并并装机，不再等常浩回话；只有碰到硬清单（删数据、停服、花钱、对外发消息、新建或轮换密钥、把不公开的改成公开、写真实业务数据）、已定内容要改、新的视觉方向才先问。没有 GitHub 检查，兜底只剩审查；只合并自己分支开出来的 PR，来自 fork 或来源不明的不跑测试、直接交常浩（agent-kit《工程流程》第 5 节）。
 - PR 合并后，马上在那个 worktree 里跑 `cargo clean`（或直接 `git worktree remove` 删掉整个 worktree），不把 6–9 GB 的 `target/` 留着；还要接着用这个 worktree 的除外。漏了的由磁盘瘦身兜底：PR 已合并、静置 2 小时、没在用的会被它清掉。
 
 ## AI 接入
