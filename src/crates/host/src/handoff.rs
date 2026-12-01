@@ -33,7 +33,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 use tauri::Manager;
 
@@ -302,6 +303,9 @@ pub(crate) struct Desk {
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
+    /// Orders outgoing state changes after messages already reported by the
+    /// extension, which the listener books on its own thread (#444).
+    listener_progress: Arc<driver::ListenerProgress>,
     /// How many sessions are being told of trouble now (#318): the book's
     /// other changes wait till they are (`quiet`), so what a notice checked
     /// still holds when it arrives (review P2-03).
@@ -382,6 +386,7 @@ impl Desk {
             asking: Mutex::new(HashMap::new()),
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
+            listener_progress: Arc::new(driver::ListenerProgress::default()),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -434,6 +439,14 @@ impl Desk {
             Ok(result) => result,
             Err(_) => unreachable!("change without save errors cannot fail"),
         }
+    }
+    fn listener_progress(&self) -> Arc<driver::ListenerProgress> {
+        Arc::clone(&self.listener_progress)
+    }
+
+    /// Whether the listener booked every extension message already queued.
+    pub(in crate::handoff) fn wait_for_listener(&self) -> bool {
+        self.listener_progress.wait(Duration::from_secs(15))
     }
     /// Changes and saves only when the result says the book changed.
     fn change_saved_if<R>(
@@ -1000,6 +1013,16 @@ impl Desk {
                 return Err(guard::sent_unknown(&error));
             }
         };
+        if !self.wait_for_listener() {
+            let error = l10n::text(
+                "等待较早的插件消息记账超时",
+                "Timed out waiting for earlier extension messages to be recorded",
+            );
+            self.change(|book| {
+                book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
+            });
+            return Err(guard::sent_unknown(&error));
+        }
         self.went_in(&request, now, asked_id.as_deref());
         let sent = self.lock().get(&handoff.id).cloned().unwrap_or(handoff);
         Ok(Started::Sent {
@@ -1042,6 +1065,13 @@ impl Desk {
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
                 None => lines.open(&sent, project, &title, &request),
+            };
+            let opened = match opened {
+                Ok(_) if !self.wait_for_listener() => Err(l10n::text(
+                    "等待较早的插件消息记账超时",
+                    "Timed out waiting for earlier extension messages to be recorded",
+                )),
+                result => result,
             };
             self.change(|book| match &opened {
                 Ok((conversation, asked_id)) => {
@@ -1764,14 +1794,19 @@ fn open_away(
 
 /// Hears what the ChatGPT extension reports, for the handoffs.
 pub(crate) fn listen(app: &tauri::AppHandle) {
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
     let Some(chatgpt) = app.try_state::<super::chatgpt::ChatGpt>() else {
         return;
     };
     let Ok(channel) = chatgpt.channel() else {
         return;
     };
+    let progress = desk.listener_progress();
     let (heard, driven, shown) = (app.clone(), app.clone(), app.clone());
     channel.listen(std::sync::Arc::new(driver::hearing(
+        progress,
         move |message| {
             let desk = heard.try_state::<Desk>();
             desk.is_some_and(|desk| desk.observe(message, now_ms()))
