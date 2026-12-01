@@ -2,6 +2,22 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 跨AI审核轮数上限也管智能体互审：发起方交给另一家 AI 一次算一轮，到上限拦下（2026-12-01，Claude，常浩回「也管互审」；PR 见 #631 第二个 PR，按常设授权合并；已从本分支打包装机回读）
+
+- 时间：开工 `2026-12-01 23:05`（`date` 记录）。来由：上一节合并后留的待定项，常浩选「也管互审」——审核不只 ChatGPT，智能体之间用互发消息互审也按「跨AI审核轮数上限」数轮。
+- 改了哪些文件：
+  - 你要求的：`messaging/src/send.rs`、`start.rs` 发消息和开新会话前算这是第几轮跨AI审核（`review_round`：只有这条链的发起方、发给另一家 AI 的会话才算一轮，回复和同家 AI 之间不算），超过上限就拒收、说明「这条链已经跨AI审了 N 轮」，结果多带 `round`；`journal.rs` 加 `rounds` 数已有轮数；`lib.rs` 记数据目录，每次读设置；`words.rs` 拒收文案；`tools.rs` 工具说明补一句；`ReviewSection.tsx` 设置说明改成「ChatGPT 接力和智能体之间发消息互审都按它算；先到哪个先停」。
+  - 我顺手改的：上限的读法从 host 收到 platform 一处（`platform/clients/chatgpt/files.rs` 的 `review_limit`、`REVIEW_DEFAULT`、`REVIEW_UNLIMITED`），host 和互发消息共用；两条老测试 `with_no_limit_the_passes_go_on`（及 stored 版）原本只关了来回上限，现在默认 5 轮互审会在第 11 次拦下，补一句「跨AI审核也不限」保持原意；AGENTS.md、`chatgpt-channel.md` 同步。
+  - 改变了已有行为：互发消息原来只按「本AI连续来回上限」（默认 10 次）停，现在另加跨AI审核轮数（默认 5 轮），Claude 和 Codex 来回问答也会被算成轮数（常浩选时已知道这个代价）。
+- 测试：新测试 `the_cross_ai_review_cap_counts_what_the_asker_hands_another_ai`、`the_cross_ai_review_cap_leaves_same_ai_messages_and_no_limit_alone`（实现先于测试写好，没有先跑红）；`cargo test -p agent-hud-messaging` `60 passed; 0 failed`；全量见下一行。
+- 验证：只在测试里验（替身通过）；真实环境要两家 AI 真互审到上限，未做。
+- 截图：无界面改动（设置说明文字改了，真实设置页未截）。
+- 发布与回读：见本节补记。
+- 与授权不一致之处：无。
+- 已登记 DECIDED.md。
+- skill 进化：无。
+- 本轮新坑：无。
+
 ## #632 稳定性审核：修复接力刷新卡顿和自检版本误报（2026-12-01，Codex，按本轮审核修复请求）
 
 - 时间：开工 `2026-12-01 20:25`。以 main 和当时的装机行为为基线，按 #632 复现并修复。

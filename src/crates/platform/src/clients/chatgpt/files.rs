@@ -29,6 +29,26 @@ pub fn config(data: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// 「跨AI审核轮数上限」 unless set: five reviews (#347).
+pub const REVIEW_DEFAULT: u32 = 5;
+/// No cap (「不限」, #631): kept as null in the config.
+pub const REVIEW_UNLIMITED: u32 = u32::MAX;
+/// The cross-AI review cap (`reviewLimit`; null for no cap, `REVIEW_UNLIMITED`),
+/// `REVIEW_DEFAULT` unset: ChatGPT relays and agents reviewing each other by
+/// message both count against it (#631). Settings offers 3, 5, 7 and 10; 1
+/// to 9 set before #631 still holds until changed.
+pub fn review_limit(data: &Path) -> u32 {
+    match config(data).get("reviewLimit") {
+        None => REVIEW_DEFAULT,
+        Some(Value::Null) => REVIEW_UNLIMITED,
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=10).contains(n) || *n == REVIEW_UNLIMITED)
+            .unwrap_or(REVIEW_DEFAULT),
+    }
+}
+
 /// Sets one key of the config, keeping the others.
 pub fn set_config(data: &Path, name: &str, value: Value) -> Result<(), String> {
     let mut config = config(data);

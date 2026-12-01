@@ -151,6 +151,14 @@ pub fn limit(zh: bool, limit: u32) -> String {
         format!("These agents have passed messages {limit} times in a row; waiting for the user to take a look. A word the user types in any session of the chain starts the count again.")
     }
 }
+/// 「跨AI审核轮数上限」 reached (#631).
+pub fn review_limit(zh: bool, cap: u32) -> String {
+    if zh {
+        format!("这条链已经跨AI审了 {cap} 轮（设置里的「跨AI审核轮数上限」），等你看一眼。用户在这条链上的任何一个会话里亲手打一句话，就重新计数。")
+    } else {
+        format!("This chain has had {cap} rounds of cross-AI review (the cross-AI review cap in Settings); waiting for the user to take a look. A word the user types in any session of the chain starts the count again.")
+    }
+}
 pub fn cannot_start(zh: bool, which: &str) -> String {
     if zh {
         format!(
