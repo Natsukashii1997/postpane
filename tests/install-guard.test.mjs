@@ -69,13 +69,23 @@ function repo(box) {
 }
 
 // 假的打包产物：主程序内容不同，shasum 就不同
-function build(box, name) {
+function build(box, name, cwd) {
   const app = join(box.dir, "builds", name, "PostPane.app");
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
-  writeFileSync(
-    join(app, "Contents/MacOS/PostPane"),
-    `#!/bin/sh\n# build ${name}\n`,
-  );
+  let binary = `#!/bin/sh\n# build ${name}\n`;
+  if (cwd) {
+    const resources = join(app, "Contents/Resources");
+    const head = git(cwd, "rev-parse", "HEAD");
+    const dirty = git(cwd, "diff", "--name-only", "HEAD") ? "yes" : "no";
+    const fingerprint = "a".repeat(64);
+    mkdirSync(resources, { recursive: true });
+    writeFileSync(
+      join(resources, "postpane-build.txt"),
+      `commit=${head}\ndirty=${dirty}\ninputs_dirty=${dirty}\ninputs_sha256=${fingerprint}\n`,
+    );
+    binary += `# postpane-build-v1:${head}:${dirty}:${dirty}:${fingerprint}\n`;
+  }
+  writeFileSync(join(app, "Contents/MacOS/PostPane"), binary);
   chmodSync(join(app, "Contents/MacOS/PostPane"), 0o755);
   return app;
 }
@@ -126,7 +136,7 @@ function setup() {
 
 test("第一次装：没有记录照装，装完记下来源、放掉锁、冒烟通过", () => {
   const { box, r } = setup();
-  const res = install(box, r.a, ["t1", build(box, "a1")]);
+  const res = install(box, r.a, ["t1", build(box, "a1", r.a)]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /还没有归属记录/);
   assert.match(res.stdout, /冒烟：侧栏在动/);
@@ -147,11 +157,48 @@ test("第一次装：没有记录照装，装完记下来源、放掉锁、冒�
   assert.equal(quits(box), 1);
 });
 
+test("换了提交再装旧包，归属仍是打出产物的提交", () => {
+  const { box, r } = setup();
+  const built = git(r.main, "rev-parse", "HEAD");
+  const artifact = build(box, "from-a", r.main);
+  writeFileSync(join(r.main, "a.txt"), "source for B\n");
+  git(r.main, "commit", "-qam", "B");
+  assert.notEqual(git(r.main, "rev-parse", "HEAD"), built);
+
+  const res = install(box, r.main, ["from-a", artifact]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(installedBuild(box), "from-a");
+  assert.equal(record(box).commit, built);
+  assert.equal(record(box).inputs_sha256, "a".repeat(64));
+});
+
+test("旧包缺构建记录，安装后不冒用当前提交", () => {
+  const { box, r } = setup();
+  const res = install(box, r.main, ["old", build(box, "legacy")]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /装机版本将标为无法确认/);
+  assert.equal(record(box).commit, "unknown");
+  assert.equal(record(box).dirty, "unknown");
+});
+
+test("旧主程序配上新构建记录，装机前拦下", () => {
+  const { box, r } = setup();
+  const old = build(box, "older", r.a);
+  const next = build(box, "newer", r.b);
+  const manifest = "Contents/Resources/postpane-build.txt";
+  writeFileSync(join(old, manifest), readFileSync(join(next, manifest)));
+  const res = install(box, r.a, ["mixed", old]);
+  assert.equal(res.status, 1, res.stdout);
+  assert.match(res.stderr, /产物的构建记录无效/);
+  assert.equal(quits(box), 0);
+  assert.equal(installedBuild(box), "old");
+});
+
 test("归属：装着的是别的会话的分支包就拒装，写清是谁、什么时候、怎么继续；--takeover 才装", () => {
   const { box, r } = setup();
-  assert.equal(install(box, r.a, ["t1", build(box, "a1")]).status, 0);
+  assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
   const before = quits(box);
-  const refused = install(box, r.b, ["t2", build(box, "b1")]);
+  const refused = install(box, r.b, ["t2", build(box, "b1", r.b)]);
   assert.equal(refused.status, 5);
   assert.match(
     refused.stderr,
@@ -163,7 +210,7 @@ test("归属：装着的是别的会话的分支包就拒装，写清是谁、�
   assert.equal(quits(box), before, "没退出旧应用");
   assert.equal(existsSync(join(STATE(box), "lock")), false, "拒装也放掉锁");
 
-  const taken = install(box, r.b, ["t2", build(box, "b1"), "--takeover"]);
+  const taken = install(box, r.b, ["t2", build(box, "b1", r.b), "--takeover"]);
   assert.equal(taken.status, 0, taken.stderr);
   assert.match(taken.stdout, /接管（--takeover）：现在装着的是 .*wt-a/);
   assert.equal(installedBuild(box), "b1");
@@ -172,9 +219,9 @@ test("归属：装着的是别的会话的分支包就拒装，写清是谁、�
 
 test("归属：本 worktree 上次装的、main 构建的、已 squash 合进 main 的分支包，都直接装", () => {
   const { box, r } = setup();
-  assert.equal(install(box, r.a, ["t1", build(box, "a1")]).status, 0);
+  assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
   assert.equal(
-    install(box, r.a, ["t1", build(box, "a2")]).status,
+    install(box, r.a, ["t1", build(box, "a2", r.a)]).status,
     0,
     "同一 worktree 重装",
   );
@@ -191,34 +238,37 @@ test("归属：本 worktree 上次装的、main 构建的、已 squash 合进 ma
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
     },
   );
-  const afterMerge = install(box, r.b, ["t2", build(box, "b1")]);
+  const afterMerge = install(box, r.b, ["t2", build(box, "b1", r.b)]);
   assert.equal(afterMerge.status, 0, afterMerge.stderr);
 
   // 主目录装 main 的包；之后别的 worktree 装也直接装
   assert.equal(
-    install(box, r.main, ["t3", build(box, "m1"), "--takeover"]).status,
+    install(box, r.main, ["t3", build(box, "m1", r.main), "--takeover"]).status,
     0,
   );
   assert.equal(record(box).branch, "main");
-  const overMain = install(box, r.a, ["t4", build(box, "a3")]);
+  const overMain = install(box, r.a, ["t4", build(box, "a3", r.a)]);
   assert.equal(overMain.status, 0, overMain.stderr);
 });
 
 test("归属：主目录带没提交的改动打的包不算 main 构建的", () => {
   const { box, r } = setup();
   writeFileSync(join(r.main, "a.txt"), "dirty\n");
-  assert.equal(install(box, r.main, ["t1", build(box, "m1")]).status, 0);
+  assert.equal(
+    install(box, r.main, ["t1", build(box, "m1", r.main)]).status,
+    0,
+  );
   assert.equal(record(box).dirty, "yes");
-  const res = install(box, r.a, ["t2", build(box, "a1")]);
+  const res = install(box, r.a, ["t2", build(box, "a1", r.a)]);
   assert.equal(res.status, 5);
   assert.match(res.stderr, /带没提交的改动/);
 });
 
 test("归属：装着的包不在记录里（旧版脚本装的、手动 ditto 过）就拒装", () => {
   const { box, r } = setup();
-  assert.equal(install(box, r.a, ["t1", build(box, "a1")]).status, 0);
+  assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
   execFileSync("ditto", [build(box, "manual"), box.app]);
-  const res = install(box, r.a, ["t2", build(box, "a2")]);
+  const res = install(box, r.a, ["t2", build(box, "a2", r.a)]);
   assert.equal(res.status, 5);
   assert.match(res.stderr, /现在装着的 [0-9a-f]{12} 不在归属记录里/);
   assert.equal(installedBuild(box), "manual");
@@ -242,7 +292,7 @@ test("锁：别的会话正在装（持锁进程还在）就明确失败，不�
   const holder = spawn("sleep", ["30"]);
   try {
     const lock = holdLock(box, { pid: holder.pid });
-    const res = install(box, r.a, ["t1", build(box, "a1")]);
+    const res = install(box, r.a, ["t1", build(box, "a1", r.a)]);
     assert.equal(res.status, 4);
     assert.match(res.stderr, /另一个会话正在装机/);
     assert.match(res.stderr, /worktree=\/别的\/worktree/);
@@ -261,11 +311,11 @@ test("锁：别的会话正在装（持锁进程还在）就明确失败，不�
 test("锁：刚拿锁还没写下是谁的，当成正在装；超过一分钟没写就当死锁接管", () => {
   const { box, r } = setup();
   holdLock(box, { owner: false });
-  const busy = install(box, r.a, ["t1", build(box, "a1")]);
+  const busy = install(box, r.a, ["t1", build(box, "a1", r.a)]);
   assert.equal(busy.status, 4);
   assert.match(busy.stderr, /还没写下是谁/);
   holdLock(box, { owner: false, ageSeconds: 120 });
-  const taken = install(box, r.a, ["t1", build(box, "a1")]);
+  const taken = install(box, r.a, ["t1", build(box, "a1", r.a)]);
   assert.equal(taken.status, 0, taken.stderr);
   assert.match(taken.stdout, /接管上次装机异常退出留下的锁/);
 });
@@ -276,7 +326,7 @@ test("死锁恢复：持锁进程已经不在、或锁超过 30 分钟，接管�
     encoding: "utf8",
   }).stdout.trim();
   holdLock(box, { pid: gone });
-  const res = install(box, r.a, ["t1", build(box, "a1")]);
+  const res = install(box, r.a, ["t1", build(box, "a1", r.a)]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /接管上次装机异常退出留下的锁/);
   assert.match(res.stdout, /worktree=\/别的\/worktree/);
@@ -285,7 +335,7 @@ test("死锁恢复：持锁进程已经不在、或锁超过 30 分钟，接管�
   const holder = spawn("sleep", ["30"]);
   try {
     holdLock(box, { pid: holder.pid, ageSeconds: 31 * 60 });
-    const old = install(box, r.a, ["t2", build(box, "a2")]);
+    const old = install(box, r.a, ["t2", build(box, "a2", r.a)]);
     assert.equal(old.status, 0, old.stderr);
     assert.equal(installedBuild(box), "a2");
   } finally {
@@ -311,8 +361,8 @@ test("两个会话同时装：只有一个装上，另一个明确失败（锁�
     const { box, r } = setup();
     const slow = { STUB_QUIT_SLEEP: "1" }; // 退出旧应用那一步慢一点，保证两边重叠
     const [a, b] = await Promise.all([
-      installAsync(box, r.a, ["t1", build(box, "a1")], slow),
-      installAsync(box, r.b, ["t2", build(box, "b1")], slow),
+      installAsync(box, r.a, ["t1", build(box, "a1", r.a)], slow),
+      installAsync(box, r.b, ["t2", build(box, "b1", r.b)], slow),
     ]);
     const ok = [a, b].filter((x) => x.status === 0);
     assert.equal(
@@ -338,7 +388,7 @@ test("两个会话同时装：只有一个装上，另一个明确失败（锁�
 test("装上了但小人不动：冒烟没过退出 6，归属照记（装着的就是它），回滚命令已打印", () => {
   const { box, r } = setup();
   const still = frames(join(box.dir, "still"), [frame(10)]);
-  const res = install(box, r.a, ["t1", build(box, "a1")], {
+  const res = install(box, r.a, ["t1", build(box, "a1", r.a)], {
     STUB_FRAMES: still,
   });
   assert.equal(res.status, 6);
@@ -351,7 +401,7 @@ test("装上了但小人不动：冒烟没过退出 6，归属照记（装着的
 
 test("装前截侧栏、装后对比：有旧应用时写出装前装后差异图；截不到装前也照装", () => {
   const { box, r } = setup();
-  const res = install(box, r.a, ["t1", build(box, "a1")]);
+  const res = install(box, r.a, ["t1", build(box, "a1", r.a)]);
   assert.equal(res.status, 0, res.stderr);
   const evidence = join(
     box.env.HOME,
@@ -364,7 +414,7 @@ test("装前截侧栏、装后对比：有旧应用时写出装前装后差异�
   );
   assert.match(res.stdout, /装前装后：/);
 
-  const blind = install(box, r.a, ["t2", build(box, "a2")], {
+  const blind = install(box, r.a, ["t2", build(box, "a2", r.a)], {
     STUB_WINDOWS: "[]",
   });
   assert.equal(blind.status, 6, "装后也截不到：冒烟没过");
@@ -374,7 +424,7 @@ test("装前截侧栏、装后对比：有旧应用时写出装前装后差异�
 
 test("check 说现在装的是谁的", () => {
   const { box, r } = setup();
-  const a1 = build(box, "a1");
+  const a1 = build(box, "a1", r.a);
   assert.equal(install(box, r.a, ["t1", a1]).status, 0);
   const res = install(box, r.a, ["check", a1]);
   assert.equal(res.status, 0);
@@ -386,7 +436,7 @@ test("check 说现在装的是谁的", () => {
 // 在主目录跑，比的是主目录 11 月 9 日的旧产物，明明装的是本轮的包也报「被别的会话覆盖」。
 test("check 不给产物路径：worktree 删掉后在主目录跑，按归属记录说一致，不拿主目录的旧产物比", () => {
   const { box, r } = setup();
-  assert.equal(install(box, r.a, ["t1", build(box, "a1")]).status, 0);
+  assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
   execFileSync(
     "bash",
     [
@@ -408,9 +458,9 @@ test("check 不给产物路径：worktree 删掉后在主目录跑，按归属�
 
 test("check 不给产物路径：已装的被别的会话换掉、或本目录装完又打过包，都报不一致", () => {
   const { box, r } = setup();
-  assert.equal(install(box, r.a, ["t1", build(box, "a1")]).status, 0);
+  assert.equal(install(box, r.a, ["t1", build(box, "a1", r.a)]).status, 0);
   assert.equal(
-    install(box, r.b, ["t2", build(box, "b1"), "--takeover"]).status,
+    install(box, r.b, ["t2", build(box, "b1", r.b), "--takeover"]).status,
     0,
   );
   const covered = install(box, r.a, ["check"]);
@@ -421,7 +471,7 @@ test("check 不给产物路径：已装的被别的会话换掉、或本目录�
   // b 装完又在自己目录打了新包，还没装上
   const out = join(r.b, "target/release/bundle/macos");
   mkdirSync(out, { recursive: true });
-  execFileSync("ditto", [build(box, "b2"), join(out, "PostPane.app")]);
+  execFileSync("ditto", [build(box, "b2", r.b), join(out, "PostPane.app")]);
   const rebuilt = install(box, r.b, ["check"]);
   assert.equal(rebuilt.status, 1);
   assert.match(rebuilt.stderr, /装完以后又打的/);

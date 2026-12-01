@@ -75,6 +75,27 @@ fn a_reread_in_backoff_does_not_rewrite_the_book() {
 }
 
 #[test]
+fn a_repeated_start_keeps_the_original_phase_time_without_rewriting() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let data = temp.path().join("data");
+    let start = turn("start", "");
+    assert!(desk.observe(&start, 3));
+    let file = data.join("chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
+
+    assert!(!desk.observe(&start, 4));
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    let reloaded = book::load(&data);
+    let kept = reloaded.get(&handoff.id).unwrap();
+    assert_eq!(kept.phase, Phase::Working);
+    assert_eq!(kept.phase_at, 3);
+}
+
+#[test]
 fn a_failed_reread_save_is_retried_during_backoff() {
     let (temp, desk) = desk();
     let lines = Fake::default();

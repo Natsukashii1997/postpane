@@ -10,15 +10,33 @@
 LOCK="$STATE/lock"
 RECORD="$STATE/installed.txt"
 LOCK_STALE=1800
+SOURCE_FILE=Contents/Resources/postpane-build.txt
 
 field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
 
-who_am_i() {
+install_worktree() {
   echo "worktree=$ROOT"
   echo "branch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+}
+
+who_am_i() {
+  install_worktree
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   # 只看已跟踪文件：主目录常有没提交的设计稿，算进来 main 的包就都成了「不是 main 构建的」
   if git -C "$ROOT" diff --quiet HEAD --; then echo "dirty=no"; else echo "dirty=yes"; fi
+}
+
+bundle_source() {
+  local file="$1/$SOURCE_FILE" commit dirty inputs_dirty fingerprint
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  commit=$(field "$file" commit)
+  dirty=$(field "$file" dirty)
+  inputs_dirty=$(field "$file" inputs_dirty)
+  fingerprint=$(field "$file" inputs_sha256)
+  [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ "$dirty" =~ ^(yes|no)$ && "$inputs_dirty" =~ ^(yes|no)$ ]] || return 1
+  LC_ALL=C grep -aFq "postpane-build-v1:$commit:$dirty:$inputs_dirty:$fingerprint" "$1/$BIN" || return 1
+  printf 'commit=%s\ndirty=%s\ninputs_dirty=%s\ninputs_sha256=%s\n' "$commit" "$dirty" "$inputs_dirty" "$fingerprint"
 }
 
 take_lock() {
@@ -148,6 +166,17 @@ check_record() {
 }
 
 record_owner() {
-  { who_am_i; echo "hash=$(hash12 "$APP")"; echo "artifact=$NEW"; echo "time=$(date '+%F %T')"; echo "evidence=$E"; } > "$RECORD.tmp"
+  {
+    install_worktree
+    if [ -n "$1" ]; then
+      printf '%s\n' "$1"
+    else
+      printf 'commit=unknown\ndirty=unknown\n'
+    fi
+    echo "hash=$(hash12 "$APP")"
+    echo "artifact=$NEW"
+    echo "time=$(date '+%F %T')"
+    echo "evidence=$E"
+  } > "$RECORD.tmp"
   mv "$RECORD.tmp" "$RECORD"
 }
