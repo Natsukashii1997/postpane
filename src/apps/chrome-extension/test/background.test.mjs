@@ -176,7 +176,8 @@ function load(
         onReload?.(tabId);
       },
       sendMessage: async (tabId, message) => {
-        if (message.op === "state") return null;
+        if (message.op === "state")
+          return hung.has(tabId) ? new Promise(() => {}) : null;
         if (hung.has(tabId)) return new Promise(() => {});
         // #542: whether the page may be closed; a page that does not know
         // the question (an older script) answers nothing.
@@ -321,7 +322,8 @@ function load(
       waits.push(ms);
       if (held && (ms === 20000 || holdsWaits.includes(ms)))
         return held.push(fn);
-      if (now && !parked.includes(ms)) setImmediate(fn);
+      if (now && !parked.some((duration) => Math.abs(duration - ms) < 1000))
+        setImmediate(fn);
       return 0;
     },
     clearTimeout() {},
@@ -347,6 +349,161 @@ test("installing or reloading the extension puts the scripts into chatgpt.com ta
     [1, ["page.js", "content.js"]],
     [2, ["page.js", "content.js"]],
   ]);
+});
+
+test("resync ends when a tab never answers its state request", async () => {
+  const waits = [];
+  const posted = [];
+  const { listeners } = load([{ id: 3 }], {
+    hung: new Set([3]),
+    now: true,
+    waits,
+    posted,
+  });
+  await listeners.installed({ reason: "update" });
+  await settle();
+  assert.ok(waits.includes(2000), `期限列表：${waits}`);
+  assert.ok(posted.some((message) => message.type === "tabs"));
+});
+
+test("installation ends when Chrome never lists the open tabs", async () => {
+  const waits = [];
+  const { listeners, chrome } = load([], { now: true, waits });
+  chrome.tabs.query = () => new Promise(() => {});
+  await listeners.installed({ reason: "update" });
+  assert.ok(waits.includes(3000), `期限列表：${waits}`);
+});
+
+test("open timeout before sending reports pressed false", async () => {
+  const posted = [];
+  const { listeners, chrome } = load([], { posted, now: true });
+  chrome.tabs.create = () => new Promise(() => {});
+  await listeners.port({ type: "open", requestId: "open-1", text: "hello" });
+  await tick();
+  assert.deepEqual(
+    posted.find((message) => message.type === "opened"),
+    {
+      type: "opened",
+      requestId: "open-1",
+      ok: false,
+      reason: "timeout",
+      pressed: false,
+    },
+  );
+});
+
+test("open without until uses PRESS_BY and omits the page deadline", async () => {
+  const waits = [];
+  const posted = [];
+  let api;
+  const { listeners, chrome } = load([], {
+    now: true,
+    waits,
+    posted,
+    onCreate: (tab) =>
+      setImmediate(() =>
+        api.listeners.message(
+          { type: "page", conversation: null, hidden: false },
+          { tab },
+        ),
+      ),
+  });
+  api = { listeners };
+  let pageAsk;
+  const sendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = (tabId, message) => {
+    if (message.op === "submit") {
+      pageAsk = message;
+      return new Promise(() => {});
+    }
+    return sendMessage(tabId, message);
+  };
+  await listeners.port({
+    type: "open",
+    requestId: "open-long-send",
+    text: "长文本".repeat(5000),
+  });
+  assert.ok(waits.includes(pressBy()), `期限列表：${waits}`);
+  assert.equal(pageAsk.until, undefined);
+  assert.equal(
+    posted.find((message) => message.type === "opened")?.reason,
+    "timeout",
+  );
+});
+
+test("focus times out when tabs.update never answers", async () => {
+  const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+  const waits = [];
+  const { listeners, chrome } = load(
+    [{ id: 2, url: `https://chatgpt.com/c/${conversation}` }],
+    { now: true, waits },
+  );
+  listeners.message(
+    { type: "page", conversation, hidden: false },
+    { tab: { id: 2 } },
+  );
+  await listeners.port({ type: "watch", conversations: [conversation] });
+  chrome.tabs.update = () => new Promise(() => {});
+  await listeners.port({ type: "focus", conversation });
+  assert.ok(waits.includes(3000), `期限列表：${waits}`);
+});
+
+test("focus ends when Chrome never creates or focuses a tab", async () => {
+  const waits = [];
+  const { listeners, chrome } = load([], { now: true, waits });
+  chrome.tabs.create = () => new Promise(() => {});
+  await listeners.port({ type: "focus", conversation: "missing" });
+  assert.ok(waits.includes(3000), `创建期限列表：${waits}`);
+
+  const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+  const windowWaits = [];
+  const other = load(
+    [{ id: 2, url: `https://chatgpt.com/c/${conversation}` }],
+    { now: true, waits: windowWaits },
+  );
+  other.listeners.message(
+    { type: "page", conversation, hidden: false },
+    { tab: { id: 2 } },
+  );
+  other.chrome.tabs.update = async () => ({ id: 2, windowId: 1 });
+  other.chrome.windows.update = () => new Promise(() => {});
+  await other.listeners.port({ type: "focus", conversation });
+  assert.ok(windowWaits.includes(3000), `聚焦期限列表：${windowWaits}`);
+});
+
+test("sending timeout leaves pressed unknown", async () => {
+  const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+  const posted = [];
+  const { listeners, chrome } = load(
+    [{ id: 2, url: `https://chatgpt.com/c/${conversation}` }],
+    { posted, watched: [conversation], now: true },
+  );
+  listeners.message(
+    { type: "page", conversation, hidden: false },
+    { tab: { id: 2 } },
+  );
+  await listeners.port({ type: "watch", conversations: [conversation] });
+  const sendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = (tabId, message) =>
+    message.op === "submit"
+      ? new Promise(() => {})
+      : sendMessage(tabId, message);
+  await listeners.port({
+    type: "send",
+    requestId: "send-1",
+    conversation,
+    text: "hello",
+  });
+  await settle();
+  assert.equal(
+    posted.find((message) => message.type === "sent")?.reason,
+    "timeout",
+  );
+  assert.equal(
+    posted.find((message) => message.type === "sent")?.pressed,
+    undefined,
+    "the timeout does not claim the words were or were not sent",
+  );
 });
 
 // #356: PostPane heard nothing of a turn it waits on. The tab showing the
@@ -1943,6 +2100,7 @@ const hostWait = () => {
 // The time a sending has to press send. Moved on by just that, the clock
 // stands at the very moment it is up: none left (#466 review P2-03).
 const pressBy = () => Number(source.match(/const PRESS_BY = (\d+);/)[1]);
+const readBy = () => Number(source.match(/const READ_BY = (\d+);/)[1]);
 
 test("a sending gives up getting to send before PostPane stops waiting for word", async () => {
   assert.ok(pressBy() <= hostWait() - 5000, `${pressBy()} ms`);
@@ -1978,7 +2136,12 @@ test("a sending tells the page by when send must be pressed, and tries no second
     chrome.tabs.update = async () => void fronted++;
   };
   const sent = await sending([notPressed], { rig: slow, clock, submits });
-  assert.deepEqual(sent, stands);
+  assert.deepEqual(sent, {
+    type: "sent",
+    requestId: "r1",
+    ok: false,
+    reason: "timeout",
+  });
   assert.equal(submits.length, 1);
   assert.equal(fronted, 0, "nor is the tab brought to the front for one");
   const [{ until }] = submits;
@@ -2059,6 +2222,24 @@ test("a second try gone out with no word back is not known to have pressed", asy
   const sent = await sending([notPressed], { rig: lost });
   assert.equal(sent.reason, "tab-closed");
   assert.equal("pressed" in sent, false);
+});
+
+test("a second try that never answers reports timeout", async () => {
+  const hung = (chrome) => {
+    const { sendMessage } = chrome.tabs;
+    let submits = 0;
+    chrome.tabs.sendMessage = (tabId, message) => {
+      if (message.op === "submit" && ++submits === 2)
+        return new Promise(() => {});
+      return sendMessage(tabId, message);
+    };
+  };
+  assert.deepEqual(await sending([notPressed], { rig: hung }), {
+    type: "sent",
+    requestId: "r1",
+    ok: false,
+    reason: "timeout",
+  });
 });
 
 test("a tab that is not made, or not put in its group, in time is told as not pressed", async () => {
@@ -2371,6 +2552,15 @@ test("a reply the page reports is read from the data too, once, and told beside 
   kit.complete(2, SHADOWED, { promptId: P(2), messageId: M(2) });
   await settle();
   assert.equal(kit.reads().length, 2);
+});
+
+test("shadow read times out when executeScript never answers", async () => {
+  const kit = await shadowed({ gate: never });
+  await kit.watch(true);
+  kit.complete(2, SHADOWED);
+  await settle();
+  assert.ok(kit.waits.includes(readBy()), `期限列表：${kit.waits}`);
+  assert.equal(kit.shadows().at(-1)?.outcome, "unreachable");
 });
 
 // #488 review P1-01: what the page says is a summary of known fields, or it
@@ -2765,6 +2955,7 @@ test("switched off while a read is on its way: it is waited for, superseded, and
   const kit = await shadowed({
     gate: () => held,
     answers: [{ outcome: "no-script" }],
+    parked: [readBy()],
   });
   await kit.watch(true);
   kit.injected.length = 0;
@@ -2905,6 +3096,13 @@ test("switched on, a page it could not go into and a failed registering are trie
   assert.equal(again.registered.length, 1);
   await again.watch(true);
   assert.equal(again.injected.length, 1, "nothing left to put in");
+});
+
+test("data.js injection timeout lists the tab as failed", async () => {
+  const kit = await shadowed({ hung: new Set([3]) });
+  await kit.watch(true);
+  assert.equal(kit.stored.shadowArm.pending, true);
+  assert.deepEqual(kit.stored.shadowArm.failed, [3]);
 });
 
 // #488 review: ids are UUIDs, kinds are data.js's words, and a prompt found
@@ -3090,8 +3288,11 @@ test("with the switch off, or switched while words went out, nothing of them is 
 // stays the conversation's, whichever came back first.
 test("words sent twice that come back out of order: the later words' prompt stays", async () => {
   let first;
+  const waits = [];
   const held = new Promise((resolve) => (first = resolve));
   const kit = await shadowed({
+    waits,
+    parked: [pressBy()],
     answers: [
       { ok: true, promptId: P(1) },
       { ok: true, promptId: P(2) },
@@ -3115,6 +3316,13 @@ test("words sent twice that come back out of order: the later words' prompt stay
   first();
   await one;
   await settle();
+  assert.deepEqual(
+    kit.posted.find(
+      (message) => message.type === "sent" && message.requestId === "r1",
+    ),
+    { type: "sent", requestId: "r1", ok: true, promptId: P(1) },
+    `timeouts: ${waits}`,
+  );
   assert.equal(kit.stored.shadowPrompts[SHADOWED], P(2));
   // Each is still read 20 s after its own words.
   assert.deepEqual(
@@ -3990,6 +4198,7 @@ async function sentOnce(answer, during = async () => {}, more = {}) {
     api,
     load(tabs, {
       now: true,
+      parked: [pressBy()],
       clock,
       removed,
       closable,

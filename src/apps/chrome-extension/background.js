@@ -163,25 +163,28 @@ function ready(tabId, ms, test = () => true) {
 }
 
 async function group(tabId) {
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    const [existing] = await chrome.tabGroups.query({
-      title: GROUP,
-      windowId: tab.windowId,
-    });
-    if (existing)
-      await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id });
-    else {
-      const groupId = await chrome.tabs.group({ tabIds: [tabId] });
-      await chrome.tabGroups.update(groupId, {
+  await chromeSays(async () => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const [existing] = await chrome.tabGroups.query({
         title: GROUP,
-        color: "yellow",
-        collapsed: false,
+        windowId: tab.windowId,
       });
+      if (existing)
+        await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id });
+      else {
+        const groupId = await chrome.tabs.group({ tabIds: [tabId] });
+        await chrome.tabGroups.update(groupId, {
+          title: GROUP,
+          color: "yellow",
+          collapsed: false,
+        });
+      }
+    } catch {
+      /* grouping is cosmetic */
     }
-  } catch {
-    /* grouping is cosmetic */
-  }
+    return true;
+  });
 }
 
 /** How long a sending has to get to pressing send. PostPane waits
@@ -230,6 +233,7 @@ function both(first, second) {
  * known: a try did not say, or went out and the tab went away meanwhile. */
 async function submit(tabId, text, until, conversation) {
   const closed = { ok: false, reason: "tab-closed" };
+  const askUntil = until || Date.now() + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
   // review P1-03): a tab may be moved to another between being asked whether
   // it is there and pressing send. Null: while it shows none, a new chat's
@@ -242,24 +246,53 @@ async function submit(tabId, text, until, conversation) {
   };
   let first;
   try {
-    first = await chrome.tabs.sendMessage(tabId, ask);
+    const reply = await by(askUntil, async () => ({
+      value: await Promise.resolve()
+        .then(() => chrome.tabs.sendMessage(tabId, ask))
+        .catch(() => ({ failed: true })),
+    }));
+    if (!reply) return { ok: false, reason: "timeout" };
+    first = reply.value;
+    if (first?.failed) return closed;
+    if (first == null) return { ok: false, reason: "timeout" };
     const again =
       !first.ok &&
-      ["send-failed", "composer-mismatch", "no-composer"].includes(first.reason);
+      ["send-failed", "composer-mismatch", "no-composer"].includes(
+        first.reason,
+      );
     if (!again) return first;
     // Some pages only accept input while the tab is in front, and a tab in
     // the background may not draw the composer at all (#544-6: three relays
     // 11-28 to 11-29, and the first daily self-check, never went); a draft
-    // that came back in the box (#410) is emptied again on the second try. Not in
-    // front by `until`, the second try is not begun, and what the first said
-    // of send stands (#466 review P1-02).
+    // that came back in the box (#410) is emptied again on the second try.
+    // Not in front by `until`, the second try is not begun, and what the
+    // first said of send stands (#466 review P1-02).
     const front = () => chrome.tabs.update(tabId, { active: true });
     if (!(await by(until, front))) return first;
   } catch {
     return closed;
   }
   try {
-    const second = await chrome.tabs.sendMessage(tabId, ask);
+    const reply = await by(askUntil, async () => ({
+      value: await Promise.resolve()
+        .then(() => chrome.tabs.sendMessage(tabId, ask))
+        .catch(() => ({ failed: true })),
+    }));
+    if (!reply)
+      return {
+        ok: false,
+        reason: "timeout",
+        ...(first.pressed === true && { pressed: true }),
+      };
+    const second = reply.value;
+    if (second?.failed)
+      return first.pressed === true ? { ...closed, pressed: true } : closed;
+    if (second == null)
+      return {
+        ok: false,
+        reason: "timeout",
+        ...(first.pressed === true && { pressed: true }),
+      };
     return second.ok ? second : both(first, second);
   } catch {
     // No word back of the second try: it may have pressed.
@@ -268,7 +301,10 @@ async function submit(tabId, text, until, conversation) {
 }
 
 async function open(text, project, request) {
-  const tab = await chrome.tabs.create({ url: project || HOME, active: false });
+  const tab = await chromeSays(() =>
+    chrome.tabs.create({ url: project || HOME, active: false }),
+  );
+  if (!tab) return { ok: false, reason: "timeout", pressed: false };
   opening.set(tab.id, true);
   await group(tab.id);
   let result = { ok: false };
@@ -597,7 +633,8 @@ async function send(conversation, text) {
 async function tabShowing(conversation) {
   const known = tabFor(conversation);
   if (known !== null) return known;
-  const tabs = await chrome.tabs.query({ url: `${HOME}*` });
+  const tabs = await chromeSays(() => chrome.tabs.query({ url: `${HOME}*` }));
+  if (!tabs) return undefined;
   return (
     tabs.find((tab) => tab.url?.includes(`/c/${conversation}`))?.id ?? null
   );
@@ -874,11 +911,17 @@ const LATE_PUT = 10000;
 async function focus(conversation) {
   const tabId = tabFor(conversation);
   if (tabId === null) {
-    await chrome.tabs.create({ url: `${HOME}c/${conversation}`, active: true });
-    return;
+    return !!(await chromeSays(() =>
+      chrome.tabs.create({ url: `${HOME}c/${conversation}`, active: true }),
+    ));
   }
-  const tab = await chrome.tabs.update(tabId, { active: true });
-  await chrome.windows.update(tab.windowId, { focused: true });
+  const tab = await chromeSays(() =>
+    chrome.tabs.update(tabId, { active: true }),
+  );
+  if (!tab) return false;
+  return !!(await chromeSays(() =>
+    chrome.windows.update(tab.windowId, { focused: true }),
+  ));
 }
 
 // --- Ended relays' tabs (#542) -------------------------------------------------
@@ -1610,7 +1653,20 @@ async function arm(left, gen) {
   if (stale()) return;
   const only = left?.all ? null : new Set(left?.failed ?? []);
   const failed = [];
-  for (const tab of await chrome.tabs.query({ url: `${HOME}*` })) {
+  const tabs = await chromeSays(() => chrome.tabs.query({ url: `${HOME}*` }));
+  if (!tabs) {
+    await chrome.storage.local.set({
+      shadowArm: {
+        pending: true,
+        registered,
+        failed: [],
+        unlisted: true,
+        at: Date.now(),
+      },
+    });
+    return;
+  }
+  for (const tab of tabs) {
     if (stale()) return;
     if (only && !only.has(tab.id)) continue;
     if (!(await putIn(tab.id, begun)) && !tab.discarded) failed.push(tab.id);
@@ -1632,9 +1688,13 @@ async function arm(left, gen) {
  * was kept is not known. Whether it went in. */
 async function putIn(tabId, begun) {
   if (begun !== generation || !shadow || !ledgerOk) return false;
-  const ran = await chrome.scripting
-    .executeScript({ target: { tabId }, files: DATA_SCRIPT.js, world: "MAIN" })
-    .catch(() => null);
+  const ran = await chromeSays(() =>
+    chrome.scripting.executeScript({
+      target: { tabId },
+      files: DATA_SCRIPT.js,
+      world: "MAIN",
+    }),
+  );
   const there = ran?.[0];
   if (!there) return false;
   if (there.documentId) {
@@ -1654,14 +1714,19 @@ async function everyPage(what) {
   // Tabs not known: as if none could be reached (review round 5, P1-04).
   let tabs;
   try {
-    tabs = await chrome.tabs.query({ url: `${HOME}*` });
+    tabs = await chromeSays(() => chrome.tabs.query({ url: `${HOME}*` }));
+    if (!tabs) return { done, failed, unlisted: true };
   } catch {
     return { done, failed, unlisted: true };
   }
   for (const tab of tabs) {
-    const ran = await chrome.scripting
-      .executeScript({ target: { tabId: tab.id }, world: "MAIN", ...what })
-      .catch(() => null);
+    const ran = await chromeSays(() =>
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        world: "MAIN",
+        ...what,
+      }),
+    );
     if (ran) done[tab.id] = ran[0]?.result ?? null;
     else failed.push(tab);
   }
@@ -1764,16 +1829,21 @@ const hex = (bytes) =>
 async function trustedPage(tabId, documentId) {
   if (!documentId || docs[documentId]) return false;
   const target = { tabId, documentIds: [documentId] };
-  const marked = await chrome.scripting
-    .executeScript({ target, func: loadedWithData })
-    .catch(() => null);
+  const marked = await chromeSays(() =>
+    chrome.scripting.executeScript({ target, func: loadedWithData }),
+  );
   const token =
     marked?.[0]?.documentId === documentId ? marked[0].result : null;
   if (typeof token !== "string" || !TOKEN.test(token)) return false;
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
-  const proved = await chrome.scripting
-    .executeScript({ target, world: "MAIN", func: proveInPage, args: [nonce] })
-    .catch(() => null);
+  const proved = await chromeSays(() =>
+    chrome.scripting.executeScript({
+      target,
+      world: "MAIN",
+      func: proveInPage,
+      args: [nonce],
+    }),
+  );
   if (proved?.[0]?.documentId !== documentId) return false;
   const expected = hex(
     await crypto.subtle.digest(
@@ -1814,14 +1884,14 @@ async function markOf(tabId) {
     salt = hex(crypto.getRandomValues(new Uint8Array(16)));
     await chrome.storage.local.set({ shadowStops: stops() });
   }
-  const ran = await chrome.scripting
-    .executeScript({
+  const ran = await chromeSays(() =>
+    chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
       func: markInPage,
       args: [salt],
-    })
-    .catch(() => null);
+    }),
+  );
   const mark = ran?.[0]?.result;
   return typeof mark === "string" && MARK.test(mark) ? mark : null;
 }
@@ -1915,6 +1985,10 @@ function shadowRead(conversation, why, beside = {}, named) {
   return track(readShadow(conversation, why, beside, named));
 }
 
+/** data.js can make two reads (TURNS=2, then WIDE=10 for an older prompt).
+ * Allow 30 s per request plus 5 s to parse and fingerprint the responses. */
+const READ_BY = 65000;
+
 async function readShadow(conversation, why, beside, named) {
   const begun = generation;
   await restored;
@@ -1967,14 +2041,14 @@ async function readOnce(conversation, why, beside, named, begun) {
   const tabId = await tabShowing(conversation);
   if (gone()) return superseded();
   if (tabId === null) return post({ ...told, outcome: "no-tab" });
-  const ran = await chrome.scripting
-    .executeScript({
+  const ran = await by(Date.now() + READ_BY, () =>
+    chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
       func: readInPage,
       args: [conversation, promptId],
-    })
-    .catch(() => null);
+    }),
+  );
   if (gone()) return superseded();
   const there = ran?.[0];
   let answer = there
@@ -2183,7 +2257,11 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 // once and each for `ALIVE_BY`: one that says nothing (frozen) does not keep
 // the rest from being listed (#507 review P1-01).
 async function resync() {
-  const tabs = await chrome.tabs.query({ url: `${HOME}*` });
+  const tabs = await chromeSays(() => chrome.tabs.query({ url: `${HOME}*` }));
+  if (!tabs) {
+    statusSoon();
+    return;
+  }
   const ask = async (tab) => {
     const state = await by(Date.now() + ALIVE_BY, () =>
       chrome.tabs.sendMessage(tab.id, { op: "state" }),
@@ -2218,7 +2296,8 @@ async function resync() {
 chrome.runtime.onInstalled.addListener(async () => {
   // All at once, and each for so long: a frozen tab's is not done till it
   // runs again, and does not keep the rest waiting (#507 review P1-02).
-  const tabs = await chrome.tabs.query({ url: `${HOME}*` });
+  const tabs = await chromeSays(() => chrome.tabs.query({ url: `${HOME}*` }));
+  if (!tabs) return;
   const until = Date.now() + ALIVE_AGAIN_BY;
   await Promise.all(tabs.map((tab) => scripted(tab.id, until)));
   resync();
