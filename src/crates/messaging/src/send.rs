@@ -71,6 +71,11 @@ impl Messaging {
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
+        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        if let Some(cap) = self.review_cap_reached(round) {
+            (self.fly)(flight(&sender, &recipient, from_left, false, true));
+            return Ok(refused(&words::review_limit(zh, cap)));
+        }
         let id = message_id();
         let form = self.form();
         let from = sender.clone();
@@ -140,7 +145,29 @@ impl Messaging {
             false,
             state == "refused",
         ));
-        Ok(json!({"id":id,"state":state,"reason":reason,"pass":count}))
+        Ok(json!({"id":id,"state":state,"reason":reason,"pass":count,"round":round}))
+    }
+
+    /// The cross-AI review round a message would be (#631): one the chain's
+    /// asker hands a session of another AI; replies and same-AI messages are
+    /// none. Rounds begin again with the chain, when the user speaks up.
+    pub(crate) fn review_round(
+        &self,
+        chain: Option<&str>,
+        asker: &str,
+        caller: &Caller,
+        to_client: &str,
+    ) -> Option<u32> {
+        if !same_session(asker, &caller.session_id) || to_client == caller.client {
+            return None;
+        }
+        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker)) + 1)
+    }
+
+    /// The cap `round` would go past, read from Settings each time (#631).
+    pub(crate) fn review_cap_reached(&self, round: Option<u32>) -> Option<u32> {
+        let cap = agent_hud_platform::clients::chatgpt::files::review_limit(&self.data);
+        round.filter(|round| *round > cap).map(|_| cap)
     }
 
     /// The chain the caller's message joins and its pass in it. The caller's

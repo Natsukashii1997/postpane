@@ -15,9 +15,9 @@ mod writing;
 pub use reading::{Reading, Waited};
 
 /// Reviews one leave of the person's gives, unless set otherwise.
-pub const LIMIT: u32 = 5;
+pub const LIMIT: u32 = agent_hud_runtime::chatgpt::files::REVIEW_DEFAULT;
 /// No cap: reviews go on until one passes or the person speaks up.
-pub const UNLIMITED: u32 = u32::MAX;
+pub const UNLIMITED: u32 = agent_hud_runtime::chatgpt::files::REVIEW_UNLIMITED;
 /// The choices Settings' 「跨AI审核轮数上限」 offers (owner 2026-12-01, #631:
 /// 3, 5, 7, 10 or no limit; five unless set). A cap set before, 1 to 9, still
 /// holds until changed.

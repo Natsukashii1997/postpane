@@ -1059,6 +1059,8 @@ fn with_no_limit_the_passes_go_on() {
         limit: None,
         ..Default::default()
     });
+    // No cross-AI review cap either (#631): its five would stop pass 11.
+    review_cap(&world, Value::Null);
     let mut last = String::new();
     for pass in 1..=12 {
         let (from, to) = if pass % 2 == 1 {
@@ -1082,6 +1084,146 @@ fn with_no_limit_the_passes_go_on() {
             left["text"].as_str().unwrap().to_owned()
         };
     }
+}
+
+/// Passes back and forth between Claude and Codex, Claude first, each woken
+/// by the one before; the answers.
+fn trade(world: &mut World, passes: u32) -> Vec<Value> {
+    let mut last = String::new();
+    let mut answers = Vec::new();
+    for pass in 1..=passes {
+        let (from, to) = if pass % 2 == 1 {
+            (("claude", CLAUDE), CODEX)
+        } else {
+            (("codex", CODEX), CLAUDE)
+        };
+        if !last.is_empty() {
+            world.transcripts.prompt(from.1, &format!("t{pass}"), &last);
+        }
+        let answer = world.send(from, to, &format!("pass {pass}"));
+        if answer["state"] == "refused" {
+            answers.push(answer);
+            break;
+        }
+        let id = answer["id"].as_str().unwrap().to_owned();
+        last = if to == CODEX {
+            world.codex.0.lock().unwrap().last().unwrap().text.clone()
+        } else {
+            let left: Value = serde_json::from_slice(
+                &std::fs::read(world.channel.join(format!("prompts/{CLAUDE}/{id}.json"))).unwrap(),
+            )
+            .unwrap();
+            left["text"].as_str().unwrap().to_owned()
+        };
+        answers.push(answer);
+    }
+    answers
+}
+
+/// Writes 「跨AI审核轮数上限」 as Settings does (#631): a number, or null for no limit.
+fn review_cap(world: &World, cap: Value) {
+    let data = world.fixture.root.join("data");
+    agent_hud_platform::clients::chatgpt::files::set_config(&data, "reviewLimit", cap).unwrap();
+}
+
+#[test]
+fn the_cross_ai_review_cap_counts_what_the_asker_hands_another_ai() {
+    // Owner 2026-12-01 (#631): a review is one side's work handed to another
+    // AI once; ChatGPT relays and agents reviewing by message alike.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: None,
+        ..Default::default()
+    });
+    review_cap(&world, json!(3));
+    world
+        .transcripts
+        .prompt(CLAUDE, "c0", "Get Codex to review this");
+    let answers = trade(&mut world, 7);
+    // Claude hands it over at passes 1, 3 and 5: rounds 1 to 3. Codex's
+    // answers are no rounds. Pass 7 would be round 4: refused.
+    let rounds: Vec<_> = answers.iter().map(|a| a["round"].clone()).collect();
+    assert_eq!(
+        rounds,
+        [
+            json!(1),
+            Value::Null,
+            json!(2),
+            Value::Null,
+            json!(3),
+            Value::Null,
+            Value::Null
+        ],
+        "{answers:?}"
+    );
+    let refused = answers.last().unwrap();
+    assert_eq!(refused["state"], "refused");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("3 rounds of cross-AI review"),
+        "{refused}"
+    );
+    // The user speaks up in Claude: the rounds begin again.
+    world
+        .transcripts
+        .prompt(CLAUDE, "c9", "One more look, Codex");
+    let again = world.send(("claude", CLAUDE), CODEX, "Round again");
+    assert_eq!(
+        (again["state"].as_str(), again["round"].clone()),
+        (Some("queued"), json!(1))
+    );
+}
+
+#[test]
+fn the_cross_ai_review_cap_leaves_same_ai_messages_and_no_limit_alone() {
+    // To another Claude session: not across AIs, never a round.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: None,
+        ..Default::default()
+    });
+    review_cap(&world, json!(3));
+    world
+        .transcripts
+        .prompt(CLAUDE, "c0", "Ask the old session");
+    world.check_in(QUIET);
+    let same = world.send(("claude", CLAUDE), QUIET, "What did you find?");
+    assert_eq!(
+        (same["state"].as_str(), same["round"].clone()),
+        (Some("queued"), Value::Null)
+    );
+    // 「不限」: rounds are counted and never stop.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: None,
+        ..Default::default()
+    });
+    review_cap(&world, Value::Null);
+    world
+        .transcripts
+        .prompt(CLAUDE, "c0", "Get Codex to review this");
+    let answers = trade(&mut world, 13);
+    assert_eq!(answers.len(), 13);
+    assert!(
+        answers.iter().all(|a| a["state"] != "refused"),
+        "{answers:?}"
+    );
+    assert_eq!(answers[12]["round"], 7);
+    // Unset: five, as everywhere.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: None,
+        ..Default::default()
+    });
+    world
+        .transcripts
+        .prompt(CLAUDE, "c0", "Get Codex to review this");
+    let answers = trade(&mut world, 11);
+    assert_eq!(answers[8]["round"], 5);
+    assert_eq!(answers.last().unwrap()["state"], "refused");
+    assert_eq!(answers.len(), 11);
 }
 
 #[test]

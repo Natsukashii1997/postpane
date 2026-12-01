@@ -48,13 +48,19 @@ impl Messaging {
             session_id: String::new(),
             title: None,
         };
-        let from_left = chain
+        let left = chain
             .as_deref()
             .map(|chain| self.left_of(chain, &caller.session_id))
-            .is_none_or(|left| same_session(&left, &caller.session_id));
+            .unwrap_or_else(|| caller.session_id.clone());
+        let from_left = same_session(&left, &caller.session_id);
         if let Some(limit) = self.preferences.limit.filter(|limit| count > *limit) {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::limit(zh, limit)));
+        }
+        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        if let Some(cap) = self.review_cap_reached(round) {
+            (self.fly)(flight(&sender, &newcomer, from_left, true, true));
+            return Ok(refused(&words::review_limit(zh, cap)));
         }
         let id = message_id();
         let form = self.form();
@@ -130,6 +136,8 @@ impl Messaging {
             true,
             state == "refused",
         ));
-        Ok(json!({"id":id,"state":state,"reason":reason,"sessionId":session,"pass":count}))
+        Ok(
+            json!({"id":id,"state":state,"reason":reason,"sessionId":session,"pass":count,"round":round}),
+        )
     }
 }

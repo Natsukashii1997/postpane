@@ -120,6 +120,17 @@ impl Journal {
                 && message.state != "refused"
         })
     }
+    /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
+    /// began it, handed a session of another AI and was not refused.
+    pub fn rounds(&self, chain: &str, asker: &str) -> u32 {
+        let rounds = self.messages.iter().filter(|message| {
+            message.chain == chain
+                && message.state != "refused"
+                && message.to.client != message.from.client
+                && super::same_session(&message.from.session_id, asker)
+        });
+        rounds.count() as u32
+    }
     /// Messages not yet answered nor ended without one.
     pub fn pending(&self) -> bool {
         self.messages.iter().any(|message| {

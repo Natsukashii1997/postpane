@@ -103,6 +103,8 @@ pub struct Messaging {
     /// The user's choices, as the snapshot of the call or look being
     /// answered says.
     preferences: Preferences,
+    /// The app's data folder: its ChatGPT config holds 「跨AI审核轮数上限」 (#631).
+    data: PathBuf,
     journal: Journal,
     places: Places,
     /// The one owner of sends into sessions, shared with everything else on
@@ -124,6 +126,7 @@ impl Messaging {
     ) -> Self {
         Self {
             preferences: Preferences::default(),
+            data: directory.to_path_buf(),
             journal: Journal::load(directory.join("messaging/messages.json")),
             places,
             clients,
