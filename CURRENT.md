@@ -2,6 +2,22 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## Codex 派单三张：接力存盘失败不报成功（#580）、插件测试等回答加上限（#522）、插件问 Chrome 加时限（#525）（2026-12-01，Claude 派单与审查、Codex 写代码，协调会话按常浩「18:00 前用掉 Codex 额度」派来；PR #627、#628 已合并，#525 见本 PR；已从本分支打包装机回读，插件 0.2.21 待常浩重新加载）
+
+- 时间：开工 `2026-12-01 14:27`（`date` 记录）。来由：协调会话挑出的三张纯工程单，代码交 Codex（agent-kit `tools/codex-worker.mjs`），Claude 写派单、审 diff、宿主机测试、提交合并。
+- 改了哪些文件：
+  - #580（PR #627，`258d15f`）：`host/src/handoff.rs`（`change` 与新入口 `change_saved`/`change_saved_if`/`change_saved_after_send` 共用一份实现，都先 `quiet` 再改、改后 `log_stops`）、`handoff/actions.rs`（新，侧栏按钮分派原样搬出，300 行棘轮）、`back/desk_held.rs`、`end.rs`、`gate/desk_guard.rs`（文案）、`tests/save_failures.rs`（新，4 条）。存盘失败时侧栏「暂停 / 继续 / 结束 / 重试」和 `relay_end` 报错并回滚内存；「转回 / 再审」话已送出后存盘失败不回滚、报「可能已转回，请先看接力卡」。
+  - #522（PR #628，`d71be32`）：`deepseek_plugin/agent-hud.test.mjs` 6 处等插件结果统一 2 秒上限；`tooling/test-all.mjs` 每套加总时限（Rust 60 分钟、其余 10 分钟），超时记「失败（超时）」；`tests/test-all.test.mjs` 补用例。
+  - #525（本 PR）：`chrome-extension/background.js` 问 Chrome 和页面的几处统一套 `by`/`chromeSays`（`submit` 无期限时按 `PRESS_BY`、超时报 `timeout`；`open` 建标签页超时 `timeout`+`pressed:false`；`focus`、`group`、`tabShowing`、`resync`、`onInstalled`、影子读取；读对话用新 `READ_BY` 65 秒）；`test/background.test.mjs` 每处一条卡住测试；`manifest.json` 0.2.20 → 0.2.21。
+  - 我顺手改的：无（各 PR 正文分栏写全）。
+- Codex 运行：共 7 次。#580 三次（35 分 / 9 分 / 2 分）、#522 两次（7 分 / 2 分）、#525 两次（18 分 / 14 分）；另有两次被限流停掉（#522、#525 首派，零产出不算）。审出返修的：#580 丢了 `quiet`/`log_stops`、改了「结束已结束接力」的行为、转回后回滚内存、删注释、测试按中文断言；#522 无关重排；#525 新开对话发送 3 秒兜底（会误判没回答而页面已按发送）、影子读取 3 秒太短、新造 reason `unanswered` 宿主机不认、排版。
+- 测试：#525 最终提交 `pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1341 passed 0 failed，前端 `ℹ pass 586`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`，各 `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 77` / `ℹ fail 0`。#580、#522 各自合并前同样三条全过（见各 PR）。#522 验收句宿主机实测：临时去掉插件启动 `pollAnswers` 那行，`test:plugins` 4 条在 2 秒到点失败、整套 8.42 秒退出（同一条命令里还原源码）。日志在证据目录 `2026-12-01-codex/`。
+- 验证：#580 存盘失败只在测试里造（数据目录换成普通文件），替身通过；真实应用里造不出写盘失败。#525 卡住只在测试里造（永不落定的 Promise），替身通过；插件真实环境要等常浩重新加载到 0.2.21 后由下一次接力、每日自检自然覆盖。
+- 截图：无界面改动；装机冒烟图见下。
+- 发布与回读：从本分支 `27a761df`（= main `d71be32` + #525）打包，`install.sh codex-580-522-525`：装前 `a1003458ad93` 已备份，产物 `6b2567752b0c` / 已装 `6b2567752b0c`，签名 `H"b773068e`；冒烟侧栏在动，装前装后差异只在小人和实时计数一带。启动日志「The ChatGPT extension connected as 0.2.20; this app was built with 0.2.21」：插件要常浩在 `chrome://extensions` 重新加载（主目录拉到合并后的 main 之后）。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-01-codex-580-522-525/PostPane-a1003458ad93.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 与授权不一致之处：无。遗留：驿窗主仓库开着 git `extensions.worktreeConfig`，`codex-worker` 拒收本仓库 worktree，这次在 `~/Sandbox/2026-12-01-postpane-codex/` 克隆一份给 Codex，改动搬回（agent-kit 侧是否支持另议）。
+- 本轮新坑：无。
+
 ## #544 第 7 步：全表正文逐格对齐代码、规范「目标」标注改正；turns.jsonl 记这一轮带没带提问编号（2026-11-30，Claude，#544 主线会话派出的子会话，按常浩常设授权合并装机；PR #625 已合并 `a91045e`、已从 main 装机回读，文档 PR 见描述）
 
 - 时间：开工 `2026-11-30 16:17`（会话草稿目录创建时间）。来由：#544 第 7 步剩两块——`docs/接力异常全表.md` 正文还是 11-27 的写法（只在文末标了已修），`docs/接力规范.md` 剩 6 处「目标」没核；`answers/desk_belongs.rs` 的文字比对兜底（问题清单第 3 条「查过没人用就删」）没法证明从不用到。
