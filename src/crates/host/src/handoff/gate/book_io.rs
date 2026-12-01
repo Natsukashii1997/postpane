@@ -109,27 +109,65 @@ pub fn set_review_limit(data: &Path, limit: u32) -> Result<u32, String> {
 pub fn archive(data: &Path, id: &str, n: usize, reply: &str) -> Result<(), String> {
     let directory = folder(data).join("replies");
     agent_hud_runtime::chatgpt::files::private_directory(&directory)?;
-    let name = format!("{id}-{n:02}-{}.md", &key(reply)[..8]);
+    let name = format!("{}{}.md", reply_prefix(id, n), &key(reply)[..8]);
     write_private(data, "reply", reply.as_bytes(), &directory.join(name))
 }
+
+fn reply_prefix(id: &str, n: usize) -> String {
+    format!("{id}-{n:02}-")
+}
+
 /// Ended handoffs keep their answers as excerpts (#347), so the file stays
 /// small enough to read back: each kept whole in `replies/` first, and
 /// one that cannot be kept stays whole (P2-05).
 pub fn slim_kept(data: &Path, book: &mut super::Book) {
+    let mut paths = None;
     for h in book.list.iter_mut().filter(|h| !h.live()) {
         let replies = h
             .steps
             .iter_mut()
             .filter(|s| s.kind == super::StepKind::Reply);
         for (n, step) in replies.enumerate() {
-            let Some(text) = step
-                .text
-                .as_mut()
-                .filter(|t| t.chars().count() > super::EXCERPT)
-            else {
+            let Some(text) = step.text.as_mut() else {
                 continue;
             };
-            if archived(data, &h.id, n + 1).is_some() || archive(data, &h.id, n + 1, text).is_ok() {
+            let chars = text.chars().count();
+            if chars <= super::EXCERPT {
+                continue;
+            }
+            // Only enumerate the directory once, and only if an answer needs checking.
+            let paths = paths.get_or_insert_with(|| {
+                std::fs::read_dir(folder(data).join("replies"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| {
+                        (
+                            entry.file_name().to_string_lossy().into_owned(),
+                            entry.path(),
+                        )
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            });
+            // A full archive can cover either kind of excerpt already in the book.
+            // A shorter copy does not justify cutting a full reply that is still here.
+            let excerpt_prefix = if chars == super::EXCERPT + 1 || chars == super::REPLY_KEPT + 1 {
+                text.strip_suffix('…')
+            } else {
+                None
+            };
+            let prefix = reply_prefix(&h.id, n + 1);
+            let kept = paths
+                .range(prefix.clone()..)
+                .take_while(|(name, _)| name.starts_with(&prefix))
+                .filter_map(|(_, file)| std::fs::read_to_string(file).ok())
+                .any(|saved| {
+                    saved == *text
+                        || excerpt_prefix.is_some_and(|start| {
+                            saved.len() > start.len() && saved.starts_with(start)
+                        })
+                });
+            if kept || archive(data, &h.id, n + 1, text).is_ok() {
                 *text = super::excerpt(text, super::EXCERPT);
             }
         }
@@ -137,7 +175,7 @@ pub fn slim_kept(data: &Path, book: &mut super::Book) {
 }
 /// Answer `n` of handoff `id` as kept in full, when it is.
 pub fn archived(data: &Path, id: &str, n: usize) -> Option<String> {
-    let prefix = format!("{id}-{n:02}-");
+    let prefix = reply_prefix(id, n);
     // Kept twice (an answer cut before it was kept, L3 P2-10): the whole
     // one is the longest.
     std::fs::read_dir(folder(data).join("replies"))

@@ -51,6 +51,29 @@ fn a_quiet_review_is_read_again_and_its_answer_taken_once() {
     assert_eq!(sent_as(&lines, "reread").len(), asked);
 }
 
+// The refresh still finds this handoff quiet during backoff. It should
+// neither ask the browser again nor replace the book with identical data.
+#[test]
+fn a_reread_in_backoff_does_not_rewrite_the_book() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let first = desk.lock().get(&handoff.id).unwrap().phase_at + super::super::reread::QUIET_MS;
+    assert_eq!(desk.reread(&lines, first), 1);
+    let file = temp.path().join("data/chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    // Whitespace survives a read but cannot survive an atomic re-save.
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
+
+    assert_eq!(desk.reread(&lines, first + 1), 0);
+    assert_eq!(sent_as(&lines, "reread").len(), 1);
+    assert!(
+        std::fs::read(&file).unwrap() == saved,
+        "the book was rewritten"
+    );
+}
+
 // #356: with no extension connected there is no one to ask.
 #[test]
 fn a_quiet_review_is_not_read_again_without_the_extension() {
@@ -79,12 +102,20 @@ fn another_prompts_answer_is_not_taken_as_the_review() {
     let lines = Fake::default();
     let handoff = opened(&desk, &lines);
     let review = asked();
+    let file = temp.path().join("data/chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
     let theirs = json!({"type":"turn","phase":"complete","conversation":"c-new","prompt":asked(),
         "prompt":"顺便问一下，周末天气怎么样？","reply":"晴。","messageId":"a4"});
     assert!(!desk.observe(&theirs, 3));
     let unread = json!({"type":"turn","phase":"complete","conversation":"c-new","prompt":asked(),
         "prompt":null,"reply":"1. 少一项\n结论：需修改","messageId":"a5"});
     assert!(!desk.observe(&unread, 4));
+    assert!(
+        std::fs::read(&file).unwrap() == saved,
+        "the book was rewritten"
+    );
     assert_eq!(
         desk.lock().get(&handoff.id).unwrap().phase,
         Phase::Delivered

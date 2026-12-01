@@ -31,7 +31,8 @@ impl Desk {
             // session opened or the next tick once signed in; said once.
             if let Err(why) = lines.wakeable() {
                 let why = unwakeable(&queued_quiet(), &why);
-                changed |= self.change(|book| book.trouble_once(&id, &why, now));
+                changed |=
+                    self.change_if(|book| book.trouble_once(&id, &why, now), |changed| *changed);
                 continue;
             }
             if !lines.withdraw(&session, &prompt) {

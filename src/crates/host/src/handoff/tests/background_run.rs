@@ -223,7 +223,7 @@ fn signed_out_the_words_wait_in_the_sessions_queue_and_run_once_signed_in() {
     const SIGNED_OUT: &str = "本机 Claude Code 命令行没登录";
     // Its process stopped, Claude Code signed out: queued, not run, not
     // left to the person (#544).
-    let (_temp, desk) = desk();
+    let (temp, desk) = desk();
     let lines = Fake {
         unreachable: true,
         ..Fake::default()
@@ -260,7 +260,15 @@ fn signed_out_the_words_wait_in_the_sessions_queue_and_run_once_signed_in() {
     // Quiet long enough: still signed out, the words stay queued, said once.
     let wake_at = 5 + book::WAKE_AFTER_MS;
     assert!(desk.wake_queued(&lines, wake_at));
+    let file = temp.path().join("data/chatgpt/handoffs.json");
+    let mut saved = std::fs::read(&file).unwrap();
+    saved.push(b'\n');
+    std::fs::write(&file, &saved).unwrap();
     assert!(!desk.wake_queued(&lines, wake_at + 60_000), "said once");
+    assert!(
+        std::fs::read(&file).unwrap() == saved,
+        "the book was rewritten"
+    );
     assert!(sent_as(&lines, "withdraw").is_empty());
     assert!(sent_as(&lines, "wake").is_empty());
     assert_eq!(said(wake_at + 60_000), 2);
