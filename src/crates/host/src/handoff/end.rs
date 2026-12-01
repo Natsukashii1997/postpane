@@ -99,10 +99,14 @@ impl Desk {
         }
         // Not while words are on their way, as the card's button (`act`).
         let _sending = self.claim(id)?;
-        let ended = self.change(|book| match heard {
-            true => book.end_said(id, Some(text), now),
-            false => book.end_by_agent(id, text, now),
-        });
+        let ended = self.change_saved_if(
+            |book| match heard {
+                true => book.end_said(id, Some(text), now),
+                false => book.end_by_agent(id, text, now),
+            },
+            |ended| *ended,
+            super::guard::not_saved,
+        )?;
         if ended {
             Ok(())
         } else {

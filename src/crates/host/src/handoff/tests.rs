@@ -25,6 +25,7 @@ mod read_again;
 mod read_older;
 mod review_gate;
 mod round_trip;
+mod save_failures;
 mod swipes;
 mod thinking;
 mod told;
