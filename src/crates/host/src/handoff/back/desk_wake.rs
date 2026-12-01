@@ -79,7 +79,7 @@ impl Desk {
                 book.trouble(id, &woke_without_handover(error.as_deref()), now);
                 let signed_out = error.as_deref().is_some_and(crate::claude_wake::signed_out);
                 let why = if signed_out {
-                    woke_signed_out()
+                    crate::claude_wake::handoff_signed_out_halt()
                 } else {
                     back_failed()
                 };
@@ -158,13 +158,6 @@ pub(crate) fn unwakeable(why: &str, error: &str) -> String {
     l10n::text(
         &format!("{why}；{error}。意见留在会话队列里，打开会话就继续"),
         &format!("{why}; {error}. The answer stays queued and goes in once the session is opened"),
-    )
-}
-/// The stop when the background run found Claude Code signed out.
-pub(super) fn woke_signed_out() -> String {
-    l10n::text(
-        "后台续接时本机 Claude Code 命令行没登录，意见没送到，自动往返停下，交还常浩；在终端带上代理跑 claude auth login 重新登录",
-        "Claude Code's command line was signed out when run in the background, so the answer did not go in; left to you. Run claude auth login in a terminal",
     )
 }
 pub(super) fn queued_quiet() -> String {
