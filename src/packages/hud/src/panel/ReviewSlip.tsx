@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Handoff } from "@agent-hud/protocol";
 import { useHandoffCard } from "../alerts/HandoffCard";
-import { progressLine, round } from "../alerts/handoff-card";
+import { progressLine, round, roundText } from "../alerts/handoff-card";
 import { airmailStripes, PaperContext, relayPaperOf } from "../paper";
 import { noButtonChrome } from "./theme";
 
@@ -135,7 +135,9 @@ export function QuietRelayRow({
           fontVariantNumeric: "tabular-nums",
         }}
       >
-        {zh ? `接力 ${at}/${of}` : `Relay ${at}/${of}`}
+        {zh
+          ? `接力 ${roundText({ at, of })}`
+          : `Relay ${roundText({ at, of })}`}
       </span>
       <span
         style={{

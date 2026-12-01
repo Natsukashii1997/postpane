@@ -4,7 +4,7 @@
 // matters most.
 import type { Handoff, Session } from "@agent-hud/protocol";
 import { dateFormat, systemTimeZone } from "@agent-hud/ui/format";
-import { round } from "./alerts/handoff-card.ts";
+import { round, roundText } from "./alerts/handoff-card.ts";
 import { stopped } from "./alerts/relay-stop.ts";
 import {
   busySessions,
@@ -133,7 +133,7 @@ export function chatgptDesk(
     return {
       id: h.id,
       title: h.title,
-      round: `${r.at}/${r.of}`,
+      round: roundText(r),
       phase: phaseOf(h),
       at,
       group,

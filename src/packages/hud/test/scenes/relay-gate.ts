@@ -93,6 +93,30 @@ export const relayPaused: Scene = {
   }),
 };
 
+// 「跨AI审核轮数上限」 set to 「不限」 (#631): the round alone, no squares,
+// and no top however many rounds go by.
+export const relayUnlimited: Scene = {
+  key: "relay-unlimited",
+  title:
+    "跨AI审核轮数上限选「不限」：审到第 7 轮还在改（只写第几轮、不画方点）",
+  snapshot: snapshot({
+    sessions: pair("free", "拆分设置页", 1),
+    handoffs: [
+      relay({
+        id: "h-free",
+        title: "拆分设置页",
+        doer: "claude",
+        session: "c-free",
+        chatgpt: "g-free",
+        phase: "returned",
+        minutesAgo: 1,
+        reviews: 7,
+        limit: 4294967295,
+      }),
+    ],
+  }),
+};
+
 // The same answer as 「relay-paused」, now gone back to Claude all the same
 // with the round trip still off (#410 S1): Claude's 「回」 stays up as it
 // did while the answer waited, until the person settles it.

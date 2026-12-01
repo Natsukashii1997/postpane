@@ -2,7 +2,7 @@
 // on ChatGPT's relay rows (#427), one look for both. Moved out of
 // SessionsSection.tsx.
 import type { Handoff } from "@agent-hud/protocol";
-import { round } from "../alerts/handoff-card";
+import { round, roundText } from "../alerts/handoff-card";
 import { noButtonChrome } from "./theme";
 
 export function RelayTag({
@@ -17,7 +17,7 @@ export function RelayTag({
   /** A button of its own on a session's row; part of the row elsewhere. */
   onClick?: () => void;
 }) {
-  const { at, of } = round(handoff);
+  const shown = roundText(round(handoff));
   const style = {
     ...noButtonChrome,
     flex: "none",
@@ -35,7 +35,7 @@ export function RelayTag({
     lineHeight: 1,
     whiteSpace: "nowrap",
   } as const;
-  const text = zh ? `接力 ${at}/${of}` : `Relay ${at}/${of}`;
+  const text = zh ? `接力 ${shown}` : `Relay ${shown}`;
   if (!onClick) return <span style={style}>{text}</span>;
   return (
     <button

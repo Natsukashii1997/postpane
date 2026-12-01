@@ -50,7 +50,9 @@ pub(super) fn held_back_text(handoff: &Handoff, held: &Held) -> String {
 /// What the next review is, by the person's leave (#347).
 fn next_round(handoff: &Handoff) -> String {
     let budget = handoff.budget();
-    if handoff.last_round_next() {
+    if !handoff.capped() {
+        "本次授权周期不限轮数：审到通过或常浩插话为止".to_string()
+    } else if handoff.last_round_next() {
         format!("下一轮是本次授权周期的最后一轮（第 {budget} 轮）：那一轮还不通过，驿窗就停下请常浩介入")
     } else {
         format!("本次授权周期最多 {budget} 轮")

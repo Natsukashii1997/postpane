@@ -104,17 +104,27 @@ export const nativeChatGptProject: ChatGptProjectService = async (project) => {
   });
 };
 
-/** chatgpt_review_limit: the relay's review cap (#409), read (no argument)
- * or set, with the range it takes and its default. */
+/** chatgpt_review_limit: the cross-AI review cap (#409, #631), read (no
+ * argument) or set (null for no limit), with the choices it offers (null is
+ * no limit) and its default. */
+export type ReviewCap = {
+  limit: number | null;
+  choices: (number | null)[];
+  default: number;
+};
 export type ChatGptReviewLimitService = (
-  limit?: number,
-) => Promise<{ limit: number; max: number; default: number }>;
+  limit?: number | null,
+) => Promise<ReviewCap>;
 
 export const nativeChatGptReviewLimit: ChatGptReviewLimitService = async (
   limit,
 ) => {
-  if (!isTauri()) return { limit: 5, max: 9, default: 5 };
-  return call("chatgpt_review_limit", { limit: limit ?? null });
+  if (!isTauri()) return { limit: 5, choices: [3, 5, 7, 10, null], default: 5 };
+  if (limit === undefined) return call("chatgpt_review_limit", {});
+  return call(
+    "chatgpt_review_limit",
+    limit === null ? { unlimited: true } : { limit },
+  );
 };
 
 /** The clients the host can give HUD tools to (hud_tools::CLIENTS), in page

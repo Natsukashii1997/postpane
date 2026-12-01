@@ -4,14 +4,17 @@ use super::*;
 
 // T1
 #[test]
-fn the_review_cap_is_set_from_one_to_nine_five_unless_set() {
+fn the_review_cap_is_three_five_seven_ten_or_none_five_unless_set() {
+    // Owner 2026-12-01 (#631): 3, 5, 7, 10 or no limit.
     let temp = tempfile::tempdir().unwrap();
     let desk = Desk::new(Some(temp.path().join("data")));
     assert_eq!(desk.review_limit(), 5);
-    assert_eq!(desk.set_review_limit(9), Ok(9));
-    assert_eq!(desk.review_limit(), 9);
-    assert!(desk.set_review_limit(10).is_err() && desk.set_review_limit(0).is_err());
-    assert_eq!(desk.review_limit(), 9, "a refused cap leaves the one set");
+    assert_eq!(desk.set_review_limit(10), Ok(10));
+    assert_eq!(desk.review_limit(), 10);
+    assert!(desk.set_review_limit(9).is_err() && desk.set_review_limit(0).is_err());
+    assert_eq!(desk.review_limit(), 10, "a refused cap leaves the one set");
+    assert_eq!(desk.set_review_limit(book::UNLIMITED), Ok(book::UNLIMITED));
+    assert_eq!(desk.review_limit(), book::UNLIMITED);
 }
 
 /// #347: a pass ends the handoff only while the commit reviewed is the
@@ -418,7 +421,7 @@ fn evidence_never_goes_past_a_cap_lowered_meanwhile() {
         3,
     );
     desk.drive(&lines, 4);
-    book::set_review_limit(&temp.path().join("data"), 1).unwrap();
+    cap(&temp.path().join("data"), 1);
     assert_eq!(
         ruled(&desk, &lines, "s1", "L1", None, 5).err(),
         Some(budget_spent(1))
