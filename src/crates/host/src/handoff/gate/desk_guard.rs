@@ -33,8 +33,7 @@ impl Desk {
         let Some(data) = &self.data else {
             return Ok(true);
         };
-        book_file::slim_kept(data, &mut book);
-        book_file::save(data, &book)
+        book_file::persist(data, &mut book)
             .map(|()| true)
             .map_err(|error| {
                 *book = before;

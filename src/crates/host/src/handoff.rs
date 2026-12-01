@@ -465,12 +465,12 @@ impl Desk {
         let mut book = self.lock();
         let before = rollback_on_save_error.then(|| book.clone());
         let result = change(&mut book);
-        let should_save = should_save(&result);
+        // A refresh with no new changes can still save a previously failed update.
+        let should_save = should_save(&result) || (!report_save_error && book.save_pending);
         self.log_stops(&book);
         if should_save {
             if let Some(data) = &self.data {
-                book::slim_kept(data, &mut book);
-                if let Err(error) = book::save(data, &book) {
+                if let Err(error) = book::persist(data, &mut book) {
                     agent_hud_runtime::note!("{error}");
                     if let Some(before) = before {
                         *book = before;

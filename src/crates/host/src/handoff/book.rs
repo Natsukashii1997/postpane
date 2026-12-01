@@ -45,6 +45,7 @@ mod unsure;
 pub use chain::chain_id;
 pub use doer::{by_doer, codex_began, codex_turn};
 pub use gate::{Gate, Notice, CHOICES, LIMIT, UNLIMITED};
+pub(super) use gate_io::persist;
 pub use gate_io::{
     archive, archived, head_in, review_limit, same_commit, set_review_limit, slim_kept,
 };
@@ -618,6 +619,8 @@ impl Handoff {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Book {
     pub list: Vec<Handoff>,
+    /// A save failed and its changes are still in memory.
+    pub(super) save_pending: bool,
 }
 impl Book {
     pub fn get(&self, id: &str) -> Option<&Handoff> {
@@ -1509,7 +1512,10 @@ pub fn load(data: &Path) -> Book {
                 .as_deref()
                 .is_none_or(agent::conversation_id)
     });
-    let mut book = Book { list };
+    let mut book = Book {
+        list,
+        ..Book::default()
+    };
     book.trim();
     slim_kept(data, &mut book);
     book
@@ -2361,6 +2367,7 @@ mod tests {
             {"at":5,"kind":"back","text":"意见","key":"k2","auto":true}],"auto":true,"queuedAt":5}]"#;
         let book = Book {
             list: serde_json::from_str(old).unwrap(),
+            ..Book::default()
         };
         save(&data, &book).unwrap();
         let kept = load(&data);

@@ -117,6 +117,13 @@ fn reply_prefix(id: &str, n: usize) -> String {
     format!("{id}-{n:02}-")
 }
 
+pub(in crate::handoff) fn persist(data: &Path, book: &mut super::Book) -> Result<(), String> {
+    slim_kept(data, book);
+    let saved = super::save(data, book);
+    book.save_pending = saved.is_err();
+    saved
+}
+
 /// Ended handoffs keep their answers as excerpts (#347), so the file stays
 /// small enough to read back: each kept whole in `replies/` first, and
 /// one that cannot be kept stays whole (P2-05).

@@ -74,6 +74,27 @@ fn a_reread_in_backoff_does_not_rewrite_the_book() {
     );
 }
 
+#[test]
+fn a_failed_reread_save_is_retried_during_backoff() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let first = desk.lock().get(&handoff.id).unwrap().phase_at + super::super::reread::QUIET_MS;
+    let data = temp.path().join("data");
+    let file = data.join("chatgpt/handoffs.json");
+    let before = file.with_extension("before");
+    std::fs::rename(&file, &before).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(desk.reread(&lines, first), 1);
+
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&before, &file).unwrap();
+    assert_eq!(desk.reread(&lines, first + 1), 0);
+    let restarted = Desk::new(Some(data));
+    assert_eq!(restarted.reread(&lines, first + 2), 0);
+    assert_eq!(sent_as(&lines, "reread").len(), 1);
+}
+
 // #356: with no extension connected there is no one to ask.
 #[test]
 fn a_quiet_review_is_not_read_again_without_the_extension() {
