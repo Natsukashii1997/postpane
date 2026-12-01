@@ -1,6 +1,6 @@
 import type { Handoff } from "@agent-hud/protocol";
 import { paperOf, type Paper } from "../paper.ts";
-import { lastReply, round, verdictWord } from "./handoff-card.ts";
+import { lastReply, round, roundText, verdictWord } from "./handoff-card.ts";
 import { doerName } from "./handoff-doer.ts";
 
 /** What the frame round a relay's reply says (owner, 2026-11-07, 甲 ·
@@ -10,12 +10,12 @@ export function relayLegend(
   zh: boolean,
 ): { trip: string; verdict?: string; missing: boolean } {
   const D = doerName(handoff);
-  const { at, of } = round(handoff);
+  const shown = roundText(round(handoff), " / ");
   const reply = lastReply(handoff);
   return {
     trip: zh
-      ? `${D} ⇄ ChatGPT · 第 ${at} / ${of} 轮`
-      : `${D} ⇄ ChatGPT · round ${at} / ${of}`,
+      ? `${D} ⇄ ChatGPT · 第 ${shown} 轮`
+      : `${D} ⇄ ChatGPT · round ${shown}`,
     verdict: reply ? verdictWord(reply.verdict, zh) : undefined,
     missing: !!reply && reply.verdict !== "pass" && reply.verdict !== "revise",
   };

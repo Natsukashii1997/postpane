@@ -18,7 +18,7 @@ import {
   type Text,
 } from "../SettingsPrimitives";
 import { PluginControl, StatePill, StatusRow } from "./rows";
-import { ProjectRow, ReviewLimitRow } from "./ChatGptRows";
+import { ProjectRow } from "./ChatGptRows";
 import { useReceipt } from "./receipt";
 import type { AgentPluginContext, AgentPluginItem } from "./types";
 import {
@@ -388,12 +388,7 @@ export function ChatGptCard({
           if (id === "register" || id === "remove") void chatgpt.change(id);
         }}
       />
-      {status?.manifestInstalled && (
-        <>
-          <ProjectRow chatgpt={chatgpt} t={t} />
-          <ReviewLimitRow t={t} />
-        </>
-      )}
+      {status?.manifestInstalled && <ProjectRow chatgpt={chatgpt} t={t} />}
     </ClientCard>
   );
 }

@@ -93,7 +93,7 @@
   "src/packages/app/src/settings/AiAccessPane.tsx": 341,
   "src/packages/app/src/settings/SettingsPrimitives.tsx": 463,
   "src/packages/app/src/settings/SettingsSamples.tsx": 408,
-  "src/packages/app/src/settings/agent-plugins/ClientCards.tsx": 455,
+  "src/packages/app/src/settings/agent-plugins/ClientCards.tsx": 450,
   "src/packages/app/src/settings/agent-plugins/rows.tsx": 301,
   "src/packages/app/src/settings/agent-plugins/use-status.ts": 317,
   "src/packages/app/src/settings/agents/PanelBlocks.tsx": 425,

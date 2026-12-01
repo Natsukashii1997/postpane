@@ -2,13 +2,21 @@ import type { Handoff, HandoffStep } from "@agent-hud/protocol";
 import { dateFormat, systemTimeZone } from "@agent-hud/ui/format";
 import { doerName, doerOf } from "./handoff-doer.ts";
 import { endWords, stopped } from "./relay-stop.ts";
+import { budget, capped, round } from "./handoff-rounds.ts";
 export { chatgptSession, doerSession, handoffFor } from "./handoff-doer.ts";
+export {
+  LIMIT,
+  UNLIMITED,
+  budget,
+  capped,
+  counted,
+  reviews,
+  round,
+  roundText,
+} from "./handoff-rounds.ts";
 
 /** The handoff card (relay design 甲, docs/chatgpt-channel.md): a handoff's
  * steps as a timeline, where it stands and what the person may do next. */
-
-/** Reviews one leave of the person's gives, unless set (host handoff/gate/book.rs `LIMIT`, #347). */
-export const LIMIT = 5;
 
 /** Who a timeline row is about: the two sides, or PostPane passing words. */
 export type Who = "claude" | "codex" | "chatgpt" | "post";
@@ -40,39 +48,6 @@ export type Action =
 
 export const live = (handoff: Handoff) =>
   handoff.status === "open" || handoff.status === "opening";
-/** Answers since its rounds last began (#258), but those only mending the
- * last lines of the one before (#347, host handoff/gate/book.rs `reviewed`). */
-export function reviews(handoff: Handoff): number {
-  let count = 0;
-  let mending = false;
-  for (const step of (handoff.steps ?? []).slice(handoff.roundsFrom ?? 0)) {
-    if (step.kind === "format") mending = true;
-    else if (step.kind === "ask") mending = false;
-    else if (step.kind === "reply") {
-      if (!mending) count += 1;
-      mending = false;
-    }
-  }
-  return count;
-}
-
-/** The cap its reviews count against (#347): as set when it last asked. */
-export const budget = (handoff: Handoff) => handoff.limit || LIMIT;
-
-/** Reviews counted against its budget: its pull request's earlier ones too,
- * unless its rounds began again once the person spoke up (#258). */
-export const counted = (handoff: Handoff) =>
-  (handoff.roundsFrom ? 0 : (handoff.carried ?? 0)) + reviews(handoff);
-
-/** The round it is in (one asked and not answered counts), of how many. */
-export function round(handoff: Handoff): { at: number; of: number } {
-  const last = [...(handoff.steps ?? [])]
-    .reverse()
-    .find((step) => ["ask", "reply", "format"].includes(step.kind));
-  const at = Math.max(1, counted(handoff) + (last?.kind === "ask" ? 1 : 0));
-  return { at, of: Math.max(budget(handoff), at) };
-}
-
 export const phaseOf = (handoff: Handoff) =>
   handoff.phase ??
   (handoff.status === "failed"
@@ -449,9 +424,13 @@ export function timeline(handoff: Handoff, now: number, zh: boolean): Row[] {
     title: zh
       ? `第 ${next} 轮：ChatGPT 再审核`
       : `Round ${next}: ChatGPT again`,
-    sub: zh
-      ? `最多 ${budget(handoff)} 轮；写「结论：通过」就停`
-      : `At most ${budget(handoff)} rounds; stops at a pass`,
+    sub: !capped(handoff)
+      ? zh
+        ? "不限轮数；写「结论：通过」就停"
+        : "No round limit; stops at a pass"
+      : zh
+        ? `最多 ${budget(handoff)} 轮；写「结论：通过」就停`
+        : `At most ${budget(handoff)} rounds; stops at a pass`,
     state: "todo",
   };
   // A pass is the gate's (`notice: "passed"`); an answer saying pass counts

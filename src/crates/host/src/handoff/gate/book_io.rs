@@ -1,9 +1,10 @@
 //! What the review gate reads and keeps (#347): an answer's problem ledger
 //! and the commit it says it reviewed, the brief's commit, the review cap
 //! set in `<data>/chatgpt/config.json`, and every answer kept in full.
-use super::gate::{LIMIT, LIMIT_MAX};
+use super::gate::{CHOICES, LIMIT, UNLIMITED};
 use super::{folder, key, write_private};
 use agent_hud_runtime::chatgpt::files::{config, set_config};
+use serde_json::Value;
 use std::path::Path;
 
 /// The longest problem ledger carried into the next review.
@@ -77,20 +78,30 @@ pub fn same_commit(a: &str, b: &str) -> bool {
     a.len().min(b.len()) >= 7 && (a.starts_with(&b) || b.starts_with(&a))
 }
 
-/// The cap set in `<data>/chatgpt/config.json` (`reviewLimit`); `LIMIT` unset.
+/// The cap set in `<data>/chatgpt/config.json` (`reviewLimit`, null for no
+/// cap); `LIMIT` unset. One of `CHOICES`, or 1 to 9 as set before #631.
 pub fn review_limit(data: &Path) -> u32 {
-    config(data)["reviewLimit"]
-        .as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| (1..=LIMIT_MAX).contains(n))
-        .unwrap_or(LIMIT)
-}
-/// Sets the cap, 1 to `LIMIT_MAX`.
-pub fn set_review_limit(data: &Path, limit: u32) -> Result<u32, String> {
-    if !(1..=LIMIT_MAX).contains(&limit) {
-        return Err(format!("接力审核上限要在 1 到 {LIMIT_MAX} 之间"));
+    match config(data).get("reviewLimit") {
+        None => LIMIT,
+        Some(Value::Null) => UNLIMITED,
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=9).contains(n) || CHOICES.contains(n))
+            .unwrap_or(LIMIT),
     }
-    set_config(data, "reviewLimit", serde_json::json!(limit))?;
+}
+/// Sets the cap, one of `CHOICES` (#631).
+pub fn set_review_limit(data: &Path, limit: u32) -> Result<u32, String> {
+    if !CHOICES.contains(&limit) {
+        return Err("跨AI审核轮数上限只能选 3、5、7、10 轮或不限".to_string());
+    }
+    let value = if limit == UNLIMITED {
+        Value::Null
+    } else {
+        serde_json::json!(limit)
+    };
+    set_config(data, "reviewLimit", value)?;
     Ok(limit)
 }
 

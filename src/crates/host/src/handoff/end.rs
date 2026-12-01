@@ -26,7 +26,7 @@ impl Desk {
                     "halt": h.halt,
                     "auto": h.auto,
                     "counted": h.counted(),
-                    "budget": h.budget(),
+                    "budget": h.capped().then(|| h.budget()),
                     "quietMinutes": (now - h.updated_at).max(0) / 60_000,
                 })
             })

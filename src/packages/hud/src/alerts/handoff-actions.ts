@@ -1,5 +1,12 @@
 import type { Handoff } from "@agent-hud/protocol";
-import { budget, counted, live, phaseOf, type Action } from "./handoff-card.ts";
+import {
+  budget,
+  counted,
+  live,
+  phaseOf,
+  roundText,
+  type Action,
+} from "./handoff-card.ts";
 import { idleEnded, stopped } from "./relay-stop.ts";
 
 /** The buttons along the card's foot, the main one last. */
@@ -95,12 +102,12 @@ export function actionTitle(
   action: Action,
   zh: boolean,
   D: string,
-  { at, of }: { at: number; of: number },
+  { at, of }: { at: number; of: number | null },
   reachable: boolean,
 ): string | undefined {
   if (action === "again")
     return zh
-      ? `${D} 改完后送 ChatGPT，第 ${at + 1} / ${Math.max(of, at + 1)} 轮`
+      ? `${D} 改完后送 ChatGPT，第 ${roundText({ at: at + 1, of: of === null ? null : Math.max(of, at + 1) }, " / ")} 轮`
       : `${D} hands its changes to ChatGPT, round ${at + 1}`;
   if (actionOff(action, reachable))
     return zh

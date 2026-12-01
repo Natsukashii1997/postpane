@@ -77,14 +77,14 @@ export function AgentMessagesRow({
         />
       </Row>
       <Row
-        title={t("Passes in a row", "连续来回上限")}
+        title={t("Passes in a row for this AI", "本AI连续来回上限")}
         subtitle={t(
           "Then they wait for you. Your next message resets it.",
           "到了就停下等你；你说一句就重新计数。",
         )}
       >
         <Menu
-          label={t("Passes in a row", "连续来回上限")}
+          label={t("Passes in a row for this AI", "本AI连续来回上限")}
           value={limit === null ? "none" : String(limit)}
           disabled={pending}
           width={88}

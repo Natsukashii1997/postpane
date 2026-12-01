@@ -415,11 +415,26 @@ test("the ChatGPT row's input reads the status, and nothing yet while it is bein
   assert.equal(chatgptRow(older).status[1], "已连接");
 });
 
-test("the review cap offers 1 to 9 rounds with five marked as the default (#409)", () => {
-  const zh = reviewLimitOptions(9, 5, true);
-  assert.equal(zh.length, 9);
-  assert.deepEqual(zh[0], ["1", "1 轮"]);
-  assert.deepEqual(zh[4], ["5", "5 轮（默认）"]);
-  assert.deepEqual(zh[8], ["9", "9 轮"]);
-  assert.deepEqual(reviewLimitOptions(9, 5, false)[4], ["5", "5 (default)"]);
+test("the cross-AI review cap offers 3, 5, 7, 10 or no limit, five the default (#631)", () => {
+  const choices = [3, 5, 7, 10, null];
+  assert.deepEqual(reviewLimitOptions(choices, 5, 5, true), [
+    ["3", "3 轮"],
+    ["5", "5 轮（默认）"],
+    ["7", "7 轮"],
+    ["10", "10 轮"],
+    ["none", "不限"],
+  ]);
+  assert.deepEqual(reviewLimitOptions(choices, 5, 5, false)[1], [
+    "5",
+    "5 (default)",
+  ]);
+  assert.deepEqual(reviewLimitOptions(choices, null, 5, false)[4], [
+    "none",
+    "No limit",
+  ]);
+  // A cap set before #631 (1 to 9) stays shown until changed.
+  assert.deepEqual(
+    reviewLimitOptions(choices, 4, 5, true).map(([value]) => value),
+    ["3", "4", "5", "7", "10", "none"],
+  );
 });

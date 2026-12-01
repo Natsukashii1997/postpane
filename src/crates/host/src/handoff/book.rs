@@ -44,7 +44,7 @@ mod unsure;
 #[cfg(test)]
 pub use chain::chain_id;
 pub use doer::{by_doer, codex_began, codex_turn};
-pub use gate::{Gate, Notice, LIMIT, LIMIT_MAX};
+pub use gate::{Gate, Notice, CHOICES, LIMIT, UNLIMITED};
 pub use gate_io::{
     archive, archived, head_in, review_limit, same_commit, set_review_limit, slim_kept,
 };

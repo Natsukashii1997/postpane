@@ -192,8 +192,12 @@ impl Book {
         } else {
             ""
         };
-        let mut note =
-            format!("\n\n---\n【驿窗附注】这是本次授权周期第 {round} 轮（上限 {cap} 轮{last}）");
+        let cap = if handoff.capped() {
+            format!("上限 {cap} 轮{last}")
+        } else {
+            "不限轮数".to_string()
+        };
+        let mut note = format!("\n\n---\n【驿窗附注】这是本次授权周期第 {round} 轮（{cap}）");
         if let Some(chain) = &handoff.gate.chain {
             note.push_str(&format!(
                 "，审查链 {chain} 累计第 {} 轮",

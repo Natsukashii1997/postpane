@@ -16,8 +16,10 @@ import {
   handoffFor,
   progressLine,
   round,
+  roundText,
   stamp,
   timeline,
+  UNLIMITED,
 } from "../src/alerts/handoff-card.ts";
 import { paperOf } from "../src/paper.ts";
 
@@ -465,6 +467,34 @@ test("a relay's reply is framed with its round and ChatGPT's verdict", () => {
   });
   assert.equal(relayLegend(silent, true).verdict, "未写结论");
   assert.equal(relayLegend(silent, true).missing, true);
+});
+
+test("no limit shows the round alone and never a top (#631)", () => {
+  // Owner 2026-12-01: the cap may be 「不限」; the round has no "of".
+  const free = handoff({
+    limit: UNLIMITED,
+    phase: "replied",
+    steps: [
+      step("ask", T + minute),
+      step("reply", T + 2 * minute, { verdict: "revise" }),
+    ],
+  });
+  assert.deepEqual(round(free), { at: 1, of: null });
+  assert.equal(relayLegend(free, true).trip, "Claude ⇄ ChatGPT · 第 1 轮");
+  assert.equal(relayLegend(free, false).trip, "Claude ⇄ ChatGPT · round 1");
+  const again = timeline(free, T + 3 * minute, true).find((row) =>
+    row.title.includes("再审核"),
+  );
+  assert.equal(again?.sub, "不限轮数；写「结论：通过」就停");
+  assert.deepEqual(round(handoff()), { at: 1, of: 2 }, "a cap as before");
+  // The 「接力 n/m」 tags and 「第 n / m 轮」 all go through one place.
+  assert.equal(roundText(round(free)), "1");
+  assert.equal(roundText(round(handoff())), "1/2");
+  assert.equal(roundText(round(handoff()), " / "), "1 / 2");
+  assert.equal(
+    actionTitle("again", true, "Claude", round(free), true),
+    "Claude 改完后送 ChatGPT，第 2 轮",
+  );
 });
 
 test("the relay legend writes in the word ink, a missing verdict in red (#308)", () => {

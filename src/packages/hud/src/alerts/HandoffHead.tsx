@@ -6,7 +6,7 @@ import { PAPER_SEAL, type Paper } from "../paper";
 import type { Inks } from "../permissions/ListCard";
 import type { Tones } from "./HandoffCard";
 import { LeaveRelay } from "./RelayToggle";
-import { autoLabel, round, stamp } from "./handoff-card";
+import { autoLabel, round, roundText, stamp } from "./handoff-card";
 
 export function HandoffHead({
   handoff,
@@ -74,9 +74,12 @@ export function HandoffHead({
           whiteSpace: "nowrap",
         }}
       >
-        {zh ? `第 ${at} / ${of} 轮` : `Round ${at} / ${of}`}
+        {zh
+          ? `第 ${roundText({ at, of }, " / ")} 轮`
+          : `Round ${roundText({ at, of }, " / ")}`}
+        {/* One square a round; no cap, no squares (#631). */}
         <span style={{ display: "inline-flex", gap: 3 }} aria-hidden="true">
-          {Array.from({ length: of }, (_, index) => (
+          {Array.from({ length: of ?? 0 }, (_, index) => (
             <i
               key={index}
               style={{

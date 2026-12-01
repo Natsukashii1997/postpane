@@ -19,6 +19,7 @@ import {
   relayPaused,
   relayHeldBack,
   relayStopped,
+  relayUnlimited,
 } from "./relay-gate.ts";
 
 export interface Scene {
@@ -1057,6 +1058,7 @@ export const SCENES: readonly Scene[] = [
   relayStaleBack,
   relayStaleIdle,
   relayStopOtherKind,
+  relayUnlimited,
   nineRelays,
 ];
 

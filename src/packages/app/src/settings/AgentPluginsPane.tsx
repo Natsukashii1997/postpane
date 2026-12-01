@@ -24,6 +24,7 @@ import {
 import { DetailsSection } from "./agent-plugins/DetailsSection";
 import { HooksSection } from "./agent-plugins/HooksSection";
 import { MessagesSection, ToolsSection } from "./agent-plugins/ToolsSection";
+import { ReviewSection } from "./agent-plugins/ReviewSection";
 import {
   knownClients,
   nativeChatGpt,
@@ -219,6 +220,7 @@ export function AgentPluginsPane({
             t={t}
           />
         </ToolsSection>
+        <ReviewSection t={t} />
         <MessagesSection snapshot={snapshot} action={action} t={t} />
       </Page>
     </Tooltips>

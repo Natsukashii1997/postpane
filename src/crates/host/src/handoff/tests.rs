@@ -317,15 +317,22 @@ fn left_as(lines: &Fake, state: Option<&str>, reason: Option<&str>) {
 /// A desk with a cap of `limit` reviews.
 fn desk_of(limit: u32) -> (tempfile::TempDir, Desk) {
     let (temp, desk) = desk();
-    book::set_review_limit(&temp.path().join("data"), limit).unwrap();
+    cap(&temp.path().join("data"), limit);
     (temp, desk)
+}
+
+/// Writes cap `n` as a cap set before #631 would be (Settings offers only
+/// 3, 5, 7, 10 or no limit now; any 1 to 9 kept still holds).
+fn cap(data: &std::path::Path, n: u32) {
+    agent_hud_runtime::chatgpt::files::set_config(data, "reviewLimit", serde_json::json!(n))
+        .unwrap();
 }
 
 fn desk() -> (tempfile::TempDir, Desk) {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     // The cap these tests were written for: two reviews (#347 made it a setting).
-    book::set_review_limit(&data, 2).unwrap();
+    cap(&data, 2);
     let mut desk = Desk::new(Some(data));
     // The tests' clocks start near 0: trouble from then is not old (#318).
     desk.since = 0;

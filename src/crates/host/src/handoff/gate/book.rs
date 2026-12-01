@@ -16,8 +16,12 @@ pub use reading::{Reading, Waited};
 
 /// Reviews one leave of the person's gives, unless set otherwise.
 pub const LIMIT: u32 = 5;
-/// The most the setting takes (owner 2026-11-19, #409: 1 to 9, five unless set).
-pub const LIMIT_MAX: u32 = 9;
+/// No cap: reviews go on until one passes or the person speaks up.
+pub const UNLIMITED: u32 = u32::MAX;
+/// The choices Settings' 「跨AI审核轮数上限」 offers (owner 2026-12-01, #631:
+/// 3, 5, 7, 10 or no limit; five unless set). A cap set before, 1 to 9, still
+/// holds until changed.
+pub const CHOICES: [u32; 5] = [3, 5, 7, 10, UNLIMITED];
 
 /// What the gate keeps on a handoff, beside the rest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,10 @@ impl Handoff {
     /// The review chain's reviews so far, this handoff's included; never reset.
     pub fn total(&self) -> u32 {
         self.gate.chain_carried + reviewed(&self.steps)
+    }
+    /// Its reviews have a cap: the person did not choose 「不限」 (#631).
+    pub fn capped(&self) -> bool {
+        self.budget() != UNLIMITED
     }
     /// No review is left for it: another needs the person's leave.
     pub fn spent(&self) -> bool {
@@ -314,6 +322,32 @@ mod tests {
     }
 
     #[test]
+    fn no_limit_reviews_on_until_a_pass() {
+        // 「不限」 (owner 2026-12-01, #631): never the top, never a last round.
+        let mut book = Book::default();
+        let id = open(&mut book, "s1", None, None);
+        assert!(book.set_limit(&id, UNLIMITED));
+        for n in 1..=12 {
+            round(&mut book, &id, "s1", FIX, n);
+            let kept = book.get(&id).unwrap();
+            assert_eq!(kept.next(), Some(Next::Back), "round {n}");
+            assert!(!kept.capped() && !kept.spent() && !kept.last_round_next());
+        }
+        let note = book.carry(&id, &|_, _| None);
+        assert!(note.contains("第 13 轮（不限轮数）"), "{note}");
+        round(&mut book, &id, "s1", "审查出口：通过\n结论：通过", 13);
+        assert_eq!(book.get(&id).unwrap().next(), Some(Next::Pass));
+        // A cap shows as before.
+        let mut book = Book::default();
+        let id = open(&mut book, "s2", None, None);
+        round(&mut book, &id, "s2", FIX, 1);
+        assert!(book.get(&id).unwrap().capped());
+        assert!(book
+            .carry(&id, &|_, _| None)
+            .contains("第 2 轮（上限 5 轮）"));
+    }
+
+    #[test]
     fn a_chain_counts_on_across_pull_requests_and_never_resets() {
         let mut book = Book::default();
         let first = open(&mut book, "s1", Some("a/b#1"), None);
@@ -404,11 +438,27 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path();
         assert_eq!(review_limit(data), LIMIT);
-        // 1 to 9, five unless set (owner 2026-11-19, #409: 「后台可以调 1 到 9 轮，默认 5」).
+        // 3, 5, 7, 10 or no limit, five unless set (owner 2026-12-01, #631).
         assert_eq!(LIMIT, 5);
-        assert_eq!(set_review_limit(data, 9), Ok(9));
-        assert_eq!(review_limit(data), 9);
-        assert!(set_review_limit(data, 0).is_err() && set_review_limit(data, 10).is_err());
+        assert_eq!(set_review_limit(data, 10), Ok(10));
+        assert_eq!(review_limit(data), 10);
+        for refused in [0, 1, 4, 9, 11] {
+            assert!(set_review_limit(data, refused).is_err(), "{refused}");
+        }
+        assert_eq!(set_review_limit(data, UNLIMITED), Ok(UNLIMITED));
+        assert_eq!(review_limit(data), UNLIMITED);
+        assert_eq!(
+            agent_hud_runtime::chatgpt::files::config(data)["reviewLimit"],
+            serde_json::Value::Null,
+            "no limit is null"
+        );
+        // A cap set before #631 (1 to 9) holds until changed.
+        agent_hud_runtime::chatgpt::files::set_config(data, "reviewLimit", serde_json::json!(4))
+            .unwrap();
+        assert_eq!(review_limit(data), 4);
+        agent_hud_runtime::chatgpt::files::set_config(data, "reviewLimit", serde_json::json!(12))
+            .unwrap();
+        assert_eq!(review_limit(data), LIMIT, "a cap no one could set");
         assert_eq!(set_review_limit(data, 3), Ok(3));
         set_project(data, "").unwrap();
         assert_eq!(review_limit(data), 3, "setting the project keeps the cap");
