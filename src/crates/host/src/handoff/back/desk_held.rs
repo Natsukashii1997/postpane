@@ -3,7 +3,7 @@
 //! same (#410): it used to wait on the sidebar for the person's 「转回」
 //! while the session that asked waited on unaware.
 use super::{Desk, Lines, Unsent, CLAUDE};
-use crate::handoff::book::{by_doer, Handoff, StepKind};
+use crate::handoff::book::{by_doer, Book, Handoff, StepKind};
 use agent_hud_runtime::l10n;
 
 impl Desk {
@@ -19,6 +19,7 @@ impl Desk {
         kind: StepKind,
         text: &str,
         auto: bool,
+        must_save: bool,
         now: i64,
     ) -> Result<bool, String> {
         let id = handoff.id.as_str();
@@ -42,12 +43,22 @@ impl Desk {
             if let Err(Unsent::Failed(_)) = lines.queue(doer, session, &prompt, text) {
                 return Err(error);
             }
-            self.change(|book| {
+            let change = |book: &mut Book| {
                 book.returned(id, kind, text, &prompt, auto, now) && book.queued(id, now)
-            });
+            };
+            if must_save {
+                self.change_saved_after_send(change, crate::handoff::guard::not_saved_after_send)?;
+            } else {
+                self.change(change);
+            }
             return Ok(true);
         }
-        self.change(|book| book.returned(id, kind, text, &prompt, auto, now));
+        let change = |book: &mut Book| book.returned(id, kind, text, &prompt, auto, now);
+        if must_save {
+            self.change_saved_after_send(change, crate::handoff::guard::not_saved_after_send)?;
+        } else {
+            self.change(change);
+        }
         Ok(true)
     }
     /// An answer in while the auto round trip is off goes back all the same
@@ -62,7 +73,7 @@ impl Desk {
             return false;
         };
         let (text, _) = self.back_words(lines, &handoff, &reply, true);
-        match self.hand_back(lines, &handoff, StepKind::Back, &text, true, now) {
+        match self.hand_back(lines, &handoff, StepKind::Back, &text, true, false, now) {
             Ok(went) => went,
             Err(error) => {
                 let why = by_doer(&held_back_failed(&error), handoff.doer.as_deref());

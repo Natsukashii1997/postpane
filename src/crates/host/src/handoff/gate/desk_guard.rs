@@ -212,6 +212,22 @@ pub(super) fn not_kept(error: &str) -> String {
         &format!("PostPane could not keep this review on disk ({error}); nothing was sent. Send again later"),
     )
 }
+
+/// A user asked for a change that could not be saved.
+pub(super) fn not_saved(error: &str) -> String {
+    l10n::text(
+        &format!("驿窗没能把这次接力状态存到磁盘，操作没有生效，请稍后再试（{error}）"),
+        &format!("PostPane could not save this handoff to disk, so the change did not take effect. Try again later ({error})"),
+    )
+}
+
+/// The message may have gone out, but its delivery could not be saved.
+pub(super) fn not_saved_after_send(error: &str) -> String {
+    l10n::text(
+        &format!("这段话可能已经转回会话，但驿窗没能把接力状态存到磁盘。请先查看接力卡，确认后再操作（{error}）"),
+        &format!("The words may have gone back to the session, but PostPane could not save the handoff state. Check the handoff card before acting again ({error})"),
+    )
+}
 /// What a restart says of words pending (L3 P1-10), in the language
 /// stored (Core does not follow the setting yet then).
 pub(super) fn pending_at_restart(chinese: bool) -> String {
