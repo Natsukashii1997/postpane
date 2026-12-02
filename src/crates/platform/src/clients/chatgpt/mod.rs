@@ -167,6 +167,10 @@ pub(crate) struct Shared {
     data: PathBuf,
     state: Mutex<State>,
     listening: listening::Listening,
+    /// Held through each message heard (#444 review P1-02): a reconnect
+    /// starts a new reader before the old one is done, and a message the old
+    /// one already took is told before the new one's answers wake a sender.
+    order: Mutex<()>,
 }
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -181,6 +185,7 @@ impl Shared {
                 ..State::default()
             }),
             listening: listening::Listening::default(),
+            order: Mutex::default(),
         }
     }
     fn tell(&self, message: &Value) {
@@ -224,6 +229,7 @@ impl Shared {
         state.pending.clear();
     }
     pub(crate) fn inbound(&self, id: u64, message: Value) {
+        let _order = self.order.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.lock();
         if !state.connection.as_ref().is_some_and(|c| c.id == id) {
             return;
@@ -232,23 +238,17 @@ impl Shared {
         match message["type"].as_str() {
             Some("hello") => state.hello = version::hello(&message),
             Some("tabs") => state.tabs = message["conversations"].clone(),
-            Some("turn") if message["phase"] == "start" => {
+            Some("turn") if message["phase"] == "start" || message["phase"] == "complete" => {
                 let watched = watched_entry(&state.watched, &message);
                 drop(state);
-                if let Some(event) = started(&message, watched.as_ref(), now_ms()) {
-                    if let Err(error) = crate::hooks::record_event(&self.data, &event) {
-                        agent_hud_core::note!("ChatGPT turn start could not be recorded: {error}");
-                    }
-                }
-                self.tell(&message);
-            }
-            Some("turn") if message["phase"] == "complete" => {
-                let watched = watched_entry(&state.watched, &message);
-                drop(state);
-                if let Some(event) = completion(&message, watched.as_ref(), now_ms()) {
-                    if let Err(error) = crate::hooks::record_event(&self.data, &event) {
-                        agent_hud_core::note!("ChatGPT reply could not be recorded: {error}");
-                    }
+                let (event, what) = if message["phase"] == "start" {
+                    (started(&message, watched.as_ref(), now_ms()), "turn start")
+                } else {
+                    (completion(&message, watched.as_ref(), now_ms()), "reply")
+                };
+                if let Some(Err(error)) = event.map(|e| crate::hooks::record_event(&self.data, &e))
+                {
+                    agent_hud_core::note!("ChatGPT {what} could not be recorded: {error}");
                 }
                 self.tell(&message);
             }

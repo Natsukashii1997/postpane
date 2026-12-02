@@ -444,9 +444,11 @@ impl Desk {
         Arc::clone(&self.listener_progress)
     }
 
-    /// Whether the listener booked every extension message already queued.
+    /// Whether the listener booked every extension message already queued:
+    /// 15 seconds, as a send's word is waited for; tests wait 2.
     pub(in crate::handoff) fn wait_for_listener(&self) -> bool {
-        self.listener_progress.wait(Duration::from_secs(15))
+        let secs = if cfg!(test) { 2 } else { 15 };
+        self.listener_progress.wait(Duration::from_secs(secs))
     }
     /// Changes and saves only when the result says the book changed.
     fn change_saved_if<R>(
@@ -1014,10 +1016,7 @@ impl Desk {
             }
         };
         if !self.wait_for_listener() {
-            let error = l10n::text(
-                "等待较早的插件消息记账超时",
-                "Timed out waiting for earlier extension messages to be recorded",
-            );
+            let error = guard::listener_behind();
             self.change(|book| {
                 book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
             });
@@ -1062,20 +1061,26 @@ impl Desk {
             let sent = book::tagged(&request, brief);
             // Taken out first: the book is not held while words go (#598).
             let named = self.lock().get(id).and_then(|h| h.named.clone());
+            let into_named = named.is_some();
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
                 None => lines.open(&sent, project, &title, &request),
             };
+            // Earlier word still being booked past the wait (#444): an opened
+            // one fails, and its late 「opened」 binds it (`opened_late`); words
+            // sent into a named conversation went in all the same, and no late
+            // word would bind them (review P1-01), so it binds, not confirmed.
+            let behind = opened.is_ok() && !self.wait_for_listener();
             let opened = match opened {
-                Ok(_) if !self.wait_for_listener() => Err(l10n::text(
-                    "等待较早的插件消息记账超时",
-                    "Timed out waiting for earlier extension messages to be recorded",
-                )),
+                Ok(_) if behind && !into_named => Err(guard::listener_behind()),
                 result => result,
             };
             self.change(|book| match &opened {
                 Ok((conversation, asked_id)) => {
-                    book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref())
+                    let bound = book.opened(id, conversation, now())
+                        | book.asked_as(id, asked_id.as_deref());
+                    bound
+                        | (behind && book.unconfirmed(id, &guard::send_unconfirmed(), true, now()))
                 }
                 Err(error) => book.failed(id, error, now()),
             });

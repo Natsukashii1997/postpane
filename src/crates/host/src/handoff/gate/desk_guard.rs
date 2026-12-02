@@ -95,6 +95,14 @@ pub(super) fn back_not_done() -> String {
         "Not sent back: PostPane is sending this answer; check the card shortly, and try again if it has not gone.",
     )
 }
+/// Earlier word from the extension was still being booked, past the wait,
+/// when words went (#444): what they found is not known to be current.
+pub(super) fn listener_behind() -> String {
+    l10n::text(
+        "等待较早的插件消息记账超时",
+        "Timed out waiting for earlier extension messages to be recorded",
+    )
+}
 /// A review sent and not known to have gone in (L3 P1-10).
 pub(super) fn unconfirmed() -> String {
     l10n::text(

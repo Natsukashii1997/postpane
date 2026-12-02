@@ -548,3 +548,58 @@ fn a_thinking_review_from_a_subfolder_goes_into_the_conversation_named() {
     assert_eq!((last.0.as_str(), last.1.as_str()), ("send", "c-mine"));
     assert_eq!(opens(), before, "nothing opened");
 }
+
+/// Earlier word from the extension still being booked when the first brief
+/// went into the named conversation (#444 review P1-01): it went in all the
+/// same, and no late word would bind it, so it is bound, not failed, and
+/// left to the person as never known to have gone in; its answer is taken.
+#[test]
+fn a_first_brief_into_a_named_conversation_binds_when_earlier_word_is_still_booked() {
+    use super::super::driver::hearing;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let (entered, enters) = channel();
+    let (go, release) = channel::<()>();
+    let release = Mutex::new(release);
+    let hear = hearing(
+        desk.listener_progress(),
+        move |_| {
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv().unwrap();
+            false
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
+    enters
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the earlier word is being booked");
+    let Started::Opening { handoff, project } =
+        into(&desk, &lines, "s1", "c-mine", "规划全文", 1).unwrap()
+    else {
+        panic!("it starts as an opening one does");
+    };
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "规划全文", project.as_deref(), || 2)
+            .unwrap(),
+        "c-mine"
+    );
+    let bound = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert_eq!(bound.status, Status::Open);
+    assert_eq!(bound.chatgpt_conversation.as_deref(), Some("c-mine"));
+    assert_eq!(
+        bound.steps.last().and_then(|s| s.cause),
+        Some(crate::handoff::book::Cause::Unconfirmed)
+    );
+    go.send(()).unwrap();
+    drop(hear);
+    desk.observe(
+        &answered("c-mine", "看过了\n评审出口：继续深化\n结论：需修改"),
+        3,
+    );
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Replied);
+}
