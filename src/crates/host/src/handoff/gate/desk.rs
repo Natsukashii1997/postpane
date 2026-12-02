@@ -132,11 +132,7 @@ impl Desk {
             }
             Ok(_) => self.change(|book| {
                 if book.mending_gave_up(id, &request) {
-                    let error = l10n::text(
-                        "等待较早的插件消息记账超时",
-                        "Timed out waiting for earlier extension messages to be recorded",
-                    );
-                    book.trouble(id, &error, now);
+                    book.trouble(id, &super::guard::listener_behind(), now);
                     book.unconfirmed(id, &super::guard::send_unconfirmed(), true, now);
                 }
                 true

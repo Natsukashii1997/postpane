@@ -608,3 +608,58 @@ fn a_new_connection_has_no_version_until_it_says_hello() {
     );
     assert_eq!(shared.status()["extensionVersion"], "0.2.5");
 }
+
+/// A reconnect starts a new reader before the old one is done (#444 review
+/// P1-02): a message the old reader already took is told before the new
+/// connection's word that words went in wakes their sender, so a sender's
+/// wait for what came before cannot miss it.
+#[test]
+fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::new(temp.path().join("data")));
+    let (entered, enters) = mpsc::channel();
+    let (go, release) = mpsc::channel::<()>();
+    let release = Mutex::new(release);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    shared.listening.listen(Arc::new(move |message: &Value| {
+        heard.lock().unwrap().push(message["type"].clone());
+        if message["type"] == "turn" {
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv().unwrap();
+        }
+    }));
+    let old = shared.attach(Box::new(Sink));
+    let reading = shared.clone();
+    let old_reader = std::thread::spawn(move || {
+        reading.inbound(
+            old,
+            json!({"type":"turn","phase":"stopped","conversation":"c1"}),
+        );
+    });
+    enters
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the old reader is telling its message");
+    let new = shared.attach(Box::new(Sink));
+    let (sender, answers) = mpsc::channel();
+    shared.lock().pending.insert("r1".into(), sender);
+    let reading = shared.clone();
+    let new_reader = std::thread::spawn(move || {
+        reading.inbound(new, json!({"type":"sent","requestId":"r1","ok":true}));
+    });
+    assert!(
+        answers.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the sender is not woken while the old reader's message is still being told"
+    );
+    go.send(()).unwrap();
+    assert_eq!(
+        answers.recv_timeout(Duration::from_secs(2)).unwrap()["requestId"],
+        "r1"
+    );
+    old_reader.join().unwrap();
+    new_reader.join().unwrap();
+    assert_eq!(
+        told.lock().unwrap().as_slice(),
+        [json!("turn"), json!("sent")]
+    );
+}
