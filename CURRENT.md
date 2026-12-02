@@ -15,7 +15,7 @@
 - 截图：无（见上）。
 - 发布与回读：`install.sh 631-menu-words --takeover`（接管的是上一轮自己装的 `834d506edfe1`，#638 已合并）：产物 `7deacc10ade4` / 已装 `7deacc10ade4`，签名一致，侧栏在动；装前装后差异落在侧栏重启后刚弹出的两条等待小条和小人上，本轮没动侧栏。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-02-631-menu-words/PostPane-834d506edfe1.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 与授权不一致之处：无。
-- 已登记 DECIDED.md。
+- 已登记 DECIDED.md；合并装机后常浩 2026-12-02 回「验收」，登记行已补提交号和验收。
 - skill 进化：无。
 - 本轮新坑：无。
 
