@@ -634,7 +634,8 @@ fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
     let old_reader = std::thread::spawn(move || {
         reading.inbound(
             old,
-            json!({"type":"turn","phase":"stopped","conversation":"c1"}),
+            // A finished turn: recorded as an event first, then told.
+            json!({"type":"turn","phase":"complete","conversation":"68a1","prompt":"问","reply":"答","messageId":"m1","at":1_792_470_000_000_i64}),
         );
     });
     enters
