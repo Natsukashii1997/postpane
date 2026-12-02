@@ -18,10 +18,7 @@ impl AgentMessages {
         // and words sent after it moved into the desktop app run on that same
         // command line again (L-98); the background runs' own check (#622).
         if crate::claude_wake::ready().is_err() {
-            return Err(agent_hud_runtime::l10n::text(
-                "本机 Claude Code 命令行没登录（或登录已过期）；在终端带上代理跑 claude auth login 重新登录（不带代理时浏览器显示成功、命令行仍没登上）",
-                "Claude Code's command line on this Mac is signed out; run claude auth login in a terminal",
-            ));
+            return Err(signed_out_message());
         }
         let snapshot = self.snapshot()?;
         let sessions = snapshot["sessions"].as_array().cloned().unwrap_or_default();
@@ -51,15 +48,43 @@ impl AgentMessages {
             .clone()
             .filter(|_| receipt.state == "started")
             .ok_or_else(|| {
-                receipt
+                let reason = receipt
                     .reason
                     .clone()
-                    .unwrap_or_else(|| receipt.state.clone())
+                    .unwrap_or_else(|| receipt.state.clone());
+                start_failure(reason)
             })?;
         own.handoffs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .follow(&own.starts, &receipt, own.clients.waits_for(&session));
         Ok(session)
+    }
+}
+
+fn signed_out_message() -> String {
+    agent_hud_runtime::l10n::text(
+        "本机 Claude Code 命令行没登录（或登录已过期）；在终端带上代理跑 claude auth login 重新登录（不带代理时浏览器显示成功、命令行仍没登上）",
+        "Claude Code's command line on this Mac is signed out; run claude auth login in a terminal",
+    )
+}
+
+fn start_failure(reason: String) -> String {
+    if crate::claude_wake::signed_out(&reason) {
+        signed_out_message()
+    } else {
+        reason
+    }
+}
+
+#[cfg(test)]
+mod signed_out_tests {
+    use super::start_failure;
+
+    #[test]
+    fn an_expired_login_during_start_gets_the_handoff_card_instruction() {
+        let told = start_failure("Login expired · Please run /login".into());
+        assert!(told.contains("claude auth login in a terminal"));
+        assert!(!told.contains("automatic round trip stopped"));
     }
 }

@@ -153,9 +153,19 @@ pub(crate) fn signed_out(error: &str) -> bool {
         "Not logged in",
         "OAuth session expired",
         "Invalid API key",
+        "Login expired",
+        "Please run /login",
     ]
     .iter()
     .any(|sign| error.contains(sign))
+}
+
+/// The handoff stop shown when Claude Code cannot refresh its login.
+pub(crate) fn handoff_signed_out_halt() -> String {
+    l10n::text(
+        "后台续接时本机 Claude Code 命令行没登录，意见没送到，自动往返停下，交还常浩；在终端带上代理跑 claude auth login 重新登录",
+        "Claude Code's command line was signed out when run in the background, so the answer did not go in; left to you. Run claude auth login in a terminal",
+    )
 }
 
 /// `claude -p --resume`, in the session's permission mode, model and effort.
