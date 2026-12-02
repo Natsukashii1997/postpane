@@ -635,7 +635,7 @@ fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
         reading.inbound(
             old,
             // A finished turn: recorded as an event first, then told.
-            json!({"type":"turn","phase":"complete","conversation":"68a1","prompt":"问","reply":"答","messageId":"m1","at":1_792_470_000_000_i64}),
+            json!({"type":"turn","phase":"complete","conversation":"68a1","prompt":"问","reply":"答","messageId":"m1","at":now_ms()}),
         );
     });
     enters
@@ -659,8 +659,40 @@ fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
     );
     old_reader.join().unwrap();
     new_reader.join().unwrap();
+    // The old turn went through `record_event` before it was told.
+    let inbox = temp.path().join("data/hooks/inbox");
+    assert_eq!(std::fs::read_dir(inbox).unwrap().count(), 1);
     assert_eq!(
         told.lock().unwrap().as_slice(),
         [json!("turn"), json!("sent")]
     );
+}
+
+/// The order is held from the moment a message is heard (#444 review round
+/// 3, P2-01): while one is anywhere in being heard, its event being
+/// recorded included, a newer connection's word cannot wake its sender. Were
+/// the hold taken later (after the record, before telling), this fails.
+#[test]
+fn a_message_being_heard_holds_back_a_newer_connections_word_from_its_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::new(temp.path().join("data")));
+    let new = shared.attach(Box::new(Sink));
+    let (sender, answers) = mpsc::channel();
+    shared.lock().pending.insert("r1".into(), sender);
+    // As an old reader holds it from the start of its message to the end.
+    let held = shared.order.lock().unwrap();
+    let reading = shared.clone();
+    let new_reader = std::thread::spawn(move || {
+        reading.inbound(new, json!({"type":"sent","requestId":"r1","ok":true}));
+    });
+    assert!(
+        answers.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the sender is not woken while an earlier message is being heard"
+    );
+    drop(held);
+    assert_eq!(
+        answers.recv_timeout(Duration::from_secs(2)).unwrap()["requestId"],
+        "r1"
+    );
+    new_reader.join().unwrap();
 }
