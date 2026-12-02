@@ -23,8 +23,7 @@ import type { GlowEffect, GlowStyle } from "./HUDGlow";
 import type { UsageStyle } from "./usage-meter/arcs";
 import { isBusy } from "./stale.ts";
 import { peekWork, type PeekWork } from "./workspace.ts";
-import { placeOf } from "./places.ts";
-import type { Doer } from "./alerts/handoff-doer.ts";
+import { markRelayEnd, placeOf } from "./places.ts";
 import {
   moneyAmount,
   snapshotLanguage,
@@ -181,10 +180,9 @@ export function vendorsFromSnapshot(
       key === vendorKey("chatgpt") && !quotas.length
         ? chatgptDesk(snapshot, now, snapshotLanguage(snapshot) === "zh")
         : undefined;
-    const role = placeOf(key).relay;
     const relay = relayStamps(
       snapshot,
-      role === "reviewer" ? "chatgpt" : role === "doer" ? (key as Doer) : null,
+      markRelayEnd(snapshot, name),
       now,
       desk?.pressing,
     );

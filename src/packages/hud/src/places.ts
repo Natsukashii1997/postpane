@@ -1,4 +1,5 @@
 import type { RelayLaunch, Snapshot } from "@agent-hud/protocol";
+import { sourcesForMark } from "./resting-agents.ts";
 
 /** What a place can do (ADR-0001 「工作场所契约」, #640). Every part of the
  * sidebar reads a difference between places from this table, never from a
@@ -87,6 +88,26 @@ export const WORKPLACES: readonly string[] = Object.keys(TABLE).filter(
 /** The places' source ids, each with its table row. */
 export const PLACES: ReadonlyArray<readonly [string, Place]> =
   Object.entries(TABLE);
+
+/** Where a mark's relay stamps go, by the sources behind it (PP641-P2-01):
+ * ChatGPT's review stamp for the reviewer, a doer's own, none for a mark
+ * whose sources take no part. Order does not matter: a real doer among
+ * look-alikes (`codex-cli` beside `codex`) still answers. */
+export function relayEnd(
+  sources: readonly string[],
+): "chatgpt" | "claude" | "codex" | null {
+  const ids = sources.map(placeId);
+  if (ids.some((id) => placeOf(id).relay === "reviewer")) return "chatgpt";
+  const doer = ids.find((id) => placeOf(id).relay === "doer");
+  return doer === "claude" || doer === "codex" ? doer : null;
+}
+
+/** A stub's relay end: by `name`, the source its mark was listed by, and
+ * every provider sharing that mark. */
+export const markRelayEnd = (
+  snapshot: Pick<Snapshot, "providers">,
+  name: string,
+) => relayEnd([name, ...sourcesForMark(snapshot, name)]);
 
 /** A swipe still waiting on a doer's session (#282): Claude Code's or a
  * Codex thread's, matched by its doer and the session's id together

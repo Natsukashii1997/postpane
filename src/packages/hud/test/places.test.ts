@@ -136,3 +136,29 @@ test("a swipe waiting is matched by its doer and session together", () => {
   assert.equal(launchFor(old, { source: "claude", id: "s" })?.session, "s");
   assert.equal(launchFor(old, { source: "codex", id: "s" }), undefined);
 });
+
+// PP641-P2-01 (round 2): a mark's relay stamp follows the sources behind it,
+// not the mark. Only codex-cli under Codex's mark: no stamp; codex there too,
+// in either order: Codex's.
+test("a mark's relay end is the real doer or reviewer behind it, whatever the order", async () => {
+  const { relayEnd } = await import("../src/places.ts");
+  assert.equal(relayEnd(["codex-cli"]), null);
+  assert.equal(relayEnd(["claude-code"]), null);
+  assert.equal(relayEnd(["codex-cli", "codex"]), "codex");
+  assert.equal(relayEnd(["codex", "codex-cli"]), "codex");
+  assert.equal(relayEnd(["claude"]), "claude");
+  assert.equal(relayEnd(["chatgpt"]), "chatgpt");
+  assert.equal(relayEnd(["antigravity"]), null);
+});
+
+test("a stub's relay end reads every provider under its mark", async () => {
+  const { markRelayEnd } = await import("../src/places.ts");
+  const providers = (...ids: string[]) =>
+    ({ providers: ids.map((id) => ({ id })) }) as never;
+  assert.equal(markRelayEnd(providers("claude-code"), "claude-code"), null);
+  assert.equal(
+    markRelayEnd(providers("claude-code", "claude"), "claude-code"),
+    "claude",
+  );
+  assert.equal(markRelayEnd(providers("chatgpt"), "chatgpt"), "chatgpt");
+});
