@@ -11,9 +11,10 @@
   - 改变了已有行为：只有上面这一处：Codex 会话左滑发起接力后，行上也会显示等待状态（修 bug，回到 #282 原意）。
   - 和梳理时说法不一致：梳理时说「后端七份名单合成一张」，细看后那七份管的是不同的事（谁能收互发消息、谁有完成钩子、各系统能力、开新会话入口），合成一张会把不同概念搅在一起；改为侧栏显示只从这一张表读，后端名单不动。审计里「`mark-director.ts` 只剩测试在用」不准（`HUDScene`、`HUDMarkStrip` 在用），不动。
 - 审查返修（ChatGPT 第 1 轮「返修」，审查链 `r1a23431e23d04`）：PP641-P2-01 能力表改成只认来源原名（另认 ChatGPT 图标键 `openai` 和面板显示名「Claude」这类大小写），`codex-cli`、`claude-code` 这类只共用图标的来源不再拿到左滑接力入口（后端只收 claude、codex）；PP641-P3-01（待决策，我按推荐做了轻的一半）：快照里的左滑记录带上发起方 `doer`（`handoff.rs` 投影、协议 `RelayLaunch.doer`），前端按「发起方 + 会话」一起认，旧记录没有发起方算 Claude；后端存储键仍只按会话编号（UUID，撞号可忽略），没改。第 2 轮「返修」：PP641-P2-01 还剩 `model.ts` 票根接力印章用图标归一后的家名判断，改成 `places.ts` 的 `relayEnd` 看这个图标背后实际有哪些来源（只有 `claude-code`/`codex-cli` 不盖印章，和真 Claude/Codex 并存时不论顺序都按真的盖）；PP641-P3-01 后端残余风险（会话编号 UUID 撞号）由我按推荐定为接受、不改存储键（见收尾「代你定了什么」）；按回信提醒变基到最新 main（`5923bb0`），交接冲突两节都留。
-- 测试：新测试 `hud/test/places.test.ts` 9 条（返修加 2 条，先跑红在 `red-pp641.txt`），首轮 7 条先跑红（模块不存在，`evidence/2026-12-02-640-five-places/red-places.txt`）再实现；`handoff/tests/swipes.rs` 补投影带发起方两句断言；契约测试回执停留表补 Antigravity。返修后 `pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 596`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`，Rust 各套 0 failed）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
+- 第 3 轮「返修」：PP641-P2-01 上一版把图标下所有提供方都算进来，可快照里 Claude、Codex 的正式条目不管装没装都在，只有 `claude-code` 时仍会盖 Claude 的印章；`markRelayEnd` 改成只算已检测到、已启用的提供方，测试按真实快照形状重写（先跑红在 `red-pp641-r3.txt`）；PP641-P3-01 审查方按已明确的决策关闭；PP641-P3-02 交接和 PR 描述里的测试数、截图说明对齐（本行和下面两行）。
+- 测试：新测试 `hud/test/places.test.ts` 共 11 条（首轮 7 条、第 1 轮返修 2 条、第 2 轮 1 条、第 3 轮重写 1 条，各轮先跑红），首轮 7 条先跑红（模块不存在，`evidence/2026-12-02-640-five-places/red-places.txt`）再实现；`handoff/tests/swipes.rs` 补投影带发起方两句断言；契约测试回执停留表补 Antigravity。第 3 轮返修后 `pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`，Rust 各套 0 failed）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
 - 验证：只在单元测试里验（替身通过）；界面除 Codex 左滑等待外不变。
-- 截图：无（界面不变）。
+- 截图：无。界面只有 Codex 左滑等待这一处变化，只在单元测试里验过，没截图；装机后随第 3 批五家截图一起看。
 - 发布与回读：未发布，和第 2 批一起从 main 打包装机。
 - 与授权不一致之处：见上「和梳理时说法不一致」。
 - 主线：#640 五家展示统一｜✅ 第 1 批（本节）▶ 第 2 批 ⏳ 第 3 批 ⏳ 第 4 批。
