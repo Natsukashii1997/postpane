@@ -10,7 +10,8 @@
   - 我顺手改的：`panel/CardRunning.tsx`、`panel/PlaceRows.tsx` 原来只给 Claude 会话显示左滑发起后的「排队中」，Codex 左滑（#282）也有记录却不显示，改成两家都显示（`places.ts` 的 `launchFor`）。
   - 改变了已有行为：只有上面这一处：Codex 会话左滑发起接力后，行上也会显示等待状态（修 bug，回到 #282 原意）。
   - 和梳理时说法不一致：梳理时说「后端七份名单合成一张」，细看后那七份管的是不同的事（谁能收互发消息、谁有完成钩子、各系统能力、开新会话入口），合成一张会把不同概念搅在一起；改为侧栏显示只从这一张表读，后端名单不动。审计里「`mark-director.ts` 只剩测试在用」不准（`HUDScene`、`HUDMarkStrip` 在用），不动。
-- 测试：新测试 `hud/test/places.test.ts` 7 条，先跑红（模块不存在，`evidence/2026-12-02-640-five-places/red-places.txt`）再实现；契约测试回执停留表补 Antigravity。`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 594`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`，Rust 各套 0 failed）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
+- 审查返修（ChatGPT 第 1 轮「返修」，审查链 `r1a23431e23d04`）：PP641-P2-01 能力表改成只认来源原名（另认 ChatGPT 图标键 `openai` 和面板显示名「Claude」这类大小写），`codex-cli`、`claude-code` 这类只共用图标的来源不再拿到左滑接力入口（后端只收 claude、codex）；PP641-P3-01（待决策，我按推荐做了轻的一半）：快照里的左滑记录带上发起方 `doer`（`handoff.rs` 投影、协议 `RelayLaunch.doer`），前端按「发起方 + 会话」一起认，旧记录没有发起方算 Claude；后端存储键仍只按会话编号（UUID，撞号可忽略），没改。
+- 测试：新测试 `hud/test/places.test.ts` 9 条（返修加 2 条，先跑红在 `red-pp641.txt`），首轮 7 条先跑红（模块不存在，`evidence/2026-12-02-640-five-places/red-places.txt`）再实现；`handoff/tests/swipes.rs` 补投影带发起方两句断言；契约测试回执停留表补 Antigravity。返修后 `pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 596`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`，Rust 各套 0 failed）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
 - 验证：只在单元测试里验（替身通过）；界面除 Codex 左滑等待外不变。
 - 截图：无（界面不变）。
 - 发布与回读：未发布，和第 2 批一起从 main 打包装机。

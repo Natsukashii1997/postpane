@@ -33,6 +33,7 @@ fn a_swipe_is_done_only_by_the_handoff_that_names_it() {
     assert!(!desk.launch_relayed("s1", "L-other", 11));
     assert!(!desk.launch_relayed("s2", &code, 11), "another session's");
     assert_eq!(desk.launch_projection(&lines, 11)[0]["state"], "started");
+    assert_eq!(desk.launch_projection(&lines, 11)[0]["doer"], "claude");
     desk.observe(
         &turn("complete", "2. 还差\n审查出口：返修\n结论：需修改"),
         11,
@@ -129,6 +130,8 @@ fn a_swipe_on_a_codex_thread_goes_into_its_queue() {
     assert_eq!(left.doer.as_deref(), Some(CODEX));
     assert_eq!(left.id, left.code);
     drop(launches);
+    // The sidebar reads whose swipe it is with the session (PP641-P3-01).
+    assert_eq!(desk.launch_projection(&lines, 1)[0]["doer"], "codex");
     // Still waiting in the queue: the same swipe leaves nothing more.
     assert_eq!(
         launch(&desk, &lines, CODEX, "t1", "review", 2).unwrap(),

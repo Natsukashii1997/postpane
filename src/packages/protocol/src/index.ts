@@ -880,6 +880,9 @@ export interface Snapshot {
 /** A swipe's words for a Claude Code session, as the plugin has them. */
 export interface RelayLaunch {
   session: string;
+  /** Whose session: Claude Code's or a Codex thread's (#282); none from a
+   * host before #640, which was Claude's. */
+  doer?: "claude" | "codex";
   kind: "review" | "discuss";
   at: number;
   /** Queued while waiting for the session (or taken until it is idle);

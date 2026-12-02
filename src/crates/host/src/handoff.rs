@@ -629,6 +629,7 @@ impl Desk {
             .map(|(session, launch)| {
                 json!({
                     "session": session,
+                    "doer": launch.doer.as_deref().unwrap_or(CLAUDE),
                     "kind": launch.kind,
                     "at": launch.at,
                     "state": launch.state,

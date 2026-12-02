@@ -4,7 +4,7 @@ import { liveSessions, type LiveSession } from "./panel/agent-board.ts";
 import { sourceID, sourcesForMark } from "./resting-agents.ts";
 import { isReview } from "./chatgpt-desk.ts";
 import { groupRelays } from "./relay-groups.ts";
-import { placeOf } from "./places.ts";
+import { placeId, placeOf } from "./places.ts";
 
 export { isStale } from "./stale.ts";
 
@@ -23,7 +23,8 @@ export function relaysOf(
   if (!role) return [];
   const live = liveHandoffs(handoffs ?? []);
   if (role === "reviewer") return live;
-  return live.filter((handoff) => doerOf(handoff) === place);
+  const id = placeId(place);
+  return live.filter((handoff) => doerOf(handoff) === id);
 }
 
 /** The relays a request card leads into (ADR-0001 C2): those its places take

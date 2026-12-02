@@ -1,5 +1,4 @@
 import type { RelayLaunch, Snapshot } from "@agent-hud/protocol";
-import { agentArtworkKey } from "./agent-artwork.ts";
 
 /** What a place can do (ADR-0001 「工作场所契约」, #640). Every part of the
  * sidebar reads a difference between places from this table, never from a
@@ -64,16 +63,21 @@ const OTHER: Place = {
   replyStays: "clock",
 };
 
-const BY_ARTWORK = new Map(
-  Object.entries(TABLE).map(([source, place]) => [
-    agentArtworkKey(source),
-    place,
-  ]),
-);
+/** The ChatGPT mark is keyed by its artwork, `openai` (agent-artwork.ts). */
+const MARKS: Readonly<Record<string, string>> = { openai: "chatgpt" };
 
-/** A source's place, by any of its names (`claude-code`, `openai`). */
+/** A place's source id from its id, its mark's key or its name as the panel
+ * shows it ("Claude"). Only these: a source that merely shares a mark
+ * (`codex-cli`, `claude-code`) is a client of its own, whose capabilities
+ * the host does not grant (PP641-P2-01). */
+export const placeId = (name: string): string => {
+  const id = name.trim().toLowerCase();
+  return MARKS[id] ?? id;
+};
+
+/** A source's place by `placeId`; any other client's for one not listed. */
 export const placeOf = (source: string): Place =>
-  BY_ARTWORK.get(agentArtworkKey(source)) ?? OTHER;
+  TABLE[placeId(source)] ?? OTHER;
 
 /** The workplaces' source ids. */
 export const WORKPLACES: readonly string[] = Object.keys(TABLE).filter(
@@ -85,13 +89,16 @@ export const PLACES: ReadonlyArray<readonly [string, Place]> =
   Object.entries(TABLE);
 
 /** A swipe still waiting on a doer's session (#282): Claude Code's or a
- * Codex thread's, matched by the session's id. */
+ * Codex thread's, matched by its doer and the session's id together
+ * (PP641-P3-01); one told with no doer is Claude's. */
 export function launchFor(
   snapshot: Pick<Snapshot, "relayLaunches">,
   session: { source: string; id: string },
 ): RelayLaunch | undefined {
   if (placeOf(session.source).relay !== "doer") return undefined;
+  const doer = placeId(session.source);
   return snapshot.relayLaunches?.find(
-    (launch) => launch.session === session.id,
+    (launch) =>
+      launch.session === session.id && (launch.doer ?? "claude") === doer,
   );
 }

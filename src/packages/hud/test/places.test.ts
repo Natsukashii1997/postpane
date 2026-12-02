@@ -16,8 +16,9 @@ test("the five workplaces are Claude, Codex, ChatGPT, Antigravity and DeepSeek; 
   );
   assert.equal(placeOf("hermes").kind, "feishu");
   assert.equal(placeOf("cursor").kind, "other");
-  assert.equal(placeOf("chatgpt"), placeOf("openai"));
-  assert.equal(placeOf("claude-code"), placeOf("claude"));
+  // The ChatGPT mark's key, and a place named as the panel shows it.
+  assert.equal(placeOf("openai"), placeOf("chatgpt"));
+  assert.equal(placeOf("Claude"), placeOf("claude"));
 });
 
 test("a place reads quota windows, a balance, or nothing it can read", () => {
@@ -72,8 +73,8 @@ test("only a doer's local session gets the relay tray", () => {
 test("a Codex thread's swipe waiting shows on its row, as a Claude session's does", () => {
   const snapshot = {
     relayLaunches: [
-      { session: "t1", kind: "review", at: 1, state: "queued" },
-      { session: "s1", kind: "review", at: 1, state: "queued" },
+      { session: "t1", doer: "codex", kind: "review", at: 1, state: "queued" },
+      { session: "s1", doer: "claude", kind: "review", at: 1, state: "queued" },
     ],
   } as unknown as Snapshot;
   assert.equal(
@@ -88,4 +89,50 @@ test("a Codex thread's swipe waiting shows on its row, as a Claude session's doe
     launchFor(snapshot, { source: "antigravity", id: "s1" }),
     undefined,
   );
+});
+
+// PP641-P2-01: what a source can do follows its own id, not the mark it
+// shares. codex-cli and claude-code draw Codex's and Claude's marks, but the
+// host starts relays only for "claude" and "codex".
+test("a source that only shares a doer's mark gets no relay tray and no relays", () => {
+  assert.equal(placeOf("codex-cli").relay, null);
+  assert.equal(placeOf("claude-code").relay, null);
+  assert.deepEqual(trayKinds({ source: "codex-cli" } as never), ["rm"]);
+  assert.deepEqual(trayKinds({ source: "claude-code" } as never), ["rm"]);
+  const handoffs = [{ id: "a", status: "open", doer: "codex" }] as never;
+  assert.deepEqual(relaysOf(handoffs, "codex-cli"), []);
+  assert.deepEqual(
+    relaysOf(handoffs, "Codex").map((h) => h.id),
+    ["a"],
+  );
+});
+
+// PP641-P3-01: a swipe is the doer's, so a Claude session and a Codex thread
+// with the same id do not read each other's.
+test("a swipe waiting is matched by its doer and session together", () => {
+  const snapshot = {
+    relayLaunches: [
+      {
+        session: "same",
+        doer: "codex",
+        kind: "review",
+        at: 1,
+        state: "queued",
+      },
+    ],
+  } as unknown as Snapshot;
+  assert.equal(
+    launchFor(snapshot, { source: "codex", id: "same" })?.doer,
+    "codex",
+  );
+  assert.equal(
+    launchFor(snapshot, { source: "claude", id: "same" }),
+    undefined,
+  );
+  // A launch from before the doer was told is Claude's.
+  const old = {
+    relayLaunches: [{ session: "s", kind: "review", at: 1, state: "queued" }],
+  } as unknown as Snapshot;
+  assert.equal(launchFor(old, { source: "claude", id: "s" })?.session, "s");
+  assert.equal(launchFor(old, { source: "codex", id: "s" }), undefined);
 });
