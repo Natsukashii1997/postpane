@@ -649,6 +649,59 @@ fn a_review_past_its_budget_goes_only_with_the_persons_leave() {
 }
 
 #[test]
+fn a_waking_turn_continues_the_allowed_period_but_cannot_renew_itself() {
+    for waking_extra in [None, Some("常浩授权续审")] {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let limit = desk.review_limit();
+        let Started::Opening { handoff, .. } = ruled(&desk, &lines, "s1", "L2", None, 1).unwrap()
+        else {
+            panic!("the first review opens a conversation");
+        };
+
+        // Reach the first cap, then let the person start a fresh period.
+        for round in 1..=limit {
+            let at = i64::from(round) * 10;
+            desk.observe(&turn("complete", FIX), at);
+            desk.drive(&lines, at + 1);
+            if round < limit {
+                ruled(&desk, &lines, "s1", "L2", None, at + 2).unwrap();
+            }
+        }
+        *lines.opener.borrow_mut() = Some((Opener::Person, 100));
+        let Started::Sent {
+            handoff: renewed, ..
+        } = ruled(&desk, &lines, "s1", "L2", Some("常浩授权续审"), 101).unwrap()
+        else {
+            panic!("the existing conversation receives the authorized review");
+        };
+        assert_eq!((renewed.extra, renewed.counted()), (1, 0));
+
+        // First review in the new period; a scheduled wake has no person opener.
+        desk.observe(&turn("complete", FIX), 110);
+        desk.drive(&lines, 111);
+        *lines.opener.borrow_mut() = None;
+        let Started::Sent {
+            handoff: waking, ..
+        } = ruled(&desk, &lines, "s1", "L2", waking_extra, 112).unwrap()
+        else {
+            panic!("the waking turn sends the next review");
+        };
+        assert_eq!(waking.counted(), 1);
+        assert_eq!(waking.extra, 1, "extra does not renew an unspent period");
+
+        // That review fills the period. Another waking turn cannot renew it.
+        desk.observe(&turn("complete", FIX), 120);
+        desk.drive(&lines, 121);
+        assert_eq!(desk.lock().get(&handoff.id).unwrap().counted(), limit);
+        assert_eq!(
+            ruled(&desk, &lines, "s1", "L2", Some("常浩授权续审"), 122).err(),
+            Some(leave_unheard())
+        );
+    }
+}
+
+#[test]
 fn a_new_handoff_after_the_persons_leave_counts_the_new_period_only() {
     let temp = tempfile::tempdir().unwrap();
     let mut desk = Desk::new(Some(temp.path().join("data")));
