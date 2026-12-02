@@ -1,5 +1,5 @@
 import type { RelayLaunch, Snapshot } from "@agent-hud/protocol";
-import { sourcesForMark } from "./resting-agents.ts";
+import { agentArtworkKey } from "./agent-artwork.ts";
 
 /** What a place can do (ADR-0001 「工作场所契约」, #640). Every part of the
  * sidebar reads a difference between places from this table, never from a
@@ -103,11 +103,27 @@ export function relayEnd(
 }
 
 /** A stub's relay end: by `name`, the source its mark was listed by, and
- * every provider sharing that mark. */
+ * the providers sharing that mark that are detected and switched on. The
+ * snapshot lists Claude's and Codex's own providers whether or not they are
+ * here, so a listed one alone does not lend its relays to a look-alike
+ * (PP641-P2-01). The mark only groups; it grants nothing. */
 export const markRelayEnd = (
   snapshot: Pick<Snapshot, "providers">,
   name: string,
-) => relayEnd([name, ...sourcesForMark(snapshot, name)]);
+) => {
+  const mark = agentArtworkKey(name);
+  return relayEnd([
+    name,
+    ...snapshot.providers
+      .filter(
+        (provider) =>
+          provider.detected &&
+          provider.enabled &&
+          agentArtworkKey(provider.id) === mark,
+      )
+      .map((provider) => provider.id),
+  ]);
+};
 
 /** A swipe still waiting on a doer's session (#282): Claude Code's or a
  * Codex thread's, matched by its doer and the session's id together

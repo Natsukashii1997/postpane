@@ -151,14 +151,67 @@ test("a mark's relay end is the real doer or reviewer behind it, whatever the or
   assert.equal(relayEnd(["antigravity"]), null);
 });
 
-test("a stub's relay end reads every provider under its mark", async () => {
+// PP641-P2-01 (round 3): the snapshot always lists Claude's and Codex's own
+// providers, detected or not (core snapshot.rs provider_rows walks every
+// agent). Only those detected and on count behind a mark.
+test("a stub's relay end reads the detected, enabled providers under its mark, as a real snapshot lists them", async () => {
   const { markRelayEnd } = await import("../src/places.ts");
-  const providers = (...ids: string[]) =>
-    ({ providers: ids.map((id) => ({ id })) }) as never;
-  assert.equal(markRelayEnd(providers("claude-code"), "claude-code"), null);
+  const snapshot = (...rows: [string, boolean][]) =>
+    ({
+      providers: rows.map(([id, detected]) => ({
+        id,
+        detected,
+        enabled: true,
+      })),
+    }) as never;
+  // Only the look-alike is at work; the real one is listed but not detected.
   assert.equal(
-    markRelayEnd(providers("claude-code", "claude"), "claude-code"),
-    "claude",
+    markRelayEnd(
+      snapshot(["claude", false], ["claude-code", true]),
+      "claude-code",
+    ),
+    null,
   );
-  assert.equal(markRelayEnd(providers("chatgpt"), "chatgpt"), "chatgpt");
+  assert.equal(
+    markRelayEnd(snapshot(["codex", false], ["codex-cli", true]), "codex-cli"),
+    null,
+  );
+  // The real one is there too, in either order.
+  for (const rows of [
+    [
+      ["claude", true],
+      ["claude-code", true],
+    ],
+    [
+      ["claude-code", true],
+      ["claude", true],
+    ],
+  ] as [string, boolean][][])
+    assert.equal(markRelayEnd(snapshot(...rows), "claude-code"), "claude");
+  for (const rows of [
+    [
+      ["codex", true],
+      ["codex-cli", true],
+    ],
+    [
+      ["codex-cli", true],
+      ["codex", true],
+    ],
+  ] as [string, boolean][][])
+    assert.equal(markRelayEnd(snapshot(...rows), "codex-cli"), "codex");
+  // A real one switched off on the agents page does not count either.
+  assert.equal(
+    markRelayEnd(
+      {
+        providers: [
+          { id: "codex", detected: true, enabled: false },
+          { id: "codex-cli", detected: true, enabled: true },
+        ],
+      } as never,
+      "codex-cli",
+    ),
+    null,
+  );
+  assert.equal(markRelayEnd(snapshot(["chatgpt", true]), "chatgpt"), "chatgpt");
+  assert.equal(markRelayEnd(snapshot(["claude", true]), "claude"), "claude");
 });
