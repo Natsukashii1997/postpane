@@ -137,8 +137,8 @@ export function AiAccessPane({
             title={t("ChatGPT review relay", "ChatGPT 接力审核")}
             tag={t("ChatGPT web only", "仅支持 ChatGPT 网页")}
             subtitle={t(
-              "Claude hands a finished round to ChatGPT; the reply goes back to Claude by its verdict, five rounds unless set (1 to 9 in Agent plugins).",
-              "Claude 做完一轮交给 ChatGPT 审，回信按结论自动转回 Claude，默认最多 5 轮，可在「智能体插件」里调 1–9 轮。",
+              "Claude hands a finished round to ChatGPT; the reply goes back to Claude by its verdict, five rounds unless set (3, 5, 7, 10 or no limit in Agent plugins).",
+              "Claude 做完一轮交给 ChatGPT 审，回信按结论自动转回 Claude，默认最多 5 轮，可在「智能体插件」里调成 3、5、7、10 轮或不限。",
             )}
           />
           <Facts
