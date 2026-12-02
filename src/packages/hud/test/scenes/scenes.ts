@@ -69,7 +69,7 @@ const running = [
 
 const allRunning: Scene = {
   key: "all-running",
-  title: "四家各有一个在跑，没有任何审批",
+  title: "五家各有一个在跑，没有任何审批",
   snapshot: snapshot({ sessions: running }),
 };
 
@@ -159,7 +159,7 @@ const claudeOldAsk: Scene = {
 
 const waitingNoCard: Scene = {
   key: "waiting-no-card",
-  title: "Claude、DeepSeek 各有一个「等你回复」但没有审批卡",
+  title: "Claude、Antigravity、DeepSeek 各有一个「等你回复」但没有审批卡",
   snapshot: snapshot({
     sessions: [
       session({
@@ -304,7 +304,7 @@ const failed: Scene = {
 
 const replies: Scene = {
   key: "replies",
-  title: "四家都刚回复完",
+  title: "五家都刚回复完",
   snapshot: snapshot({
     sessions: running.map((s) => ({ ...s, state: "idle" as const })),
     events: [

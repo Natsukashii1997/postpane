@@ -107,6 +107,12 @@ export function boardWaiting(places: readonly BoardPlace[], now = Date.now()) {
     .filter((place) => place.count > 0);
 }
 
+/** The card's 「等待处理 · n」: its waiting rows not 「待核对」 nor in the
+ * backlog, as the peek and the board count them (#640, PP644-P2-02). The
+ * 「待核对」 rows still show, last. */
+export const cardWaiting = (entries: readonly LiveSession[], now: number) =>
+  splitWork(entries, now).waiting.filter((entry) => !entry.stale).length;
+
 /** On one agent's card (owner, 2026-11-14): 「等待处理」 then 「正在进行」:
  * the waiting rows, 「待核对」 last, those waited on 48 hours apart as the
  * backlog (#563), and the running ones. */

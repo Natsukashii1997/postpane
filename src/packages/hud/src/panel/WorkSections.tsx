@@ -20,7 +20,7 @@ import { BacklogFold } from "./BacklogFold";
 import { RelayRows } from "./RelayRows";
 import { useBoardInks } from "./AgentBoard";
 import { PlaceRows, SessionsHeading } from "./PlaceRows";
-import { RUNNING_SHOWN, splitWork } from "./place-sessions";
+import { RUNNING_SHOWN, cardWaiting, splitWork } from "./place-sessions";
 import { GRID } from "./theme";
 
 export function WorkSections({
@@ -61,7 +61,7 @@ export function WorkSections({
   const relaysWaiting = relays?.waiting ?? [];
   const relaysRunning = relays?.running ?? [];
   const waitingCount =
-    relaysWaiting.length + (news ? news.count : waiting.length);
+    relaysWaiting.length + (news ? news.count : cardWaiting(entries, now));
   const runningCount = relaysRunning.length + running.length;
   const rows = (list: readonly LiveSession[], folds?: string) => (
     <PlaceRows

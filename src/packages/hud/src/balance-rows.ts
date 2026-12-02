@@ -63,20 +63,28 @@ export function balanceLevel(
 const DAY = 86_400_000;
 
 /** A balance as a row like the other agents' windows (#640): its name, the
- * amount, and, where the last day's pace says, about when it runs out. */
+ * amount, and, where the last day's pace says, about when it runs out:
+ * whole days down from 24 hours, 「不到 1 天」 under that, nothing once the
+ * forecast has passed (PP644-P3-01); with the notice on how much of the day
+ * the forecast stands on (PP644-P2-03). */
 export function balanceLine(
   account: BillingAccount,
   language: Language,
   now: number,
-): { name: string; value: string; detail: string | null } {
+): {
+  name: string;
+  value: string;
+  detail: string | null;
+  notice: string | null;
+} {
   const zh = language === "zh";
-  const at = account.metrics?.periods.day?.runsOutAt;
-  const left = at ? Date.parse(at) - now : Number.NaN;
-  const days = Math.round(left / DAY);
+  const day = account.metrics?.periods.day;
+  const left = day?.runsOutAt ? Date.parse(day.runsOutAt) - now : Number.NaN;
+  const days = Math.floor(left / DAY);
   return {
     name: account.label || (zh ? "余额" : "Balance"),
     value: moneyAmount(account.amount, account.currency, language),
-    detail: !Number.isFinite(left)
+    detail: !(left > 0)
       ? null
       : days < 1
         ? zh
@@ -84,6 +92,7 @@ export function balanceLine(
           : "Less than a day left"
         : zh
           ? `约 ${days} 天用完`
-          : `About ${days} days left`,
+          : `About ${days} ${days === 1 ? "day" : "days"} left`,
+    notice: day?.coverage?.notice ?? null,
   };
 }

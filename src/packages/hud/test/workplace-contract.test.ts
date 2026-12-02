@@ -30,7 +30,11 @@ import {
   relaysOf,
   workspaceOf,
 } from "../src/workspace.ts";
-import { boardPlaces, boardWaiting } from "../src/panel/place-sessions.ts";
+import {
+  boardPlaces,
+  boardWaiting,
+  cardWaiting,
+} from "../src/panel/place-sessions.ts";
 import { workItems } from "../src/scene/work-items.ts";
 import { NOW, WORKPLACES, type Place } from "./scenes/build.ts";
 import { SCENES, scene } from "./scenes/scenes.ts";
@@ -254,6 +258,13 @@ test("等你一个口径：小收据和看板都不算待核对、不算积压�
       const peek = peekWork(snapshot, place)?.waiting ?? 0;
       const listed = board.find((row) => row.source === place)?.count ?? 0;
       assert.equal(peek, listed, `${key} ${place}`);
+      // The card's 「等待处理 · n」 counts the same (PP644-P2-02); its
+      // 「待核对」 rows still show, last.
+      const own = liveSessions(
+        snapshot.sessions.filter((s) => s.source === place),
+        snapshot.approvals,
+      );
+      assert.equal(cardWaiting(own, NOW), peek, `${key} ${place} card`);
     }
   }
 });

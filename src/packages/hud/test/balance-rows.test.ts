@@ -82,6 +82,7 @@ test("a balance row names it, prints the amount and when it runs out", async () 
     name: "API 余额",
     value: "¥120.50",
     detail: "约 10 天用完",
+    notice: null,
   });
   assert.equal(
     balanceLine({ ...rows[1], label: "" } as never, "zh", now).name,
@@ -94,4 +95,46 @@ test("a balance row names it, prints the amount and when it runs out", async () 
   } as never;
   assert.equal(balanceLine(soon, "zh", now).detail, "不到 1 天用完");
   assert.equal(balanceLine(account, "en", now).detail, "About 10 days left");
+});
+
+// PP644-P3-01: whole days down from 24 hours; under a day says so; a
+// forecast already past says nothing. English counts one day as one.
+test("a balance row's runs-out words at the day boundaries", async () => {
+  const { balanceLine } = await import("../src/balance-rows.ts");
+  const now = Date.parse("2026-12-02T00:00:00Z");
+  const at = (hours: number) =>
+    ({
+      ...rows[1],
+      metrics: {
+        periods: {
+          day: { runsOutAt: new Date(now + hours * 3_600_000).toISOString() },
+        },
+      },
+    }) as never;
+  const zh = (hours: number) => balanceLine(at(hours), "zh", now).detail;
+  assert.equal(zh(12), "不到 1 天用完");
+  assert.equal(zh(24), "约 1 天用完");
+  assert.equal(zh(36), "约 1 天用完");
+  assert.equal(zh(-1), null);
+  assert.equal(balanceLine(at(24), "en", now).detail, "About 1 day left");
+  assert.equal(balanceLine(at(72), "en", now).detail, "About 3 days left");
+});
+
+// PP644-P2-03: how much of the last day the forecast stands on stays told.
+test("a balance row carries its forecast's coverage notice", async () => {
+  const { balanceLine } = await import("../src/balance-rows.ts");
+  const now = Date.parse("2026-12-02T00:00:00Z");
+  const account = {
+    ...rows[1],
+    metrics: {
+      periods: {
+        day: {
+          runsOutAt: "2026-12-05T00:00:00Z",
+          coverage: { notice: "只有 6 小时的记录" },
+        },
+      },
+    },
+  } as never;
+  assert.equal(balanceLine(account, "zh", now).notice, "只有 6 小时的记录");
+  assert.equal(balanceLine(rows[1] as never, "zh", now).notice, null);
 });

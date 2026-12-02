@@ -42,6 +42,7 @@ export function BalanceLine({
   return (
     <div
       className="hud-source-balance-row"
+      title={line.notice ?? undefined}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       onMouseEnter={() => setHovered(true)}
