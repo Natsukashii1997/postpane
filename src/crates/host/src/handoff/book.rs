@@ -1174,7 +1174,10 @@ impl Book {
         let Some(handoff) = self.get(id) else {
             return 0;
         };
-        let newest = self.earlier(id, handoff.pr.as_deref(), handoff.gate.chain.as_deref());
+        // A leave (`extra`) starts a new period for the chain; earlier periods stop capping it.
+        let newest = (handoff.extra == 0)
+            .then(|| self.earlier(id, handoff.pr.as_deref(), handoff.gate.chain.as_deref()))
+            .flatten();
         handoff.counted().max(newest.map_or(0, |e| e.period))
     }
     /// Sets a new engineering handoff's risk level, pull request and review
