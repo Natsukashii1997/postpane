@@ -649,6 +649,57 @@ fn a_review_past_its_budget_goes_only_with_the_persons_leave() {
 }
 
 #[test]
+fn a_new_handoff_after_the_persons_leave_counts_the_new_period_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desk = Desk::new(Some(temp.path().join("data")));
+    desk.since = 0;
+    let lines = Fake::default();
+    assert_eq!(desk.review_limit(), 5, "use the default review limit");
+
+    let Started::Opening { handoff, .. } = ruled(&desk, &lines, "s1", "L2", None, 1).unwrap()
+    else {
+        panic!("the first review opens a conversation");
+    };
+    for round in 1..=desk.review_limit() {
+        desk.observe(&turn("complete", FIX), i64::from(round) * 10);
+        desk.drive(&lines, i64::from(round) * 10 + 1);
+        if round < desk.review_limit() {
+            ruled(&desk, &lines, "s1", "L2", None, i64::from(round) * 10 + 2).unwrap();
+        }
+    }
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().counted(), 5);
+
+    *lines.opener.borrow_mut() = Some((Opener::Person, 100));
+    let Started::Opening {
+        handoff: renewed, ..
+    } = ruled(&desk, &lines, "s2", "L2", Some("常浩授权续审"), 101).unwrap()
+    else {
+        panic!("a new handoff opens after the leave");
+    };
+    assert_eq!(renewed.counted(), 0);
+    let listed = desk.endable(101);
+    assert_eq!(listed[0]["counted"], 0);
+    assert_eq!(listed[0]["budget"], 5);
+
+    *lines.opener.borrow_mut() = None;
+    for round in 1..=desk.review_limit() {
+        desk.observe(&turn("complete", FIX), 110 + i64::from(round) * 10);
+        desk.drive(&lines, 111 + i64::from(round) * 10);
+        let listed = desk.endable(111 + i64::from(round) * 10);
+        assert_eq!(listed[0]["counted"], round);
+        assert_eq!(listed[0]["budget"], 5);
+        if round < desk.review_limit() {
+            let next = ruled(&desk, &lines, "s2", "L2", None, 112 + i64::from(round) * 10);
+            assert!(next.is_ok(), "round {} should still be allowed", round + 1);
+        }
+    }
+    assert_eq!(
+        ruled(&desk, &lines, "s2", "L2", None, 200).err(),
+        Some(budget_spent(5))
+    );
+}
+
+#[test]
 fn a_follow_up_from_another_session_counts_on_from_the_first() {
     let (_temp, desk) = desk();
     let lines = Fake::default();
