@@ -660,6 +660,10 @@ fn an_older_passing_answer_booked_after_the_binding_does_not_end_the_review() {
         .unwrap();
     go.send(()).unwrap();
     drop(hear);
+    // Kept unsure, and not looked for as a later review's words are (#646).
+    let unsure = desk.lock().get(&handoff.id).unwrap().gate.pending.clone();
+    assert!(unsure.is_some_and(|p| p.booked && !p.answered));
+    assert!(desk.lock().to_find(i64::MAX / 2).is_empty());
     let passing = "没问题\n审查出口：通过\n结论：通过";
     // An answer to the person's own words before, known by its prompt id,
     // and one to words of theirs with no id: neither is this round's.
