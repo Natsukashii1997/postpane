@@ -59,3 +59,31 @@ export function balanceLevel(
   if (rows.some((row) => row.level === "normal")) return "normal";
   return "stale";
 }
+
+const DAY = 86_400_000;
+
+/** A balance as a row like the other agents' windows (#640): its name, the
+ * amount, and, where the last day's pace says, about when it runs out. */
+export function balanceLine(
+  account: BillingAccount,
+  language: Language,
+  now: number,
+): { name: string; value: string; detail: string | null } {
+  const zh = language === "zh";
+  const at = account.metrics?.periods.day?.runsOutAt;
+  const left = at ? Date.parse(at) - now : Number.NaN;
+  const days = Math.round(left / DAY);
+  return {
+    name: account.label || (zh ? "余额" : "Balance"),
+    value: moneyAmount(account.amount, account.currency, language),
+    detail: !Number.isFinite(left)
+      ? null
+      : days < 1
+        ? zh
+          ? "不到 1 天用完"
+          : "Less than a day left"
+        : zh
+          ? `约 ${days} 天用完`
+          : `About ${days} days left`,
+  };
+}

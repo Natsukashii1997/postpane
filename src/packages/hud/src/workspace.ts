@@ -1,9 +1,9 @@
 import type { Approval, Handoff, Session, Snapshot } from "@agent-hud/protocol";
-import { doerOf, liveHandoffs } from "./alerts/handoff-doer.ts";
+import { doerOf, handoffFor, liveHandoffs } from "./alerts/handoff-doer.ts";
 import { liveSessions, type LiveSession } from "./panel/agent-board.ts";
 import { sourceID, sourcesForMark } from "./resting-agents.ts";
 import { isReview } from "./chatgpt-desk.ts";
-import { groupRelays } from "./relay-groups.ts";
+import { groupRelays, splitRelays } from "./relay-groups.ts";
 import { placeId, placeOf } from "./places.ts";
 import { inBacklog } from "./panel/backlog.ts";
 
@@ -91,10 +91,41 @@ export interface PeekWork {
   relays: number | null;
 }
 
+/** Whether a session's row stands for one of its place's relays: ChatGPT's
+ * review conversation, or the doer's session a relay is about. On a card the
+ * relay's own row takes its place (#427, #640). */
+export function relayRow(
+  session: Session,
+  handoffs: readonly Handoff[],
+): boolean {
+  const role = placeOf(session.source).relay;
+  if (role === "reviewer") return isReview(session, handoffs);
+  if (role === "doer")
+    return Boolean(handoffFor(handoffs, session.source, session.id));
+  return false;
+}
+
+/** A place's relays by its card's sections (#427; Claude's and Codex's too,
+ * #640): the person's in 「等待处理」, the rest in 「正在进行」; none for a
+ * place with no part in relays. */
+export function placeRelays(
+  snapshot: Pick<Snapshot, "sessions" | "handoffs">,
+  place: string,
+  now: number,
+) {
+  if (!placeOf(place).relay) return undefined;
+  const own = new Set(relaysOf(snapshot.handoffs, place).map((h) => h.id));
+  return splitRelays(
+    groupRelays(snapshot.handoffs, snapshot.sessions, now).filter((entry) =>
+      own.has(entry.handoff.id),
+    ),
+  );
+}
+
 /** The work line's counts for the place behind a mark; none for Hermes, the
- * Feishu desk, which is not a workplace (ADR-0001). ChatGPT counts its
- * relays as its card lists them (#427): the person's as waiting on you,
- * those under way as running, in place of its review conversations. */
+ * Feishu desk, which is not a workplace (ADR-0001). A place in relays counts
+ * them as its card lists them (#427, #640): the person's as waiting on you,
+ * those under way as running, in place of the sessions they stand for. */
 export function peekWork(
   snapshot: Pick<
     Snapshot,
@@ -109,18 +140,21 @@ export function peekWork(
   const waiting = place.waiting.filter(
     (entry) => !entry.stale && !inBacklog(entry, now),
   );
-  const relays = relay ? place.relays.length : null;
-  if (relay !== "reviewer")
-    return { waiting: waiting.length, running: place.running.length, relays };
+  if (!relay)
+    return {
+      waiting: waiting.length,
+      running: place.running.length,
+      relays: null,
+    };
   const handoffs = snapshot.handoffs ?? [];
   const own = (list: readonly LiveSession[]) =>
-    list.filter((entry) => !isReview(entry.session, handoffs)).length;
-  const groups = groupRelays(handoffs, snapshot.sessions, now);
-  const count = (group: string) =>
-    groups.filter((entry) => entry.group === group).length;
+    list.filter((entry) => !relayRow(entry.session, handoffs)).length;
+  const split = placeRelays(snapshot, mark, now)!;
   return {
-    waiting: own(waiting) + count("need"),
-    running: own(place.running) + count("move"),
-    relays,
+    waiting: own(waiting) + split.waiting.length,
+    running:
+      own(place.running) +
+      split.running.filter((entry) => entry.group === "move").length,
+    relays: place.relays.length,
   };
 }

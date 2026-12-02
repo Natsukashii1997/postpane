@@ -3,9 +3,10 @@
 // is at work. Where the card holds the agent's requests and replies, they are
 // what waits on you, in place of the sessions waiting. On one agent's card
 // both sections always stand, saying so when empty, and each lists its first
-// few with the rest behind 「还有 n 条」 (owner, 2026-11-15). On ChatGPT's
-// card its relays come first in each (#427, the owner chose 甲 on
-// 2026-11-19): the person's in 「等待处理」, the rest in 「正在进行」.
+// few with the rest behind 「还有 n 条」 (owner, 2026-11-15). On the card of
+// a place in relays its relays come first in each (#427, the owner chose 甲
+// on 2026-11-19 for ChatGPT; Claude and Codex the same, #640): the person's
+// in 「等待处理」, the rest in 「正在进行」.
 import type { ReactNode } from "react";
 import type { Snapshot } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
@@ -45,7 +46,7 @@ export function WorkSections({
   card?: boolean;
   /** The agent's requests and replies, and how many: they wait on you. */
   news?: { count: number; content: ReactNode };
-  /** ChatGPT's relays by section, and all of them in the order its handoff
+  /** The place's relays by section, and all of them in the order its handoff
    * card steps through (#427). */
   /** The card's place: its sections' open lists are kept by it (#430). */
   place?: string;

@@ -146,9 +146,10 @@ test("nine relays split into the card's two sections, five and four", () => {
   );
 });
 
-test("ChatGPT's card lists its relays in both sections; a row opens its card among them", () => {
+test("a card in relays lists them in both sections (ChatGPT's, and Claude's and Codex's, #640); a row opens its card among them", () => {
   const sessions = read("panel/SourceSessions.tsx");
-  assert.match(sessions, /relays=\{desk \? splitRelays\(/);
+  assert.match(sessions, /placeRelays\(snapshot, fold, now\)/);
+  assert.match(sessions, /relays=\{relays\}/);
   const sections = read("panel/WorkSections.tsx");
   assert.match(sections, /<RelayRows/);
   const rows = read("panel/RelayRows.tsx");

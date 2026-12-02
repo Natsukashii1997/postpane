@@ -2,6 +2,22 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 侧栏五家展示统一 第 3 批：卡片模板统一——Antigravity 中文窗口名、DeepSeek 余额行、Claude 和 Codex 卡列出本家接力（2026-12-02，Claude，常浩回「都按推荐」含两项改动确认，#640；PR 叠在第 2 批上，审查通过后合并；装机后五家并排截图请常浩验收）
+
+- 时间：开工 `2026-12-02 08:18`（与第 1、2 批同一轮）。来由：#640 第 3 批。
+- 改了哪些文件：
+  - 你要求的：`panel/window-labels.ts` Antigravity 窗口名翻成和 Claude 一样的中文短名（「Gemini Models · Weekly Limit Remaining」→「Gemini · 每周」，「Claude and GPT models · Five Hour Limit Remaining」→「Claude·GPT · 5 小时」）；`balance-rows.ts` 新 `balanceLine`、`panel/BalanceLine.tsx`（新）DeepSeek 余额改成和额度同一种行（名称｜金额｜「约 n 天用完」，不画条），`panel/SourceBalances.tsx` 去掉 %/火/$ 与 24h/7d/30d 切换和「估算花费」两栏（花费看统计页；布局里设成柱状图的仍画柱），删 `panel/BalanceMetrics.tsx`；`workspace.ts` 新 `placeRelays`、`relayRow`，`panel/SourceSessions.tsx` 单家卡对所有参与接力的家（不只 ChatGPT）把本家接力并进「等待处理」「正在进行」，接力行顶替它代表的那条会话行（ChatGPT 是审核对话，Claude、Codex 是发起会话），小收据计数同口径。
+  - 我顺手改的：`relaysOf` 拿卡片传来的显示名（「Claude」）和接力的发起方精确比对，永远对不上（预览台上抓到），随第 1 批审查返修的 `placeId` 一起解决；`WorkSections.tsx`、`SourceSessions.tsx` 注释从「ChatGPT 的接力」改为「参与接力的家」。
+  - 改变了已有行为：DeepSeek 面板余额区样子和内容（改动确认 2，常浩已选「改」）；Claude、Codex 卡上多出本家接力行、它们代表的会话行不再另列，小收据「在跑」相应把接力算进去（改动确认 3，常浩已选「改」）；Antigravity 面板窗口名变中文。
+- 测试：新测试先跑红再实现（窗口名、余额行、卡片接力三处，红在 `evidence/2026-12-02-640-five-places/red-*.txt`）；改了三条旧测试的期望（Claude 小收据在跑 1→2、版式测试改断言余额行和额度行同一内边距、源码断言改读 `placeRelays`）。`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 1 套」——失败的是 Chrome 插件「a page whose handle cannot prove the sign's token is not trusted」，本批没动插件，单独连跑三次 `pnpm run test:extension` 都是 `ℹ pass 264` / `ℹ fail 0`（`ext-rerun-1..3.txt`），判为偶发；其余：前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，注入脚本 `ℹ pass 11`，Rust 各套 0 failed；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
+- 验证：场景预览台（本分支，127.0.0.1:1488）：`two-relays` 的 Claude 卡「正在进行 · 1｜接力 1/5 整理导入流程 · 回信到了」；`all-running` 的 DeepSeek 卡「API 余额 ¥120.50」、Antigravity 卡四行中文窗口名——替身通过。
+- 截图：装机后在实机拍五家卡并排给常浩验收（未做，待装机）。
+- 发布与回读：未发布。
+- 与授权不一致之处：无。
+- 主线：#640 五家展示统一｜✅ 第 1 批 ✅ 第 2 批 ✅ 第 3 批（本节）▶ 第 4 批。
+- skill 进化：无。
+- 本轮新坑：无。
+
 ## 侧栏五家展示统一 第 2 批：「等你」一个口径、不参与接力的家不写接力、Antigravity 进场景和验收测试（2026-12-02，Claude，常浩回「都按推荐」，#640；PR 叠在第 1 批 #641 上，审查通过后合并；装机在两批合并后一起做）
 
 - 时间：开工 `2026-12-02 08:18`（与第 1 批同一轮）。来由：#640 第 2 批。

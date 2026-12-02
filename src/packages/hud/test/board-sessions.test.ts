@@ -98,7 +98,9 @@ test("一家的等你里，待核对排在后面", () => {
 test("小收据：等你 · 在跑 · 接力的计数来自本家工作区，Hermes 不出（C3）", () => {
   const { snapshot } = scene("mixed");
   const work = (mark: string) => peekWork(snapshot, mark);
-  assert.deepEqual(work("claude"), { waiting: 0, running: 1, relays: 1 });
+  // Claude's relay is listed on its card in 「正在进行」 as ChatGPT's are
+  // (#640): c-run and the relay h-claude under way.
+  assert.deepEqual(work("claude"), { waiting: 0, running: 2, relays: 1 });
   assert.deepEqual(work("codex"), { waiting: 1, running: 1, relays: 1 });
   // ChatGPT counts its relays by group, not its review conversations
   // (#427): both are under way, the auto round trip on.

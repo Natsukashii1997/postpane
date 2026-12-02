@@ -69,6 +69,21 @@ test("window names read in Chinese in a Chinese panel and stay English otherwise
   assert.equal(zh("Daily limit"), "每天");
   assert.equal(zh("Monthly quota"), "每月");
   assert.equal(zh("3h limit"), "3 小时");
+  // Antigravity's groups and buckets as its language server names them,
+  // short like Claude's and Codex's windows (#640).
+  assert.equal(zh("Gemini Models · Weekly Limit Remaining"), "Gemini · 每周");
+  assert.equal(
+    zh("Gemini Models · Five Hour Limit Remaining"),
+    "Gemini · 5 小时",
+  );
+  assert.equal(
+    zh("Claude and GPT models · Weekly Limit Remaining"),
+    "Claude·GPT · 每周",
+  );
+  assert.equal(
+    zh("Claude and GPT models · Five Hour Limit Remaining"),
+    "Claude·GPT · 5 小时",
+  );
   assert.equal(
     zh("GPT-5.3-Codex-Spark · 5h limit"),
     "GPT-5.3-Codex-Spark · 5 小时",

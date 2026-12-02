@@ -269,3 +269,31 @@ test("接力计数只给参与接力的家：Antigravity、DeepSeek 的小收据
   assert.deepEqual(labels("antigravity"), ["等你", "在跑"]);
   assert.deepEqual(labels("codex"), ["等你", "在跑", "接力"]);
 });
+
+test("接力：Claude、Codex 卡和 ChatGPT 卡一样把本家接力并进两段，接力的会话不再另列一行（#640）", async () => {
+  const { placeRelays, relayRow } = await import("../src/workspace.ts");
+  const { snapshot } = scene("two-relays");
+  const ids = (place: string) => {
+    const split = placeRelays(snapshot, place, NOW);
+    return (
+      split && [...split.waiting, ...split.running].map((e) => e.handoff.id)
+    );
+  };
+  assert.deepEqual(ids("claude"), ["h-claude"]);
+  assert.deepEqual(ids("codex"), ["h-codex"]);
+  assert.deepEqual(ids("chatgpt")?.sort(), ["h-claude", "h-codex"]);
+  // The card names its place as the panel shows it.
+  assert.deepEqual(ids("Claude"), ["h-claude"]);
+  assert.deepEqual(ids("ChatGPT")?.sort(), ["h-claude", "h-codex"]);
+  assert.equal(ids("antigravity"), undefined);
+  assert.equal(ids("deepseek"), undefined);
+  const row = (id: string) =>
+    relayRow(
+      snapshot.sessions.find((s) => s.id === id)!,
+      snapshot.handoffs ?? [],
+    );
+  assert.equal(row("c-relay"), true);
+  assert.equal(row("x-relay"), true);
+  assert.equal(row("chatgpt:g-x"), true);
+  assert.equal(row("d-ask"), false);
+});
