@@ -14,9 +14,12 @@ import {
   type SettingsPaneProps,
   type Text,
 } from "../SettingsPrimitives";
+import { limitOptions, NO_LIMIT } from "../../lib/review-limit";
 import { ToolSwitchRow } from "./rows";
 
 const LIMITS = [3, 5, 10, 20, 50];
+/** Passes in a row unless set (agentMessagesLimit in core's settings). */
+const DEFAULT_LIMIT = 10;
 
 export function AgentMessagesRow({
   snapshot,
@@ -33,7 +36,7 @@ export function AgentMessagesRow({
   const asUser = settings.agentMessagesAsUser === true;
   const limit =
     settings.agentMessagesLimit === undefined
-      ? 10
+      ? DEFAULT_LIMIT
       : settings.agentMessagesLimit;
   const set = (key: string, value: unknown) => {
     setPending(true);
@@ -42,8 +45,8 @@ export function AgentMessagesRow({
       .catch((failure) => toast.error(String(failure)))
       .finally(() => setPending(false));
   };
-  const limits =
-    limit !== null && !LIMITS.includes(limit) ? [...LIMITS, limit] : LIMITS;
+  // `t` picks a language; the menu's words follow it.
+  const zh = t("en", "zh") === "zh";
   const asMe = t("Send as me", "以我的身份发送");
   return (
     <ToolSwitchRow
@@ -85,18 +88,13 @@ export function AgentMessagesRow({
       >
         <Menu
           label={t("Passes in a row for this AI", "本AI连续来回上限")}
-          value={limit === null ? "none" : String(limit)}
+          value={limit === null ? NO_LIMIT : String(limit)}
           disabled={pending}
-          width={88}
+          width={112}
           change={(value) =>
-            set("agentMessagesLimit", value === "none" ? null : Number(value))
+            set("agentMessagesLimit", value === NO_LIMIT ? null : Number(value))
           }
-          options={[
-            ...[...limits]
-              .sort((a, b) => a - b)
-              .map((each): [string, string] => [String(each), String(each)]),
-            ["none", t("No limit", "不限")],
-          ]}
+          options={limitOptions(LIMITS, limit, DEFAULT_LIMIT, "次", zh, true)}
         />
       </Row>
     </ToolSwitchRow>

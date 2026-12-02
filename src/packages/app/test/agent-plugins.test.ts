@@ -7,7 +7,7 @@ import {
   toolsSwitch,
   type McpInput,
 } from "../src/lib/agent-plugins.ts";
-import { reviewLimitOptions } from "../src/lib/review-limit.ts";
+import { limitOptions, reviewLimitOptions } from "../src/lib/review-limit.ts";
 
 const plugin = {
   installed: false,
@@ -436,5 +436,22 @@ test("the cross-AI review cap offers 3, 5, 7, 10 or no limit, five the default (
   assert.deepEqual(
     reviewLimitOptions(choices, 4, 5, true).map(([value]) => value),
     ["3", "4", "5", "7", "10", "none"],
+  );
+});
+
+test("the passes cap reads like the review cap: a unit, the default marked (#631)", () => {
+  assert.deepEqual(limitOptions([3, 5, 10, 20, 50], 10, 10, "次", true, true), [
+    ["3", "3 次"],
+    ["5", "5 次"],
+    ["10", "10 次（默认）"],
+    ["20", "20 次"],
+    ["50", "50 次"],
+    ["none", "不限"],
+  ]);
+  assert.deepEqual(
+    limitOptions([3, 5, 10, 20, 50], 7, 10, "次", false, true).map(
+      ([, word]) => word,
+    ),
+    ["3", "5", "7", "10 (default)", "20", "50", "No limit"],
   );
 });

@@ -102,7 +102,7 @@ pub(super) fn relay_gate(paused: bool) -> String {
         );
     }
     l10n::text(
-        "回信由驿窗自动转回这个会话：返修转回让你改完再送（本次授权周期默认最多 5 轮，常浩可在驿窗设置「智能体插件」的「审核轮数上限」里调，1–9 轮）；通过也转回、驿窗结束接力；到顶、决策升级或末尾几行认不出时转回并交常浩决定。",
+        "回信由驿窗自动转回这个会话：返修转回让你改完再送（本次授权周期默认最多 5 轮，常浩可在驿窗设置「智能体插件」的「跨AI审核轮数上限」里调成 3、5、7、10 轮或不限）；通过也转回、驿窗结束接力；到顶、决策升级或末尾几行认不出时转回并交常浩决定。",
         "The answer comes back here by itself: a fix to make, to send again (at most the review cap of rounds per leave of the person's); a pass, sent back and ended; the cap, an escalation or last lines PostPane cannot read, left to the person.",
     )
 }

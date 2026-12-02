@@ -2,6 +2,23 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 设置：两个上限下拉统一写法，审核方补上 DeepSeek（2026-12-02，Claude，常浩回「统一写法」；PR 见 #631 第三个 PR，审查通过后按常设授权合并；已从本分支打包装机回读）
+
+- 时间：开工 `2026-12-02 08:20`（`date` 记录）。来由：常浩发来真实设置页截图，我指出两处不统一（「跨AI审核轮数上限」写「5 轮（默认）」，「本AI连续来回上限」只写「10」；说明里审核方没写 DeepSeek），他回「统一写法」。
+- 改了哪些文件：
+  - 你要求的：`lib/review-limit.ts` 抽出 `limitOptions`（数字后带单位、默认那一项标「（默认）」、「不限」放最后），两个下拉共用；`AgentMessagesRow.tsx` 的「本AI连续来回上限」改用它，选项变成「3 次 / 5 次 / 10 次（默认）/ 20 次 / 50 次 / 不限」，宽度和上面一样 112；`ReviewSection.tsx` 说明里审核方补「DeepSeek」（互发消息本来就收 DeepSeek 会话，代码里一直算轮数）。
+  - 我顺手改的：`AgentMessagesRow.tsx` 默认值 10 写成常量 `DEFAULT_LIMIT`、「不限」的值改用共用的 `NO_LIMIT`（值仍是 `"none"`，存的设置不变）。
+  - 我顺手改的（#636 漏改的同类）：三处还写着旧名「审核轮数上限」和「1–9 轮」，改成「跨AI审核轮数上限」「3、5、7、10 轮或不限」：`apps/mcp/src/relay.ts` 发起接力工具的说明、`host/src/handoff/back/desk_held.rs` 接力转回会话时附的那句、`settings/AiAccessPane.tsx`「AI 接入」页 ChatGPT 接力审核的介绍（中英两句）。
+  - 改变了已有行为：只有菜单文字和宽度，存的值、默认值、拦截逻辑都没变。
+- 测试：新测试 `the passes cap reads like the review cap: a unit, the default marked (#631)`（改完才写，没有先跑红）；`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 588`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。
+- 验证：单测验菜单文字（替身通过）；真实设置页未截图（后台截驿窗窗口上一轮被拒，没再申请），观感待常浩看。
+- 截图：无（见上）。
+- 发布与回读：`install.sh 631-menu-words --takeover`（接管的是上一轮自己装的 `834d506edfe1`，#638 已合并）：产物 `7deacc10ade4` / 已装 `7deacc10ade4`，签名一致，侧栏在动；装前装后差异落在侧栏重启后刚弹出的两条等待小条和小人上，本轮没动侧栏。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-02-631-menu-words/PostPane-834d506edfe1.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 与授权不一致之处：无。
+- 已登记 DECIDED.md。
+- skill 进化：无。
+- 本轮新坑：无。
+
 ## 跨AI审核轮数上限也管智能体互审：发起方交给另一家 AI 一次算一轮，到上限拦下（2026-12-01，Claude，常浩回「也管互审」；PR 见 #631 第二个 PR，按常设授权合并；已从本分支打包装机回读）
 
 - 时间：开工 `2026-12-01 23:05`（`date` 记录）。来由：上一节合并后留的待定项，常浩选「也管互审」——审核不只 ChatGPT，智能体之间用互发消息互审也按「跨AI审核轮数上限」数轮。
