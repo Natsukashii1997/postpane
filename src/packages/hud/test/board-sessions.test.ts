@@ -117,7 +117,8 @@ test("小收据：等你 · 在跑 · 接力的计数来自本家工作区，Her
       relays: 9,
     },
   );
-  assert.deepEqual(work("deepseek"), { waiting: 1, running: 1, relays: 0 });
+  // DeepSeek takes no part in relays: no count, not a zero (#640).
+  assert.deepEqual(work("deepseek"), { waiting: 1, running: 1, relays: null });
   assert.equal(work("hermes"), undefined);
   // 「待核对」 is not counted as waiting on you.
   const stale = scene("codex-stale").snapshot;

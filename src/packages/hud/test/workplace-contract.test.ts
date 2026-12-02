@@ -24,7 +24,14 @@ import {
   standingQueue,
 } from "../src/alerts/failure-list.ts";
 import { noticeSeal } from "../src/scene/news-seal.ts";
-import { cardRelays, relaysOf, workspaceOf } from "../src/workspace.ts";
+import {
+  cardRelays,
+  peekWork,
+  relaysOf,
+  workspaceOf,
+} from "../src/workspace.ts";
+import { boardPlaces, boardWaiting } from "../src/panel/place-sessions.ts";
+import { workItems } from "../src/scene/work-items.ts";
 import { NOW, WORKPLACES, type Place } from "./scenes/build.ts";
 import { SCENES, scene } from "./scenes/scenes.ts";
 
@@ -60,6 +67,7 @@ test("在跑：没有审批卡的「等你回复」会话也能在本家卡上�
   for (const [place, id] of [
     ["claude", "c-idlewait"],
     ["deepseek", "d-idlewait"],
+    ["antigravity", "a-idlewait"],
   ] as const)
     assert.ok(ids(runningForMark(snapshot, place)).includes(id), place);
 });
@@ -120,6 +128,7 @@ test("接力：回复卡、单家面板也只进本家参与的接力（C2，#35
   assert.deepEqual(ids("claude"), ["h-claude"]);
   assert.deepEqual(ids("codex"), ["h-codex"]);
   assert.deepEqual(ids("deepseek"), []);
+  assert.deepEqual(ids("antigravity"), []);
   assert.deepEqual(ids("hermes"), []);
 });
 
@@ -132,6 +141,7 @@ test("回执停留：Claude、Codex、DeepSeek 自动收起，ChatGPT 看过才�
     claude: false,
     codex: false,
     chatgpt: true,
+    antigravity: false,
     deepseek: false,
   });
 });
@@ -227,4 +237,35 @@ test("Hermes 断线、没跑成和四家共用出错回执：本家一张卡、�
   );
   // Hermes waits on no one: no work line for it.
   assert.equal(workspaceOf(snapshot, "hermes").waiting.length, 0);
+});
+
+test("等你一个口径：小收据和看板都不算待核对、不算积压（#640）", () => {
+  for (const key of ["claude-backlog", "codex-stale", "waiting-no-card"]) {
+    const { snapshot } = scene(key);
+    const board = boardWaiting(
+      boardPlaces(
+        snapshot,
+        WORKPLACES,
+        liveSessions(snapshot.sessions, snapshot.approvals),
+      ),
+      NOW,
+    );
+    for (const place of WORKPLACES) {
+      const peek = peekWork(snapshot, place)?.waiting ?? 0;
+      const listed = board.find((row) => row.source === place)?.count ?? 0;
+      assert.equal(peek, listed, `${key} ${place}`);
+    }
+  }
+});
+
+test("接力计数只给参与接力的家：Antigravity、DeepSeek 的小收据不写接力（#640）", () => {
+  const { snapshot } = scene("two-relays");
+  assert.equal(peekWork(snapshot, "antigravity")?.relays, null);
+  assert.equal(peekWork(snapshot, "deepseek")?.relays, null);
+  assert.equal(peekWork(snapshot, "claude")?.relays, 1);
+  assert.equal(peekWork(snapshot, "chatgpt")?.relays, 2);
+  const labels = (place: string) =>
+    workItems(peekWork(snapshot, place)!, true).map((item) => item.label);
+  assert.deepEqual(labels("antigravity"), ["等你", "在跑"]);
+  assert.deepEqual(labels("codex"), ["等你", "在跑", "接力"]);
 });

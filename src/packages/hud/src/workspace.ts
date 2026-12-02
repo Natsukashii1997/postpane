@@ -5,6 +5,7 @@ import { sourceID, sourcesForMark } from "./resting-agents.ts";
 import { isReview } from "./chatgpt-desk.ts";
 import { groupRelays } from "./relay-groups.ts";
 import { placeId, placeOf } from "./places.ts";
+import { inBacklog } from "./panel/backlog.ts";
 
 export { isStale } from "./stale.ts";
 
@@ -81,11 +82,13 @@ export function workspaceOf(
 }
 
 /** What a stub's peek counts on its work line (ADR-0001 C3): waiting on
- * you, not those 「待核对」; running; and the relays it takes part in. */
+ * you, as the board and the card count it (#640: not those 「待核对」 nor
+ * the backlog); running; and the relays it takes part in, none for a place
+ * with no part in relays. */
 export interface PeekWork {
   waiting: number;
   running: number;
-  relays: number;
+  relays: number | null;
 }
 
 /** The work line's counts for the place behind a mark; none for Hermes, the
@@ -99,28 +102,25 @@ export function peekWork(
   >,
   mark: string,
 ): PeekWork | undefined {
-  if (placeOf(mark).kind === "feishu") return undefined;
+  const { kind, relay } = placeOf(mark);
+  if (kind === "feishu") return undefined;
   const place = workspaceOf(snapshot, mark);
-  const waiting = place.waiting.filter((entry) => !entry.stale);
-  if (!sourcesForMark(snapshot, mark).includes("chatgpt"))
-    return {
-      waiting: waiting.length,
-      running: place.running.length,
-      relays: place.relays.length,
-    };
+  const now = Date.parse(snapshot.generatedAt);
+  const waiting = place.waiting.filter(
+    (entry) => !entry.stale && !inBacklog(entry, now),
+  );
+  const relays = relay ? place.relays.length : null;
+  if (relay !== "reviewer")
+    return { waiting: waiting.length, running: place.running.length, relays };
   const handoffs = snapshot.handoffs ?? [];
   const own = (list: readonly LiveSession[]) =>
     list.filter((entry) => !isReview(entry.session, handoffs)).length;
-  const groups = groupRelays(
-    handoffs,
-    snapshot.sessions,
-    Date.parse(snapshot.generatedAt),
-  );
+  const groups = groupRelays(handoffs, snapshot.sessions, now);
   const count = (group: string) =>
     groups.filter((entry) => entry.group === group).length;
   return {
     waiting: own(waiting) + count("need"),
     running: own(place.running) + count("move"),
-    relays: place.relays.length,
+    relays,
   };
 }
