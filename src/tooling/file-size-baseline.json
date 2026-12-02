@@ -122,7 +122,7 @@
   "src/packages/hud/src/bots/clawd.ts": 385,
   "src/packages/hud/src/bots/mark-director.ts": 465,
   "src/packages/hud/src/geometry.ts": 339,
-  "src/packages/hud/src/model.ts": 330,
+  "src/packages/hud/src/model.ts": 327,
   "src/packages/hud/src/panel/AgentBoard.tsx": 394,
   "src/packages/hud/src/panel/HermesBoard.tsx": 382,
   "src/packages/hud/src/panel/QuotaSection.tsx": 324,

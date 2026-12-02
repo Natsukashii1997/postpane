@@ -1,5 +1,6 @@
 import type { IslandEvent } from "@agent-hud/protocol";
 import { agentArtworkKey } from "../agent-artwork.ts";
+import { PLACES, placeOf } from "../places.ts";
 import { isFailure } from "./failure-list.ts";
 
 /** How each place's new reply leaves the sidebar (ADR-0001 第 7 条, one
@@ -8,18 +9,15 @@ import { isFailure } from "./failure-list.ts";
  * within seconds, while the person is reading Feishu, not the sidebar, so
  * its reply would be gone before they turn; ChatGPT answers in a browser tab
  * the same way. A source not listed folds on the clock. */
-export const REPLY_STAY: Readonly<Record<string, "clock" | "seen">> = {
-  claude: "clock",
-  codex: "clock",
-  chatgpt: "seen",
-  deepseek: "clock",
-  hermes: "seen",
-};
+export const REPLY_STAY: Readonly<Record<string, "clock" | "seen">> =
+  Object.fromEntries(PLACES.map(([key, place]) => [key, place.replyStays]));
 
 /** Whether a notice waits on the sidebar until it has been looked at,
  * rather than folding away after a few seconds: a reply from a place set so. */
 export function staysUntilSeen(event: IslandEvent | undefined): boolean {
-  return event?.kind === "completion" && REPLY_STAY[event.source] === "seen";
+  return (
+    event?.kind === "completion" && placeOf(event.source).replyStays === "seen"
+  );
 }
 
 /** Whether a notice folds away on the 4-second clock: not a reply that

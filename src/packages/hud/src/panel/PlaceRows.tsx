@@ -10,6 +10,7 @@ import { useFormat } from "@agent-hud/ui/format-context";
 import { handoffFor } from "../alerts/handoff-card";
 import { agentArtworkKey } from "../agent-artwork";
 import { isReview } from "../chatgpt-desk";
+import { launchFor } from "../places";
 import type { LiveSession } from "./agent-board";
 import { useBoardInks } from "./AgentBoard";
 import { placeRows } from "./place-sessions";
@@ -69,13 +70,7 @@ export function PlaceRows({
           entry.session.source,
           entry.session.id,
         )}
-        waits={
-          entry.session.source === "claude"
-            ? snapshot.relayLaunches?.find(
-                (launch) => launch.session === entry.session.id,
-              )
-            : undefined
-        }
+        waits={launchFor(snapshot, entry.session)}
         now={now}
         light={light}
         first={index === 0}
