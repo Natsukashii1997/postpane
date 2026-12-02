@@ -43,7 +43,9 @@ impl Book {
     /// The words that opened `id` in a named conversation, never known to
     /// have gone in (#444 review round 3 P1-03): on the card already. Only
     /// an answer to them, named by their request, is theirs, not one to the
-    /// same words typed there before, and it cannot pass (L3 P1-10).
+    /// same words typed there before, and it cannot pass (L3 P1-10). Not
+    /// looked for (`to_find` knows only a later review's `~send` request):
+    /// their answer, or the person, settles them (#646).
     pub fn opened_unsure(&mut self, id: &str, request: &str, words: &str) -> bool {
         let pending = Pending {
             request: request.to_owned(),
