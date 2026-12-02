@@ -6,6 +6,7 @@ import { agentArtworkKey as vendorKey } from "../agent-artwork.ts";
 import { sourceID, sourcesForMark } from "../resting-agents.ts";
 import type { LiveSession } from "./agent-board.ts";
 import { inBacklog } from "./backlog.ts";
+import { placeOf } from "../places.ts";
 
 /** Past this many running sessions, a place's fold into one line. */
 export const RUNNING_FOLD = 3;
@@ -94,7 +95,7 @@ export function boardPlaces(
  * those 「待核对」, and how many. Hermes waits on no one (ADR-0001). */
 export function boardWaiting(places: readonly BoardPlace[], now = Date.now()) {
   return places
-    .filter((place) => vendorKey(place.source) !== "hermes")
+    .filter((place) => placeOf(place.source).kind !== "feishu")
     .map((place) => ({
       key: place.key,
       source: place.source,

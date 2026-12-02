@@ -4,6 +4,7 @@ import { liveSessions, type LiveSession } from "./panel/agent-board.ts";
 import { sourceID, sourcesForMark } from "./resting-agents.ts";
 import { isReview } from "./chatgpt-desk.ts";
 import { groupRelays } from "./relay-groups.ts";
+import { placeOf } from "./places.ts";
 
 export { isStale } from "./stale.ts";
 
@@ -18,8 +19,10 @@ export function relaysOf(
   handoffs: readonly Handoff[] | undefined,
   place: string,
 ): Handoff[] {
+  const role = placeOf(place).relay;
+  if (!role) return [];
   const live = liveHandoffs(handoffs ?? []);
-  if (place === "chatgpt") return live;
+  if (role === "reviewer") return live;
   return live.filter((handoff) => doerOf(handoff) === place);
 }
 
@@ -95,7 +98,7 @@ export function peekWork(
   >,
   mark: string,
 ): PeekWork | undefined {
-  if (mark === "hermes") return undefined;
+  if (placeOf(mark).kind === "feishu") return undefined;
   const place = workspaceOf(snapshot, mark);
   const waiting = place.waiting.filter((entry) => !entry.stale);
   if (!sourcesForMark(snapshot, mark).includes("chatgpt"))

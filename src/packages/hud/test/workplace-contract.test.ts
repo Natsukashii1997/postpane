@@ -188,6 +188,7 @@ test("回执停留是每家一项配置：Hermes、ChatGPT 看过才收，其余
   assert.deepEqual(REPLY_STAY, {
     claude: "clock",
     codex: "clock",
+    antigravity: "clock",
     chatgpt: "seen",
     deepseek: "clock",
     hermes: "seen",

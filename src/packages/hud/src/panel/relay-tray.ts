@@ -1,4 +1,5 @@
 import type { RelayLaunch, Session } from "@agent-hud/protocol";
+import { placeOf } from "../places.ts";
 
 /** What a row's swipe tray offers (relay batch B, #124): hand the session's
  * work to another agent, or remove the row. */
@@ -72,8 +73,8 @@ export function trayFlick(clock: () => number = () => performance.now()) {
  * `relay_to_chatgpt` itself); any other only leaves the sidebar. */
 export function trayKinds(session: Session): TrayKind[] {
   const local =
-    (session.source === "claude" && session.client !== "claude-cloud") ||
-    session.source === "codex";
+    placeOf(session.source).relay === "doer" &&
+    session.client !== "claude-cloud";
   return local ? ["review", "test", "cont", "disc", "rm"] : ["rm"];
 }
 

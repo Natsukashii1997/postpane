@@ -23,6 +23,8 @@ import type { GlowEffect, GlowStyle } from "./HUDGlow";
 import type { UsageStyle } from "./usage-meter/arcs";
 import { isBusy } from "./stale.ts";
 import { peekWork, type PeekWork } from "./workspace.ts";
+import { placeOf } from "./places.ts";
+import type { Doer } from "./alerts/handoff-doer.ts";
 import {
   moneyAmount,
   snapshotLanguage,
@@ -179,20 +181,17 @@ export function vendorsFromSnapshot(
       key === vendorKey("chatgpt") && !quotas.length
         ? chatgptDesk(snapshot, now, snapshotLanguage(snapshot) === "zh")
         : undefined;
+    const role = placeOf(key).relay;
     const relay = relayStamps(
       snapshot,
-      key === vendorKey("chatgpt")
-        ? "chatgpt"
-        : key === "claude" || key === "codex"
-          ? key
-          : null,
+      role === "reviewer" ? "chatgpt" : role === "doer" ? (key as Doer) : null,
       now,
       desk?.pressing,
     );
     // A review falling overdue changes the stamp with no new snapshot.
     if (relay?.until != null) expiresAt = Math.min(expiresAt, relay.until);
     const deepseekBalances =
-      key === "deepseek" && !quotas.length
+      placeOf(key).reading === "balance" && !quotas.length
         ? snapshot.billing.filter((b) => vendorKey(b.vendor) === key)
         : [];
     return {
@@ -287,7 +286,7 @@ export function configuredVendors(
 ): HUDVendor[] {
   const available = vendorsFromSnapshot(snapshot, config.mode).map((vendor) => {
     if (vendor.quotas.length) return withShownRows(vendor, config.panelLayout);
-    if (vendor.key !== "deepseek") return vendor;
+    if (placeOf(vendor.key).reading !== "balance") return vendor;
     const rows = snapshot.billing.filter(
       (row) => vendorKey(row.vendor) === vendor.key,
     );

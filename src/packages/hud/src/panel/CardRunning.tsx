@@ -3,6 +3,7 @@ import type { Snapshot } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
 import { handoffFor } from "../alerts/handoff-card";
 import { cardColumn } from "../card-column";
+import { launchFor } from "../places";
 import { usePaper } from "../paper";
 import { SectionTitle, cardInks } from "../permissions/ListCard";
 import { runningForMark } from "./running-rows";
@@ -47,13 +48,7 @@ export function CardRunning({
             entry.session.source,
             entry.session.id,
           )}
-          waits={
-            entry.session.source === "claude"
-              ? snapshot.relayLaunches?.find(
-                  (launch) => launch.session === entry.session.id,
-                )
-              : undefined
-          }
+          waits={launchFor(snapshot, entry.session)}
           now={now}
           light={light}
           first={index === 0}
