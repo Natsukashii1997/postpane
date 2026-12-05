@@ -3,6 +3,7 @@ import { agentArtworkKey } from "../agent-artwork.ts";
 import { foldsByItself } from "./reply-stays.ts";
 import { isFailure, takeLine } from "./failure-list.ts";
 import { answersElsewhere } from "../permissions/approval-list.ts";
+import { newestFirstBy } from "../newest-first.ts";
 
 /** One card of the sidebar's news queue (IslandNews keeps the queue). */
 export type LaneCard =
@@ -106,6 +107,18 @@ export function laneRequests(
       )
     : [];
 }
+
+/** The requests a reply's card lists under 「待审批」: all but the card in
+ * front, newest first like the waiting card (owner 2026-11-14, #325; #653).
+ * They come in oldest first, the order the tag tells them (#563). */
+export const listedRequests = <T extends Pick<Approval, "id" | "createdAt">>(
+  requests: readonly T[],
+  currentID: string,
+): T[] =>
+  newestFirstBy(
+    requests.filter((request) => request.id !== currentID),
+    (request) => request.createdAt,
+  );
 
 /** The queue without the requests no longer waiting, settled as the queue
  * itself will be a render later. The snapshot drops an answered request

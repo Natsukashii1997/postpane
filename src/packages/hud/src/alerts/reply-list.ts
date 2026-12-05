@@ -9,6 +9,7 @@ import {
   type ApprovalEntry,
 } from "../permissions/approval-list.ts";
 import { plainText } from "../permissions/reply-closing.ts";
+import { newestFirstBy } from "../newest-first.ts";
 
 /** The reply card's lines: one per reply waiting, with its session. */
 export function replyEntries(
@@ -26,13 +27,8 @@ export function replyEntries(
 }
 
 /** The replies newest first; a reply without a readable time goes last. */
-export function newestFirst(entries: readonly ApprovalEntry[]) {
-  const time = (entry: ApprovalEntry) => {
-    const at = Date.parse(entry.at);
-    return Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
-  };
-  return [...entries].sort((a, b) => time(b) - time(a));
-}
+export const newestFirst = (entries: readonly ApprovalEntry[]) =>
+  newestFirstBy(entries, (entry) => entry.at);
 
 /** The newest reply: the one the card opens. */
 export function newestReply(

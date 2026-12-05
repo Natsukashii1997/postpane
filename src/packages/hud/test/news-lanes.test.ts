@@ -5,6 +5,7 @@ import {
   askedInFront,
   blocksNotice,
   laneEvents,
+  listedRequests,
   liveQueue,
   newsLanes,
   promoteNewestWaiting,
@@ -211,4 +212,26 @@ test("the front prefers the newest request answerable here (#331)", () => {
     [claudeAsk, gone],
   )[1];
   assert.equal(lane.front.id, "ask-1");
+});
+
+// A reply's card lists the other requests under 「待审批」 newest first, as
+// the waiting card and its 「等待处理」 do (owner 2026-11-14, #325; #653);
+// the requests come in oldest first, the order the tag tells them (#563).
+test("a reply's card lists the waiting requests newest first, the one in front left out", () => {
+  const oldestFirst = [
+    request("a", "claude", 1),
+    request("b", "codex", 2),
+    request("c", "claude", 3),
+    { ...request("d", "claude", 4), createdAt: "not a time" },
+  ];
+  assert.deepEqual(
+    listedRequests(oldestFirst, "b").map((each) => each.id),
+    ["c", "a", "d"],
+  );
+  assert.deepEqual(listedRequests([], "b"), []);
+  // The list given is left as it was.
+  assert.deepEqual(
+    oldestFirst.map((each) => each.id),
+    ["a", "b", "c", "d"],
+  );
 });
