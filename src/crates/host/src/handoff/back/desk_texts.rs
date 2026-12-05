@@ -103,6 +103,7 @@ pub(super) fn flaw_text(flaw: Flaw) -> &'static str {
         }
         Flaw::Mismatch => "评审出口与结论对不上",
         Flaw::NoVersion => "缺「受审版本：…」",
+        Flaw::Blockers => "审查出口与未决数对不上",
     }
 }
 pub(super) fn flaw_text_en(flaw: Flaw) -> &'static str {
@@ -113,6 +114,7 @@ pub(super) fn flaw_text_en(flaw: Flaw) -> &'static str {
         Flaw::UnknownExit => "the way out is none of the five",
         Flaw::Mismatch => "the way out and the verdict do not go together",
         Flaw::NoVersion => "no 「受审版本：…」 line",
+        Flaw::Blockers => "the way out and the open P0/P1 count deny each other",
     }
 }
 pub(super) fn back_retry(error: &str) -> String {
@@ -255,6 +257,9 @@ pub(super) fn review_flaw_text(flaw: Flaw) -> &'static str {
         Flaw::NoExit | Flaw::UnknownExit => "审查出口只认 通过 / 返修 / 证据不足暂停 / 决策升级",
         Flaw::Mismatch => "审查出口与结论对不上（通过配通过，其余配需修改）",
         Flaw::NoVersion => "写了通过却没写「受审版本：…」，认不出审的是哪个提交",
+        Flaw::Blockers => {
+            "重判一次后审查出口仍与未决数对不上（未决 P0、P1 都为 0 时不能返修，有未决时不能通过）"
+        }
     }
 }
 pub(super) fn no_verdict(how: Sent) -> String {

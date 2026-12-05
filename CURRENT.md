@@ -2,6 +2,20 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 审核门：出口和未决数对不上时请 ChatGPT 重判一次（2026-12-05，Claude，常浩 12-05 授权本任务无人托管、AI 终判即定稿；PR 见本分支，审查通过后合并装机）
+
+- 时间：开工 `2026-12-05 11:18`（`date` 记录）。来由：常浩要把送审改成分阶段规则、由规则管住轮数（agent-kit#236、审查契约 v0.4，PR agent-kit#238）。近两周 305 封「返修」回信里 106 封自己写着「未决 P0 0，P1 0」，驿窗只展示未决数，这些回信照样往返。
+- 改了哪些文件：
+  - 你要求的：`gate/book.rs`（`decide()` 在出口与未决数对不上时转 `Next::Format`，补过仍不对转 `BadTail(Flaw::Blockers)`；`Handoff::blockers_denied`）、`gate/book_io.rs`（`open_blockers` 读「未决：P0 n，P1 n」）、`gate/desk.rs`（重判的固定话术）、`book.rs` / `back/desk_texts.rs`（`Flaw::Blockers` 及三处文字）、`docs/chatgpt-channel.md`「审核门」。
+  - 我顺手改的：送审说明多一句新规则：`apps/mcp/src/relay.ts` 工具说明第 6 项、`handoff.rs` 的 `REVIEW_TAIL`。
+  - 改变了已有行为：返修且未决为零、通过且有未决，不再按写的出口处理，改请 ChatGPT 重判一次（不计轮）；送审说明多一句话。
+- 测试：新测试 `a_way_out_that_its_open_blockers_deny_is_judged_again_once` 先跑红（`evidence/2026-12-05-651-exit-count/red.txt`）再转绿；`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 `1354 passed / 0 failed`，前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。第二遍全量时 Chrome 插件 `a page whose handle cannot prove the sign's token is not trusted` 挂过一次（本轮没动 Chrome 插件，第一、三遍都过），按偶发处理，见下「范围外发现」。
+- 验证：单元测试（替身通过）；真实送审验证在合并装机后用 agent-kit#238 跑。
+- 截图：无（没有界面改动）。
+- 发布与回读：未发布，审查通过合并后从 main 打包装机。
+- 与授权不一致之处：无。范围外发现：上面那条 Chrome 插件测试偶发失败；`book.rs` 的 `taken_over` 再导出、`book_guard.rs` 的 `unsettled_top` 只有测试在用，编译有告警，没动。
+- 本轮新坑：无。
+
 ## 审核门读 PR 当前提交：每次启动联网子程序时读当下的系统代理（2026-12-05，Claude，常浩在协调会话要求在驿窗开会话修，#648；PR #649 ChatGPT 第 5 轮通过，已 squash 合并 `2be9163c`；已从与 main 同内容的提交打包装机，回读通过）
 
 - 时间：开工 `2026-12-05 09:31`（按会话记录第一条时间）。来由：12-05 09:04、09:10 对 agent-kit#214，09:31、10:10 对 my-skills#182，ChatGPT 回信「通过」后审核门回读 PR 当前提交都报「读取超时；不经代理再读也失败：读取超时」，通过没记上，交还常浩。

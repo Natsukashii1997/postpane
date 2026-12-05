@@ -56,6 +56,30 @@ pub fn reviewed_commit(reply: &str) -> Option<String> {
         })
 }
 
+/// The P0 and P1 an answer says are still open, from its 「未决：P0 n，P1 n」
+/// line among the last few (review contract §4); None when there is none.
+pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
+    let count = |text: &str, tag: &str| -> Option<u32> {
+        let rest = &text[text.find(tag)? + tag.len()..];
+        let digits: String = rest
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    };
+    reply
+        .lines()
+        .rev()
+        .map(|l| l.replace("**", "").replace('`', ""))
+        .filter(|l| !l.trim().is_empty())
+        .take(6)
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix("未决")?.to_ascii_uppercase();
+            Some((count(&rest, "P0")?, count(&rest, "P1")?))
+        })
+}
+
 /// The commit a brief names for review: a full hash on a line about the head.
 pub fn head_in(brief: &str) -> Option<String> {
     brief
