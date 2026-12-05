@@ -56,7 +56,7 @@ impl Engine {
         for (key, value) in extra {
             command.env(key, value);
         }
-        crate::os::configure_command(&mut command);
+        crate::prepare_child(&mut command);
         crate::os::isolate_process_tree(&mut command);
         let mut child = command
             .spawn()

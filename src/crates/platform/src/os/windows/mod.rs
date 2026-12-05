@@ -13,9 +13,10 @@ pub(crate) const READS_PROCESS_ENVIRONMENT: bool = false;
 /// The desktop app's resume link for a background job is unverified here.
 pub(crate) const MOVES_CLAUDE_JOBS: bool = false;
 /// The system proxy is read on macOS only so far (#567); here programs
-/// keep the proxy variables they were given.
-pub(crate) fn system_proxy() -> Option<String> {
-    None
+/// keep the proxy variables they were given, and this app's own clients
+/// the proxy reqwest reads by itself (#648).
+pub(crate) fn system_proxy() -> Result<Option<String>, String> {
+    Ok(None)
 }
 pub(crate) use files::{
     capture_stderr, hook_configuration, owned_by_user, owner_only, private_append,

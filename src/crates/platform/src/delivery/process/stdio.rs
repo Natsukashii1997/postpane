@@ -36,7 +36,7 @@ impl StdioServer {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        crate::os::configure_command(&mut command);
+        crate::prepare_child(&mut command);
         let job = children::Job::new()?;
         let mut child = command.spawn()?;
         if let Err(error) = job.assign(&child) {

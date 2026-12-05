@@ -87,7 +87,7 @@ impl ProcessRunner for NativeProcessRunner {
         if let Some(folder) = &plan.directory {
             command.current_dir(folder);
         }
-        crate::os::configure_command(&mut command);
+        crate::prepare_child(&mut command);
         let mut child = command.spawn()?;
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
@@ -136,7 +136,7 @@ impl ProcessRunner for NativeProcessRunner {
         if let Some(folder) = &plan.directory {
             command.current_dir(folder);
         }
-        crate::os::configure_command(&mut command);
+        crate::prepare_child(&mut command);
         Ok(Box::new(Spawned(Some(command.spawn()?))))
     }
     fn open(&self, uri: &str) -> Result<()> {

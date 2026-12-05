@@ -12,7 +12,7 @@ fn context(home: &Path) -> AccountContext {
         data_dir: home.into(),
         env: HashMap::new(),
         account_homes: HashMap::new(),
-        http: reqwest::blocking::Client::new(),
+        http: crate::child_proxy::LiveClient::new(crate::accounts::http::client).unwrap(),
         children: Arc::new(Mutex::new(Vec::new())),
         cancelled: Arc::new(AtomicBool::new(false)),
         copilot_consent: Arc::new(AtomicBool::new(false)),
