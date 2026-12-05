@@ -609,9 +609,9 @@
 
 - 现象：11-27 一天里本机 Claude Code 命令行登录掉了 6 次（`postpane.log` 00:25、11:18、14:42、20:41、23:48，11-28 00:29 都是接力回信唤醒报 `OAuth session expired and could not be refreshed`）。每次掉线，驿窗的 Claude 额度变成「过期」，卡上的周额度暗印（#319）和票根数字按设计不再显示；有待处理时卡上不放额度区块，「已退出登录」的提示也看不到，看上去像暗印被改坏了。常浩在终端重登，浏览器显示授权成功，终端却报 `OAuth error: Request failed with status code 403`。
 - 根因：本机直连 api.anthropic.com、platform.claude.com 一律 403（IPv4、IPv6 都是，`curl --noproxy '*'`），经本机代理 127.0.0.1:8086 才通。`claude` 只认环境变量里的代理、不认 Mac 系统代理；驿窗自己的 HTTP 走系统代理（连接都落在 8086），可它从程序坞或登录项启动时环境里没有代理变量，启动的 claude（读额度引擎、接力回信唤醒、开新会话）全部直连。登录凭据隔几小时要续期，由正在跑的 claude 去续，碰上不带代理的那个就失败。和全局坑里 11-14 数字分身那条（交互终端缺代理）是同一类，第二次出现。
-- 正确做法：驿窗启动时环境里没有任何代理变量、系统代理开着，就把系统代理写进自己的环境（`HTTPS_PROXY`/`HTTP_PROXY` 大小写两套，`NO_PROXY` 留本机地址），之后启动的子程序都继承（`platform/src/child_proxy.rs`，#567）；启动日志写一行 `Programs started from here go through the system proxy …`。判断「登好了」以 `claude auth status` 为 `loggedIn: true` 为准，不以浏览器页面为准；在桌面应用的 Bash 里验证要用 `env -i HOME=$HOME USER=$USER PATH=…` 去掉桌面应用的变量。终端一侧由 `~/.zshrc` 的 `claude` 包装函数自动带系统代理（不进仓库）。
+- 正确做法：驿窗启动的子程序要带上系统代理（`HTTPS_PROXY`/`HTTP_PROXY` 大小写两套，`NO_PROXY` 留本机地址，`platform/src/child_proxy.rs`，#567）。注意：#567 当初是启动时读一次写进自己的环境，开机时代理还没起来就一直不带，见 L-99；现在是每启动一个联网子程序时读当下的系统代理。判断「登好了」以 `claude auth status` 为 `loggedIn: true` 为准，不以浏览器页面为准；在桌面应用的 Bash 里验证要用 `env -i HOME=$HOME USER=$USER PATH=…` 去掉桌面应用的变量。终端一侧由 `~/.zshrc` 的 `claude` 包装函数自动带系统代理（不进仓库）。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-28-567-child-proxy/`（`red.txt` `green.txt` `check.txt` `test.txt`，隔离启动日志在 `sandbox-home/`，`zshrc.before` 为改前备份）。
-- 升级：〔结构〕已升级（2026-11-28，#567）：驿窗启动时统一补系统代理，所有子程序继承，不再逐处带。可提议提升为全局坑：并进全局坑 11-14 那条，补「图形界面应用启动的命令行工具」这一面。
+- 升级：〔结构〕已升级（2026-11-28，#567；2026-12-05 #648 改为每次启动子程序时读当下的系统代理，见 L-99）：联网子程序统一从一处拿系统代理，不再逐处带。可提议提升为全局坑：并进全局坑 11-14 那条，补「图形界面应用启动的命令行工具」这一面。
 
 ## L-76 换底后整份提交，把别人刚合并的改动当成自己的删除带进 PR，squash 合并后已验收的功能整段消失（2026-11-28）
 
@@ -790,3 +790,11 @@
 - 正确做法：驿窗凡是要靠命令行 Claude 跑的事（后台开会话、续跑），先 `claude auth status` 看 `loggedIn`；没登录就不开、把原因（含怎么登录）告诉发起方，不指望之后再补一句救回来。命令行登录本身只有常浩能做。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-30-617-handoff-bg-start/real-run-41fc964a.txt`（会话逐句和驿窗日志）。
 - 升级：〔结构〕已升级（2026-11-30，#617）：后台开交接会话前用 #622 的同一处检查 `claude_wake::ready`（`host/src/messages/handoff.rs`），后台续接和开会话共用一个入口。可提议提升为全局坑：图形界面应用借用命令行工具时，命令行自己的登录状态要单独查。
+
+## L-99 驿窗只在启动那一刻读系统代理，开机自启时代理软件还没开，之后一天半启动的子程序全部直连；审核门读 PR 当前提交超时，两次「通过」都没记上（2026-12-05）
+
+- 现象：12-05 09:04、09:10 对 agent-kit#214，09:31 对 my-skills#182，ChatGPT 回信「通过」后审核门回读 PR 当前提交，都报「读取超时；不经代理再读也失败：读取超时」，记「版本待核」交还常浩。同一时间终端里 `gh api`、`git ls-remote` 1 秒多就读到，GitHub 没问题。
+- 根因：#567 让驿窗启动时读一次 Mac 系统代理、写进自己的环境给子程序继承。12-04 09:37 开机，09:38:23 驿窗和代理软件同一秒自启（`ps` 看两个进程启动时间一样），那一刻系统代理还没开、`launchctl` 里也还没有代理变量，驿窗读到空，什么也没写；之后它启动的所有子程序（审核门的 `git ls-remote`、读额度引擎里的 claude 和 agy、送话进程）都不带代理，「经代理读」其实也是直连。直连 GitHub 时通时断（12-05 09:45 超时、09:55 连续 6 次 1 秒内通），碰上断的时候两次读都超时。驿窗自己读额度的网络客户端也是启动时建一次，系统代理同样定格在建的那一刻。12-04 那次启动后日志里没有 `Programs started from here go through the system proxy` 一行，这本来是能一眼看到的信号，但没人去看。
+- 正确做法：不在启动时把代理写死。每启动一个会联网的子程序时读当下的系统代理交给它（`hand_system_proxy`，平台层 `prepare_child`、host 的 `configure_client_command` 和审核门的 `git` 都走这一处）；常驻的网络客户端用 `live_proxy`，每次请求时读当下的系统代理。环境里本来就有代理变量的照旧不动。系统代理变了日志记一行（开着记地址，没开记「直连」）。排查「终端里好、驿窗里不好」的网络问题，先 `lsof -nP -a -p <驿窗子进程> -i TCP` 看连的是 `127.0.0.1:8086` 还是外网地址（只认环境变量的 claude、agy 才说明问题，codex 自己会读系统代理），不读进程环境（G-42）。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/`（`running-app-direct.txt`：改前装机版拉起的 claude 直连 `160.79.104.10:443`、agy 直连 Google 卡在 SYN_SENT；`green-red.txt`：去掉全部代理变量的环境里修后连续读 #214 7 次都在 1.7 秒内读到 `86e0c13`，直连同期也通，说明直连是时好时坏）。
+- 升级：〔结构〕已升级（2026-12-05，#648）：子程序和常驻网络客户端都在用的那一刻读系统代理，单测 `a_proxy_switched_on_after_launch_reaches_the_next_program` 守住「启动后才开的代理也能用上」。可提议提升为全局坑：并进 G-19（常驻服务缺代理），补「代理在服务之后才起来」这一面。
