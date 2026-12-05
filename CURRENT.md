@@ -2,7 +2,7 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
-## 审核门：出口和未决数对不上时请 ChatGPT 重判一次（2026-12-05，Claude，常浩 12-05 授权本任务无人托管、AI 终判即定稿；PR 见本分支，审查通过后合并装机）
+## 审核门：出口和未决数对不上时请 ChatGPT 重判一次（2026-12-05，Claude，常浩 12-05 授权本任务无人托管、AI 终判即定稿；#652 审查 2 轮通过后合并 `ecee94c`，从 main 打包装机回读通过）
 
 - 时间：开工 `2026-12-05 11:18`（`date` 记录）。来由：常浩要把送审改成分阶段规则、由规则管住轮数（agent-kit#236、审查契约 v0.4，PR agent-kit#238）。近两周 305 封「返修」回信里 106 封自己写着「未决 P0 0，P1 0」，驿窗只展示未决数，这些回信照样往返。
 - 改了哪些文件：
@@ -13,7 +13,7 @@
 - 测试：新测试 `a_way_out_that_its_open_blockers_deny_is_judged_again_once` 先跑红（`evidence/2026-12-05-651-exit-count/red.txt`）再转绿；`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 `1354 passed / 0 failed`，前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。第二遍全量时 Chrome 插件 `a page whose handle cannot prove the sign's token is not trusted` 挂过一次（本轮没动 Chrome 插件，第一、三遍都过），按偶发处理，见下「范围外发现」。
 - 验证：单元测试（替身通过）；真实送审验证在合并装机后用 agent-kit#238 跑。
 - 截图：无（没有界面改动）。
-- 发布与回读：未发布，审查通过合并后从 main 打包装机。
+- 发布与回读：#652 合并为 `ecee94c`（合并前变基到 `115976b`，代码改动与受审 `96e73a8` 逐行一致，变基后全量 6 套 0 失败、Rust 1366 passed）；从 main 打包，`install.sh 651-exit-count-main`：装前 `66c7e66fd512` 已备份，产物 `2c10c9b8b933` / 已装 `2c10c9b8b933`，签名一致，侧栏在动；装前装后差异只在侧栏 [1717–1875] 一条；`install.sh check`：已装的是 `ecee94c` 构建、一致。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-05-651-exit-count-main/PostPane-66c7e66fd512.app" /Applications/PostPane.app; open /Applications/PostPane.app`。装机后第一次送审：agent-kit#238（审查链 `r1a24494266b00`）。
 - 与授权不一致之处：无。范围外发现：上面那条 Chrome 插件测试偶发失败；`book.rs` 的 `taken_over` 再导出、`book_guard.rs` 的 `unsettled_top` 只有测试在用，编译有告警，没动。
 - 本轮新坑：无。
 
