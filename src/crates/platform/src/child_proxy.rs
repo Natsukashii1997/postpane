@@ -140,8 +140,8 @@ fn settle(
 
 /// A client this app keeps (#648), built again when the system proxy
 /// changes. reqwest reads the proxy once, as a client is built, from the
-/// environment and the system's own settings (its exceptions, and Windows'
-/// too); a client built before the proxy was on would go straight out for
+/// environment (`NO_PROXY` too) and the system's own settings (Windows' as
+/// well); a client built before the proxy was on would go straight out for
 /// good. Naming a proxy, the environment is what reqwest goes by: no watch.
 #[derive(Clone)]
 pub(crate) struct LiveClient<T> {
