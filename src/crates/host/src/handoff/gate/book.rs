@@ -552,6 +552,11 @@ mod tests {
                 Next::Escalate,
             ),
             ("s7", FIX, Next::Back),
+            (
+                "s8",
+                "未决：P0：0，P1：0\n审查出口：返修\n结论：需修改",
+                Next::Format,
+            ),
         ] {
             let id = open(&mut book, session, None, None);
             round(&mut book, &id, session, reply, 1);

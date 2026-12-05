@@ -62,7 +62,7 @@ pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
     let count = |text: &str, tag: &str| -> Option<u32> {
         let rest = &text[text.find(tag)? + tag.len()..];
         let digits: String = rest
-            .trim_start()
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '='))
             .chars()
             .take_while(char::is_ascii_digit)
             .collect();
