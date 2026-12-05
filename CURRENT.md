@@ -9,6 +9,7 @@
   - 你要求的：`gate/book.rs`（`decide()` 在出口与未决数对不上时转 `Next::Format`，补过仍不对转 `BadTail(Flaw::Blockers)`；`Handoff::blockers_denied`）、`gate/book_io.rs`（`open_blockers` 读「未决：P0 n，P1 n」）、`gate/desk.rs`（重判的固定话术）、`book.rs` / `back/desk_texts.rs`（`Flaw::Blockers` 及三处文字）、`docs/chatgpt-channel.md`「审核门」。
   - 我顺手改的：送审说明多一句新规则：`apps/mcp/src/relay.ts` 工具说明第 6 项、`handoff.rs` 的 `REVIEW_TAIL`。
   - 改变了已有行为：返修且未决为零、通过且有未决，不再按写的出口处理，改请 ChatGPT 重判一次（不计轮）；送审说明多一句话。
+- 审查返修（ChatGPT 第 1 轮「返修」，审查链 `r1a2445ab37604`，按审查契约 v0.4 首次送审）：PP652-P1-01 重判回信漏写「未决」会退回不核对、把已识别的 P1 放行：被请重判后必须写出读得出的「未决」，否则 `BadTail(Flaw::Blockers)`；同时 `open_blockers` 只认最新一条「未决」行，读不出不拿旧行顶替。PP652-P1-02 送审说明漏了「未决 0 时可以证据不足暂停、决策升级」：`relay.ts`、`REVIEW_TAIL` 改成和通道文档一致。PP652-P2-01 重判话术加「未决数按台账实际状态统计、不为对上出口而降」。PP652-P2-02 PR 改动清单按最终 head 重算。新测试 `judged_again_it_must_say_what_is_open`、`only_the_newest_open_line_counts` 先跑红（`evidence/2026-12-05-651-exit-count/red-r2.txt`）再修。
 - 测试：新测试 `a_way_out_that_its_open_blockers_deny_is_judged_again_once` 先跑红（`evidence/2026-12-05-651-exit-count/red.txt`）再转绿；`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 `1354 passed / 0 failed`，前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。第二遍全量时 Chrome 插件 `a page whose handle cannot prove the sign's token is not trusted` 挂过一次（本轮没动 Chrome 插件，第一、三遍都过），按偶发处理，见下「范围外发现」。
 - 验证：单元测试（替身通过）；真实送审验证在合并装机后用 agent-kit#238 跑。
 - 截图：无（没有界面改动）。

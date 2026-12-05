@@ -193,6 +193,12 @@ impl Handoff {
                 Next::Format
             };
         }
+        // Asked to judge again, it must say what is open (PP652-P1-01): leaving
+        // 「未决」 out never lets the denied way out through.
+        let asked_again = self.substantive().and_then(|(_, s)| s.text.as_deref());
+        if mended && asked_again.is_some_and(denies) && open_blockers(reply).is_none() {
+            return Next::BadTail(Flaw::Blockers);
+        }
         match way {
             Review::Pass => Next::Pass,
             Review::Escalate => Next::Escalate,
@@ -206,17 +212,7 @@ impl Handoff {
     /// with some. With no 「未决」 line there is nothing to deny.
     pub fn blockers_denied(&self) -> bool {
         let reply = self.last_reply().and_then(|s| s.text.as_deref());
-        let Some(reply) = reply.filter(|_| !self.thinking()) else {
-            return false;
-        };
-        let (Ok(Some(way)), Some((p0, p1))) = (review_exit(reply), open_blockers(reply)) else {
-            return false;
-        };
-        match way {
-            Review::Fix => p0 + p1 == 0,
-            Review::Pass => p0 + p1 > 0,
-            Review::NeedEvidence | Review::Escalate => false,
-        }
+        !self.thinking() && reply.is_some_and(denies)
     }
     /// The newest answer that reviewed, and which answer it is (1 first),
     /// as kept in `replies/`: not one only mending the last lines (#347).
@@ -263,6 +259,18 @@ fn reviewed(steps: &[Step]) -> u32 {
         }
     }
     count
+}
+
+/// Whether an engineering answer's way out and its 「未决」 deny each other.
+fn denies(reply: &str) -> bool {
+    let (Ok(Some(way)), Some((p0, p1))) = (review_exit(reply), open_blockers(reply)) else {
+        return false;
+    };
+    match way {
+        Review::Fix => p0 + p1 == 0,
+        Review::Pass => p0 + p1 > 0,
+        Review::NeedEvidence | Review::Escalate => false,
+    }
 }
 
 #[cfg(test)]
@@ -562,6 +570,42 @@ mod tests {
             round(&mut book, &id, session, reply, 1);
             assert_eq!(book.get(&id).unwrap().next(), Some(next), "{reply}");
         }
+    }
+
+    #[test]
+    fn judged_again_it_must_say_what_is_open() {
+        // Asked to judge again (PP652-P1-01): an answer leaving out 「未决」, or
+        // with one that cannot be read, never passes.
+        let mut book = Book::default();
+        for (session, mended) in [
+            ("s1", "审查出口：通过\n结论：通过"),
+            ("s2", "未决：见台账\n审查出口：通过\n结论：通过"),
+        ] {
+            let id = open(&mut book, session, None, None);
+            let pass = "全文\n未决：P0 0，P1 1\n审查出口：通过\n结论：通过";
+            round(&mut book, &id, session, pass, 1);
+            assert!(book.format_asked(&id, "请重判", 20));
+            book.replied(&format!("c-{session}"), mended, Some("m9"), 21);
+            let next = book.get(&id).unwrap().next();
+            assert_eq!(next, Some(Next::BadTail(Flaw::Blockers)), "{mended}");
+        }
+        // Mended for another flaw, an answer with no 「未决」 goes on as before.
+        let id = open(&mut book, "s3", None, None);
+        round(&mut book, &id, "s3", "全文\n审查出口：通过", 1);
+        assert!(book.format_asked(&id, "请补写", 20));
+        book.replied("c-s3", "审查出口：通过\n结论：通过", Some("m9"), 21);
+        assert_eq!(book.get(&id).unwrap().next(), Some(Next::Pass));
+    }
+
+    #[test]
+    fn only_the_newest_open_line_counts() {
+        // An unreadable newest 「未决」 is not stood in for by an older one.
+        let reply = "未决：P0 0，P1 0\n正文\n未决：见上\n审查出口：返修\n结论：需修改";
+        assert_eq!(super::open_blockers(reply), None);
+        assert_eq!(
+            super::open_blockers("**未决：** P0 1，P1 2\n结论"),
+            Some((1, 2))
+        );
     }
 
     #[test]
