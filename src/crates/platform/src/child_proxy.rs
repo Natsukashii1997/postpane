@@ -37,7 +37,10 @@ fn has_proxy(env: &HashMap<String, String>) -> bool {
 /// What to add to `env` so its programs go through `proxy`: both spellings
 /// of each variable, and this machine kept direct. Nothing when `env`
 /// already names a proxy or there is none to hand on.
-fn additions(env: &HashMap<String, String>, proxy: Option<&str>) -> Vec<(&'static str, String)> {
+pub(crate) fn additions(
+    env: &HashMap<String, String>,
+    proxy: Option<&str>,
+) -> Vec<(&'static str, String)> {
     let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty()) else {
         return vec![];
     };
