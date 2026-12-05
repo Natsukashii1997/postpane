@@ -8,7 +8,7 @@ import type { PanelLayout, Snapshot } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
 import { vendorKey } from "../model";
 import { chatgptDesk, isReview } from "../chatgpt-desk";
-import { groupRelays, splitRelays } from "../relay-groups";
+import { placeRelays, relayRow } from "../workspace";
 import { liveSessions } from "./agent-board";
 import { sessionScope } from "./place-sessions";
 import { PlaceRows, SessionsHeading } from "./PlaceRows";
@@ -23,9 +23,10 @@ import type { Logo } from "./theme";
 /** The panel's sessions (owner, 2026-11-05): those waiting on you, then
  * those at work, each with what it waits on or does and a way back to it.
  * On one agent's card they are its 「等待处理」 and
- * 「正在进行」 (owner, 2026-11-14). ChatGPT's relays are its work too
- * (#427, the owner chose 甲 on 2026-11-19): listed in both, not only behind
- * the paper plane. */
+ * 「正在进行」 (owner, 2026-11-14). A place's relays are its work too
+ * (#427, the owner chose 甲 on 2026-11-19 for ChatGPT; Claude's and Codex's
+ * the same, #640, 2026-12-02): listed in both, not only behind the paper
+ * plane, each in place of the session it stands for. */
 export function SourceSessions({
   snapshot,
   focusVendor,
@@ -64,7 +65,13 @@ export function SourceSessions({
   const handoffs = snapshot.handoffs ?? [];
   const isReviewRow = (entry: (typeof live)[number]) =>
     entry.session.source === "chatgpt" && isReview(entry.session, handoffs);
-  const upper = live.filter((entry) => !isReviewRow(entry));
+  // One place's card lists its relays in place of the sessions they stand
+  // for; the board keeps ChatGPT's reviews on their slip.
+  const fold = focusVendor;
+  const relays = fold ? placeRelays(snapshot, fold, now) : undefined;
+  const upper = live.filter((entry) =>
+    relays ? !relayRow(entry.session, handoffs) : !isReviewRow(entry),
+  );
   const lower = live.filter(isReviewRow);
   // ChatGPT's own panel lists every chat of today, the replied ones under
   // those answering, as many as its stub counts (#219).
@@ -72,7 +79,6 @@ export function SourceSessions({
     focusVendor && vendorKey(focusVendor) === vendorKey("chatgpt")
       ? chatgptDesk(snapshot, now, zh)
       : null;
-  const relays = desk ? groupRelays(handoffs, snapshot.sessions, now) : [];
   const replied = desk
     ? desk.day.flatMap((chat) => {
         const session =
@@ -94,7 +100,6 @@ export function SourceSessions({
   }, [snapshot.sessions, snapshot.approvals, prune]);
   // One agent's running rows fold past three (C1) in place of the scroll; a
   // list of every agent's still scrolls past `limit`.
-  const fold = focusVendor;
   const rows = useRef<HTMLDivElement>(null);
   const [rowsHeight, setRowsHeight] = useState<number>();
   useLayoutEffect(() => {
@@ -142,7 +147,7 @@ export function SourceSessions({
           onStats={onStats}
           card
           place={focusVendor}
-          relays={desk ? splitRelays(relays) : undefined}
+          relays={relays}
           news={
             news ??
             (replied.length

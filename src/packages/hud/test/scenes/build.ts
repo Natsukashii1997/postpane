@@ -13,25 +13,24 @@ import type {
   Snapshot,
 } from "@agent-hud/protocol";
 import base from "./base.json" with { type: "json" };
+import { WORKPLACES as PLACE_WORKPLACES } from "../../src/places.ts";
 
 /** The scenes' clock: 2026-11-14 14:00 Beijing time. */
 export const NOW = Date.parse("2026-11-14T06:00:00.000Z");
 export const at = (minutesAgo: number) =>
   new Date(NOW - minutesAgo * 60_000).toISOString();
 
-/** The four workplaces and Hermes, by their source ids. */
-export type Place = "claude" | "codex" | "chatgpt" | "deepseek" | "hermes";
-export const WORKPLACES: readonly Place[] = [
-  "claude",
-  "codex",
-  "chatgpt",
-  "deepseek",
-];
+/** The five workplaces and Hermes, by their source ids. */
+export type Place =
+  "claude" | "codex" | "chatgpt" | "antigravity" | "deepseek" | "hermes";
+/** The workplaces, as the sidebar's place table has them (#640). */
+export const WORKPLACES = PLACE_WORKPLACES as readonly Place[];
 
 const CLIENTS: Record<Place, string> = {
   claude: "Claude Code Desktop",
   codex: "Codex Desktop",
   chatgpt: "",
+  antigravity: "",
   deepseek: "",
   hermes: "",
 };
@@ -259,7 +258,7 @@ export function relay(spec: RelaySpec): Handoff {
   };
 }
 
-function account(vendor: "claude" | "codex", plan: string) {
+function account(vendor: "claude" | "codex" | "antigravity", plan: string) {
   return {
     id: `account:scene-${vendor}`,
     provider: vendor,
@@ -273,7 +272,7 @@ function account(vendor: "claude" | "codex", plan: string) {
 }
 
 function quota(
-  vendor: "claude" | "codex",
+  vendor: "claude" | "codex" | "antigravity",
   short: "5h" | "7d",
   used: number,
 ): Quota {
@@ -292,6 +291,29 @@ function quota(
     observedAt: at(1),
     metrics: { unavailable: {} },
   } as unknown as Quota;
+}
+
+/** Antigravity's windows as the agents crate reads them: a group and a
+ * bucket in the name, the group's word in the short label. */
+function antigravityQuotas(): Quota[] {
+  const row = (
+    group: string,
+    word: string,
+    short: "5h" | "7d",
+    used: number,
+  ): Quota =>
+    ({
+      ...quota("antigravity", short, used),
+      id: `antigravity:scene:${word}:${short}`,
+      name: `${group} · ${short === "5h" ? "Five Hour" : "Weekly"} Limit Remaining`,
+      shortLabel: `${word} ${short}`,
+    }) as Quota;
+  return [
+    row("Gemini Models", "Gemini", "7d", 25),
+    row("Gemini Models", "Gemini", "5h", 0),
+    row("Claude and GPT models", "3rd-party", "7d", 80),
+    row("Claude and GPT models", "3rd-party", "5h", 50),
+  ];
 }
 
 const BALANCE = {
@@ -357,10 +379,16 @@ export function snapshot(parts: SceneParts): Snapshot {
       } as Quota,
       quota("codex", "5h", 5),
       quota("codex", "7d", 40),
+      // Antigravity's two groups, named as its language server names them.
+      ...antigravityQuotas(),
     ],
     billing: [BALANCE],
     // One account each, so the card's head shows its plan (#371).
-    accounts: [account("claude", "Max"), account("codex", "Pro")],
+    accounts: [
+      account("claude", "Max"),
+      account("codex", "Pro"),
+      account("antigravity", "Pro"),
+    ],
     sessions: parts.sessions ?? [],
     approvals: parts.approvals ?? [],
     requestDeliveries: [],

@@ -176,8 +176,6 @@ test("卡片整体一套左对齐线：图标线 0、文字线 30，各块都引
     /const MARK_COLUMN = GRID\.text - 10;/,
   );
   assert.match(read("panel/AgentBoard.tsx"), /padding: "6px 6px 6px 0"/);
-  assert.match(
-    read("panel/SourceBalances.tsx"),
-    /paddingLeft: headed \? 0 : GRID\.text/,
-  );
+  // A balance is a row like a quota window, on the same line (#640).
+  assert.match(read("panel/BalanceLine.tsx"), /padding: "6px 6px 6px 0"/);
 });

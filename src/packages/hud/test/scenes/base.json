@@ -161,10 +161,41 @@
     {
       "accountStatus": {
         "checkedAt": "2026-11-14T06:00:00.000Z",
-        "configurableFields": [
-          "apiKey",
-          "baseUrl"
+        "failingSince": null,
+        "failure": null,
+        "notice": null,
+        "service": null,
+        "status": "ready",
+        "unreviewedHooks": []
+      },
+      "dataStatus": "supported",
+      "detected": true,
+      "discovery": {
+        "configured": true,
+        "evidence": [
+          "client-storage",
+          "configuration-file",
+          "executable",
+          "parsed-local-sessions"
         ],
+        "installed": true,
+        "usage": true
+      },
+      "enabled": true,
+      "id": "antigravity",
+      "name": "Antigravity",
+      "notice": null,
+      "recent": {
+        "costs": {},
+        "tokens": 0,
+        "unpricedTokens": 0
+      },
+      "sessions": 0
+    },
+    {
+      "accountStatus": {
+        "checkedAt": "2026-11-14T06:00:00.000Z",
+        "configurableFields": ["apiKey", "baseUrl"],
         "configured": false,
         "failingSince": null,
         "failure": null,
@@ -177,10 +208,7 @@
       "detected": true,
       "discovery": {
         "configured": false,
-        "evidence": [
-          "client-storage",
-          "parsed-local-sessions"
-        ],
+        "evidence": ["client-storage", "parsed-local-sessions"],
         "installed": true,
         "usage": true
       },
@@ -278,7 +306,7 @@
   },
   "sourcePreferences": {
     "antigravity": {
-      "live": false
+      "live": true
     },
     "chatgpt": {
       "live": true

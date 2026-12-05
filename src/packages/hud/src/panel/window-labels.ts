@@ -3,13 +3,20 @@
 // settings, saved layouts) match on those words, so the panel translates
 // them only where it shows them: "Current session" → "5 小时",
 // "Weekly limit · Opus" → "每周 · Opus", and Claude's Fable week as claude.ai
-// names it, "Fable 额度". An English panel keeps Core's name.
+// names it, "Fable 额度"; Antigravity's "Gemini Models · Weekly Limit
+// Remaining" → "Gemini · 每周" (#640). An English panel keeps Core's name.
 import type { Language } from "@agent-hud/ui/format";
 
 const PERIODS: [RegExp, string][] = [
-  [/^(current session|5h|5h limit|5-hour (limit|quota)|5 hours?)$/i, "5 小时"],
+  [
+    /^(current session|5h|5h limit|5-hour (limit|quota)|5 hours?|five hour limit( remaining)?)$/i,
+    "5 小时",
+  ],
   [/^(daily|daily (usage )?limit|daily quota)$/i, "每天"],
-  [/^(weekly|weekly (usage )?limit|weekly quota)$/i, "每周"],
+  [/^(weekly|weekly (usage )?limit( remaining)?|weekly quota)$/i, "每周"],
+  // Antigravity's model groups, as short as the other agents' windows.
+  [/^gemini models$/i, "Gemini"],
+  [/^claude (and|&) gpt models$/i, "Claude·GPT"],
   [/^(monthly|monthly (usage )?limit|monthly quota)$/i, "每月"],
   [/^(annual|annual (usage )?limit|annual quota)$/i, "每年"],
   [/^(usage limit|quota)$/i, "额度"],

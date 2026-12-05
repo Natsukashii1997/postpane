@@ -52,6 +52,13 @@ const running = [
     startedAgo: 1,
   }),
   session({
+    place: "antigravity",
+    id: "a-run",
+    title: "整理设计稿说明",
+    state: "running",
+    startedAgo: 4,
+  }),
+  session({
     place: "deepseek",
     id: "d-run",
     title: "翻译接口文档",
@@ -62,7 +69,7 @@ const running = [
 
 const allRunning: Scene = {
   key: "all-running",
-  title: "四家各有一个在跑，没有任何审批",
+  title: "五家各有一个在跑，没有任何审批",
   snapshot: snapshot({ sessions: running }),
 };
 
@@ -152,7 +159,7 @@ const claudeOldAsk: Scene = {
 
 const waitingNoCard: Scene = {
   key: "waiting-no-card",
-  title: "Claude、DeepSeek 各有一个「等你回复」但没有审批卡",
+  title: "Claude、Antigravity、DeepSeek 各有一个「等你回复」但没有审批卡",
   snapshot: snapshot({
     sessions: [
       session({
@@ -168,6 +175,13 @@ const waitingNoCard: Scene = {
         title: "等你回复：继续翻译吗",
         state: "waiting",
         lastAgo: 8,
+      }),
+      session({
+        place: "antigravity",
+        id: "a-idlewait",
+        title: "等你回复：按哪版改",
+        state: "waiting",
+        lastAgo: 6,
       }),
       running[0],
     ],
@@ -290,13 +304,14 @@ const failed: Scene = {
 
 const replies: Scene = {
   key: "replies",
-  title: "四家都刚回复完",
+  title: "五家都刚回复完",
   snapshot: snapshot({
     sessions: running.map((s) => ({ ...s, state: "idle" as const })),
     events: [
       reply("claude", "c-run", 1, "整理周报模板"),
       reply("codex", "x-run", 2, "补齐解析器测试"),
       reply("chatgpt", "chatgpt:g-run", 3, "比较两种排期写法"),
+      reply("antigravity", "a-run", 5, "整理设计稿说明"),
       reply("deepseek", "d-run", 4, "翻译接口文档"),
     ],
   }),
@@ -399,7 +414,7 @@ const everything: Scene = {
       ...twoRelays.snapshot.sessions,
       ...codexApproval.snapshot.sessions,
       running[0],
-      running[3],
+      running.find((s) => s.id === "d-run")!,
       ...failed.snapshot.sessions.slice(0, 1),
     ],
     approvals: [

@@ -89,6 +89,7 @@ export function useBoardBlocks({
               Logo={Logo}
               onStats={onStats}
               headed={headed}
+              now={Date.parse(snapshot.generatedAt)}
             />
           );
           return {
