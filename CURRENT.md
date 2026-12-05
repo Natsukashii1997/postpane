@@ -2,6 +2,21 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 审核门读 PR 当前提交：每次启动联网子程序时读当下的系统代理（2026-12-05，Claude，常浩在协调会话要求在驿窗开会话修，#648；PR #649，审查通过后按常设授权合并；已装本分支包，回读见下）
+
+- 时间：开工 `2026-12-05 09:31`（按会话记录第一条时间）。来由：12-05 09:04、09:10 对 agent-kit#214，09:31、10:10 对 my-skills#182，ChatGPT 回信「通过」后审核门回读 PR 当前提交都报「读取超时；不经代理再读也失败：读取超时」，通过没记上，交还常浩。
+- 根因：#567 只在驿窗启动那一刻读一次系统代理。12-04 09:38:23 开机时驿窗和代理软件同一秒自启，代理还没开，驿窗读到空，之后它启动的所有子程序都直连；直连 GitHub 时通时断（09:32 直连 40 秒超时，09:55 连续 6 次 1 秒内通）。改前装机版拉起的 claude 直连 `160.79.104.10:443`、agy 直连 Google 卡在 SYN_SENT，都没走 `127.0.0.1:8086`。详见 L-99。
+- 改了哪些文件：
+  - 你要求的：`host/src/handoff/gate/desk_pr_head.rs`「经代理读」改为读当下的系统代理（每日自检读 main 共用同一条路）；`platform/src/child_proxy.rs` 新增 `hand_system_proxy`，去掉启动时写环境的 `inherit_system_proxy`（`host/src/lib.rs`、`platform/src/lib.rs`、`runtime/src/lib.rs` 同批迁完）。
+  - 我顺手改的（同一根因）：平台层联网子程序改走 `prepare_child`（`accounts/engine.rs`、`delivery/process/mod.rs` 两处、`delivery/process/stdio.rs`、`navigation/claude_job.rs`）；host `system/mod.rs` 的 `configure_client_command` 也带上；读额度的常驻网络客户端改为每次请求读当下的系统代理（`accounts/mod.rs` + `live_proxy`）。`docs/LESSONS.md` 新增 L-99，L-75 改指新做法。
+  - 改变了已有行为：驿窗启动后才打开的系统代理，之后启动的子程序和读额度请求都会用上（原来要重启驿窗）。DECIDED 2026-11-24「先经代理、失败再直连」不变。
+- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（host `384 passed; 0 failed; 1 ignored`，platform `332 passed; 0 failed`，前端 `ℹ pass 599` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。新单测 5 条（`a_proxy_switched_on_after_launch_reaches_the_next_program` 等）。没有先单独跑出红：新测试测的是新接口，旧接口表达不了「启动后才开的代理」。
+- 验证：真实读取 `real_pr_head`（`#[ignore]`）在 `env -i HOME=$HOME PATH=/usr/bin:/bin`（模拟图形界面启动、没有代理变量、系统代理开着）下读 agent-kit#214 7 次都在 0.68–1.65 秒读到 `86e0c136751db72019a6fa7cfaa974bbc48321b9`，my-skills#182 1.36 秒读到 `d8f95e1f`：替身通过（真实 GitHub、真实代码，启动环境是模拟的）。「开机时代理还没起来」那条路实机要重启电脑才能复现，没做。
+- 截图：无界面改动；装机冒烟图在证据目录 `smoke-before-after-1.png`（差异只是重启后冒出的两条回复小签）。
+- 发布与回读：装本分支包，产物 `518808b32f4b` / 已装 `518808b32f4b`，10:31:58 启动；回滚 `osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/PostPane-6063c81c2731.app" /Applications/PostPane.app; open /Applications/PostPane.app`。证据目录 `~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/`。
+- 与授权不一致之处：无。范围外发现：① agent-kit 推送前检查「没有测试保护的代码不许大改」不认 Rust 写在同一文件里的 `#[cfg(test)]` 单测（Go 的同目录测试认）；② `pnpm run check` 有两条 main 上原有的编译警告（`taken_over`、`unsettled_top` 未用）。
+- 本轮新坑：L-99。可提议提升为全局坑：并进 G-19，补「代理在常驻服务之后才起来」。
+
 ## 侧栏五家展示统一 第 1 批：各家能力表一处化（2026-12-02，Claude，常浩回「都按推荐」，#640；PR 见本分支，审查通过后合并；装机并入第 2 批一起做）
 
 - 时间：开工 `2026-12-02 08:18`（`date` 记录）。来由：常浩要 Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家按同一类统一展示；梳理后他回「都按推荐」，分四批做（#640），这是第 1 批：界面不变，先把「哪家能做什么」收成一张表。
