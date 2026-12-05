@@ -142,27 +142,26 @@ fn settle(
 /// changes. reqwest reads the proxy once, as a client is built, from the
 /// environment (`NO_PROXY` too) and the system's own settings (Windows' as
 /// well); a client built before the proxy was on would go straight out for
-/// good. Naming a proxy, the environment is what reqwest goes by: no watch.
+/// good. Watched even when the environment names a proxy: reqwest fills
+/// what the environment leaves out (HTTPS, say) from the system's settings
+/// (review PP649-P2-08), and which comes first stays reqwest's to say.
 #[derive(Clone)]
 pub(crate) struct LiveClient<T> {
     build: fn() -> Result<T, String>,
     held: Arc<Mutex<(Option<String>, T)>>,
-    watch: bool,
 }
 
 impl<T: Clone> LiveClient<T> {
     pub(crate) fn new(build: fn() -> Result<T, String>) -> Result<Self, String> {
-        Self::start(build, !has_proxy(&std::env::vars().collect()), current)
+        Self::start(build, current)
     }
 
     fn start(
         build: fn() -> Result<T, String>,
-        watch: bool,
         current: impl FnOnce() -> Option<String>,
     ) -> Result<Self, String> {
-        let proxy = if watch { current() } else { None };
-        let held = Arc::new(Mutex::new((proxy, build()?)));
-        Ok(Self { build, held, watch })
+        let held = Arc::new(Mutex::new((current(), build()?)));
+        Ok(Self { build, held })
     }
 
     /// The client for the system proxy as it is now; read here, on the
@@ -172,7 +171,7 @@ impl<T: Clone> LiveClient<T> {
     }
 
     fn get_with(&self, current: impl FnOnce() -> Option<String>) -> T {
-        let proxy = if self.watch { current() } else { None };
+        let proxy = current();
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if held.0 != proxy {
             match (self.build)() {
@@ -276,15 +275,13 @@ mod tests {
     #[test]
     fn a_client_is_built_again_only_when_the_system_proxy_changes() {
         let proxy = || Some("http://127.0.0.1:8086".to_owned());
-        let client = LiveClient::start(build, true, || None).unwrap();
+        let client = LiveClient::start(build, || None).unwrap();
         let first = client.get_with(|| None);
+        assert_eq!(client.get_with(|| None), first);
         let switched_on = client.get_with(proxy);
         assert_ne!(first, switched_on);
         assert_eq!(client.get_with(proxy), switched_on);
-        // With a proxy the environment names, reqwest goes by that alone.
-        let named = LiveClient::start(build, false, || panic!("asked")).unwrap();
-        let held = named.get_with(|| panic!("asked"));
-        assert_eq!(named.get_with(|| panic!("asked")), held);
+        assert_ne!(client.get_with(|| None), switched_on);
     }
 
     #[test]

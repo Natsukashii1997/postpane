@@ -4,35 +4,44 @@
 
 /// The system proxy as a URL (`http://127.0.0.1:8086`), the HTTPS one
 /// before the HTTP one; None when neither is on. An error when `scutil` did
-/// not answer: that says nothing of whether a proxy is on (#648).
+/// not answer, or answered what does not read as its settings: that says
+/// nothing of whether a proxy is on (#648, review PP649-P1-03).
 pub(crate) fn system_proxy() -> Result<Option<String>, String> {
-    super::super::unix::script_output("exec /usr/sbin/scutil --proxy")
-        .map(|text| from_scutil(&text))
-        .ok_or_else(|| "scutil --proxy did not answer".to_owned())
+    let text = super::super::unix::script_output("exec /usr/sbin/scutil --proxy")
+        .ok_or("scutil --proxy did not answer")?;
+    from_scutil(&text)
 }
 
 /// Reads `scutil --proxy`'s dictionary: `HTTPSEnable : 1` with its
-/// `HTTPSProxy` and `HTTPSPort`, else the same for HTTP.
-fn from_scutil(text: &str) -> Option<String> {
+/// `HTTPSProxy` and `HTTPSPort`, else the same for HTTP. A proxy switched on
+/// without a host and port it can be reached at is not read as none.
+fn from_scutil(text: &str) -> Result<Option<String>, String> {
+    if !text.contains("<dictionary>") {
+        return Err("scutil --proxy answered no settings".into());
+    }
     let value = |key: &str| {
         text.lines().find_map(|line| {
             let (name, value) = line.split_once(" : ")?;
             (name.trim() == key).then(|| value.trim())
         })
     };
-    ["HTTPS", "HTTP"].into_iter().find_map(|kind| {
+    for kind in ["HTTPS", "HTTP"] {
         if value(&format!("{kind}Enable")) != Some("1") {
-            return None;
+            continue;
         }
-        let host = value(&format!("{kind}Proxy")).filter(|host| !host.is_empty())?;
-        let port = value(&format!("{kind}Port"))?.parse::<u16>().ok()?;
+        let host = value(&format!("{kind}Proxy")).filter(|host| !host.is_empty());
+        let port = value(&format!("{kind}Port")).and_then(|port| port.parse::<u16>().ok());
+        let (Some(host), Some(port)) = (host, port) else {
+            return Err(format!("the {kind} proxy is on without a host and port"));
+        };
         let host = if host.contains(':') && !host.starts_with('[') {
             format!("[{host}]")
         } else {
             host.to_owned()
         };
-        Some(format!("http://{host}:{port}"))
-    })
+        return Ok(Some(format!("http://{host}:{port}")));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -55,7 +64,7 @@ mod tests {
 
     #[test]
     fn reads_the_https_proxy() {
-        assert_eq!(from_scutil(ON).as_deref(), Some("http://127.0.0.1:8086"));
+        assert_eq!(from_scutil(ON), Ok(Some("http://127.0.0.1:8086".into())));
     }
 
     #[test]
@@ -66,13 +75,13 @@ mod tests {
   HTTPProxy : proxy.lan
   HTTPSEnable : 0
 }";
-        assert_eq!(from_scutil(text).as_deref(), Some("http://proxy.lan:7890"));
+        assert_eq!(from_scutil(text), Ok(Some("http://proxy.lan:7890".into())));
     }
 
     #[test]
     fn brackets_an_ipv6_host() {
-        let text = "  HTTPSEnable : 1\n  HTTPSPort : 8086\n  HTTPSProxy : ::1\n";
-        assert_eq!(from_scutil(text).as_deref(), Some("http://[::1]:8086"));
+        let text = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 8086\n  HTTPSProxy : ::1\n}";
+        assert_eq!(from_scutil(text), Ok(Some("http://[::1]:8086".into())));
     }
 
     #[test]
@@ -83,12 +92,22 @@ mod tests {
   ProxyAutoConfigEnable : 1
   ProxyAutoConfigURLString : http://wpad/wpad.dat
 }";
-        assert_eq!(from_scutil(off), None);
-        assert_eq!(from_scutil(""), None);
-        // On, but without a port it names nothing to go through.
-        assert_eq!(
-            from_scutil("  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n"),
-            None
-        );
+        assert_eq!(from_scutil(off), Ok(None));
+        // Nothing set at all lists no Enable keys.
+        assert_eq!(from_scutil("<dictionary> {\n}"), Ok(None));
+    }
+
+    #[test]
+    fn what_does_not_read_as_settings_is_not_none() {
+        // Empty, or not the dictionary scutil prints.
+        assert!(from_scutil("").is_err());
+        assert!(from_scutil("No proxies\n").is_err());
+        // On, but without a port or a host it names nothing to go through.
+        let no_port = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n}";
+        assert!(from_scutil(no_port).is_err());
+        let no_host = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 8086\n}";
+        assert!(from_scutil(no_host).is_err());
+        let bad_port = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : h\n  HTTPSPort : x\n}";
+        assert!(from_scutil(bad_port).is_err());
     }
 }
