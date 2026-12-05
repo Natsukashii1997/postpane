@@ -173,9 +173,7 @@ impl AccountService {
         gate: CollectionGate,
         readers: Providers,
     ) -> Result<Self, String> {
-        // Never follow a redirect carrying credentials to a different origin.
-        // This client lives as long as the app: the system proxy is read at
-        // each request, not once when it is built (#648).
+        // No credentialed redirects off-origin; the proxy read per request (#648).
         let http = crate::child_proxy::live_proxy(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
