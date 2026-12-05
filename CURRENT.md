@@ -35,6 +35,37 @@
 - skill 进化：无。
 - 本轮新坑：无。
 
+## 审核门：出口和未决数对不上时请 ChatGPT 重判一次（2026-12-05，Claude，常浩 12-05 授权本任务无人托管、AI 终判即定稿；#652 审查 2 轮通过后合并 `ecee94c`，从 main 打包装机回读通过）
+
+- 时间：开工 `2026-12-05 11:18`（`date` 记录）。来由：常浩要把送审改成分阶段规则、由规则管住轮数（agent-kit#236、审查契约 v0.4，PR agent-kit#238）。近两周 305 封「返修」回信里 106 封自己写着「未决 P0 0，P1 0」，驿窗只展示未决数，这些回信照样往返。
+- 改了哪些文件：
+  - 你要求的：`gate/book.rs`（`decide()` 在出口与未决数对不上时转 `Next::Format`，补过仍不对转 `BadTail(Flaw::Blockers)`；`Handoff::blockers_denied`）、`gate/book_io.rs`（`open_blockers` 读「未决：P0 n，P1 n」）、`gate/desk.rs`（重判的固定话术）、`book.rs` / `back/desk_texts.rs`（`Flaw::Blockers` 及三处文字）、`docs/chatgpt-channel.md`「审核门」。
+  - 我顺手改的：送审说明多一句新规则：`apps/mcp/src/relay.ts` 工具说明第 6 项、`handoff.rs` 的 `REVIEW_TAIL`。
+  - 改变了已有行为：返修且未决为零、通过且有未决，不再按写的出口处理，改请 ChatGPT 重判一次（不计轮）；送审说明多一句话。
+- 审查返修（ChatGPT 第 1 轮「返修」，审查链 `r1a2445ab37604`，按审查契约 v0.4 首次送审）：PP652-P1-01 重判回信漏写「未决」会退回不核对、把已识别的 P1 放行：被请重判后必须写出读得出的「未决」，否则 `BadTail(Flaw::Blockers)`；同时 `open_blockers` 只认最新一条「未决」行，读不出不拿旧行顶替。PP652-P1-02 送审说明漏了「未决 0 时可以证据不足暂停、决策升级」：`relay.ts`、`REVIEW_TAIL` 改成和通道文档一致。PP652-P2-01 重判话术加「未决数按台账实际状态统计、不为对上出口而降」。PP652-P2-02 PR 改动清单按最终 head 重算。新测试 `judged_again_it_must_say_what_is_open`、`only_the_newest_open_line_counts` 先跑红（`evidence/2026-12-05-651-exit-count/red-r2.txt`）再修。
+- 测试：新测试 `a_way_out_that_its_open_blockers_deny_is_judged_again_once` 先跑红（`evidence/2026-12-05-651-exit-count/red.txt`）再转绿；`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 `1354 passed / 0 failed`，前端 `ℹ pass 599`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。第二遍全量时 Chrome 插件 `a page whose handle cannot prove the sign's token is not trusted` 挂过一次（本轮没动 Chrome 插件，第一、三遍都过），按偶发处理，见下「范围外发现」。
+- 验证：单元测试（替身通过）；真实送审验证在合并装机后用 agent-kit#238 跑。
+- 截图：无（没有界面改动）。
+- 发布与回读：#652 合并为 `ecee94c`（合并前变基到 `115976b`，代码改动与受审 `96e73a8` 逐行一致，变基后全量 6 套 0 失败、Rust 1366 passed）；从 main 打包，`install.sh 651-exit-count-main`：装前 `66c7e66fd512` 已备份，产物 `2c10c9b8b933` / 已装 `2c10c9b8b933`，签名一致，侧栏在动；装前装后差异只在侧栏 [1717–1875] 一条；`install.sh check`：已装的是 `ecee94c` 构建、一致。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-05-651-exit-count-main/PostPane-66c7e66fd512.app" /Applications/PostPane.app; open /Applications/PostPane.app`。装机后第一次送审：agent-kit#238（审查链 `r1a24494266b00`）。
+- 与授权不一致之处：无。范围外发现：上面那条 Chrome 插件测试偶发失败；`book.rs` 的 `taken_over` 再导出、`book_guard.rs` 的 `unsettled_top` 只有测试在用，编译有告警，没动。
+- 本轮新坑：无。
+
+## 审核门读 PR 当前提交：每次启动联网子程序时读当下的系统代理（2026-12-05，Claude，常浩在协调会话要求在驿窗开会话修，#648；PR #649 ChatGPT 第 5 轮通过，已 squash 合并 `2be9163c`；已从与 main 同内容的提交打包装机，回读通过）
+
+- 时间：开工 `2026-12-05 09:31`（按会话记录第一条时间）。来由：12-05 09:04、09:10 对 agent-kit#214，09:31、10:10 对 my-skills#182，ChatGPT 回信「通过」后审核门回读 PR 当前提交都报「读取超时；不经代理再读也失败：读取超时」，通过没记上，交还常浩。
+- 根因：#567 只在驿窗启动那一刻读一次系统代理。12-04 09:38:23 开机时驿窗和代理软件同一秒自启，代理还没开，驿窗读到空，之后它启动的所有子程序都直连；直连 GitHub 时通时断（09:32 直连 40 秒超时，09:55 连续 6 次 1 秒内通）。改前装机版拉起的 claude 直连 `160.79.104.10:443`、agy 直连 Google 卡在 SYN_SENT，都没走 `127.0.0.1:8086`。详见 L-99。
+- 改了哪些文件：
+  - 你要求的：`host/src/handoff/gate/desk_pr_head.rs`「经代理读」改为读当下的系统代理（每日自检读 main 共用同一条路）；`platform/src/child_proxy.rs` 新增 `hand_system_proxy`，去掉启动时写环境的 `inherit_system_proxy`（`host/src/lib.rs`、`platform/src/lib.rs`、`runtime/src/lib.rs` 同批迁完）。
+  - 我顺手改的（同一根因）：平台层联网子程序改走 `prepare_child`（`accounts/engine.rs`、`delivery/process/mod.rs` 两处、`delivery/process/stdio.rs`、`navigation/claude_job.rs`）；host `system/mod.rs` 的 `configure_client_command` 也带上；读额度的常驻网络客户端改为系统代理变了就重建（`child_proxy.rs` 的 `LiveClient`，`accounts/http.rs` 的 `client`，`accounts/host.rs`、`accounts/mod.rs` 改用它）；读系统代理分「开着 / 关着 / 读不到」（`os/*/proxy`、`os/*/mod.rs`），读不到时沿用上一次读到的值。`docs/LESSONS.md` 新增 L-99，L-75 改指新做法。
+  - 改变了已有行为：驿窗启动后才打开的系统代理，之后启动的子程序和读额度请求都会用上（原来要重启驿窗）。DECIDED 2026-11-24「先经代理、失败再直连」不变。
+- 审查：ChatGPT 第 1 轮「返修」（审查链 `r1a24403b51507`）3 个 P1：P1-01 拿 `Proxy::custom` 顶掉 reqwest 自带系统代理，Windows 系统代理丢了；P1-02 例外列表和 `NO_PROXY` 对自定义代理不生效；P1-03 读不到系统代理被当成关着。前两条改成重建客户端、代理交回 reqwest 自己读；第三条分出「读不到」。P1-02 里 macOS 系统代理例外列表没人读（子程序是 #567 起的老行为；reqwest 自己读系统代理时也不读例外，修前修后一样），转单 #650。P2-04（每次请求起 scutil 卡运行时）随重建方案消失；P2-05（日志倒序）改成读和记日志在同一把锁里。第 2 轮「返修」：P1-03 再细分，`scutil` 输出认不出、显示开着却缺地址或端口都算读不到（不再当成关着）；它另要求「启动后第一次就读不到时审核门暂停、不直连」，我提议判定不成立：直连读到的提交号同样由 github.com 的证书担保，代理只管连不连得上，而「经代理失败再直连」是 DECIDED 2026-11-24 常浩定的，要改须常浩确认。P2-08 常驻客户端改为一直看系统代理（环境只写了一部分代理时 reqwest 会用系统设置补齐）。第 3 轮「返修」：ChatGPT 接受了 P1-03 问题 A 判定不成立（直连读到的提交号同样可信，DECIDED 11-24 已授权直连兜底），P1 全部关闭；剩 P2-09，系统代理地址校验补上端口不能为 0、主机只许名字和地址用的字符、开关值认不出算读不到；PAC 模式下的日志改成「没有固定的 HTTP/HTTPS 系统代理」。第 4 轮「返修」：P2-09 手写的主机字符白名单放进了拼不成地址的值（`[`、`::::`），又拒了合法的中文域名，改成交给 URL 解析器（`reqwest::Url`）判断，地址只在 `proxy_url` 一处拼、一处校验。
+- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（host `384 passed; 0 failed; 1 ignored`，platform `332 passed; 0 failed`，前端 `ℹ pass 599` `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。新单测 5 条（`a_proxy_switched_on_after_launch_reaches_the_next_program` 等）。没有先单独跑出红：新测试测的是新接口，旧接口表达不了「启动后才开的代理」。
+- 验证：真实读取 `real_pr_head`（`#[ignore]`）在 `env -i HOME=$HOME PATH=/usr/bin:/bin`（模拟图形界面启动、没有代理变量、系统代理开着）下读 agent-kit#214 7 次都在 0.68–1.65 秒读到 `86e0c136751db72019a6fa7cfaa974bbc48321b9`，my-skills#182 1.36 秒读到 `d8f95e1f`：替身通过（真实 GitHub、真实代码，启动环境是模拟的）。「开机时代理还没起来」那条路实机要重启电脑才能复现，没做。
+- 截图：无界面改动；装机冒烟图在证据目录 `smoke-before-after-1.png`（差异只是重启后冒出的两条回复小签）。
+- 发布与回读：合并后装 `4f775d2a` 打的包（与 main `2be9163c` 的 tree 同为 `22e3595a`），产物 `66c7e66fd512` / 已装 `66c7e66fd512`，12:34:15 启动；`postpane.log` 12:34:19 记「Programs started from here go through the system proxy http://127.0.0.1:8086 (#567, #648)」。审查第 5 轮「通过」由装着第 1 轮代码的驿窗按通过结束（接力 `h1a24403b51507` 不再在未结束列表里），10:31 装机后没有再出现「读不到 PR 提交」。回滚 `osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/PostPane-518808b32f4b.app" /Applications/PostPane.app; open /Applications/PostPane.app`。此前第 1 轮装过一次本分支包：产物 `518808b32f4b`，10:31:58 启动；证据目录 `~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/`。
+- 与授权不一致之处：无。范围外发现：① agent-kit 推送前检查「没有测试保护的代码不许大改」不认 Rust 写在同一文件里的 `#[cfg(test)]` 单测（Go 的同目录测试认）；② `pnpm run check` 有两条 main 上原有的编译警告（`taken_over`、`unsettled_top` 未用）。
+- 本轮新坑：L-99。可提议提升为全局坑：并进 G-19，补「代理在常驻服务之后才起来」。
+
 ## 侧栏五家展示统一 第 1 批：各家能力表一处化（2026-12-02，Claude，常浩回「都按推荐」，#640；PR 见本分支，审查通过后合并；装机并入第 2 批一起做）
 
 - 时间：开工 `2026-12-02 08:18`（`date` 记录）。来由：常浩要 Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家按同一类统一展示；梳理后他回「都按推荐」，分四批做（#640），这是第 1 批：界面不变，先把「哪家能做什么」收成一张表。

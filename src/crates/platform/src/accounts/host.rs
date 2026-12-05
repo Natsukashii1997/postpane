@@ -111,9 +111,10 @@ impl Host for AccountContext {
             && self.copilot_consent.load(Ordering::Acquire)
     }
     fn http_json(&self, request: &HttpRequest) -> Result<Value, HttpFailure> {
+        let http = self.http.get();
         let mut builder = match request.body {
-            Some(body) => self.http.post(request.url).json(body),
-            None => self.http.get(request.url),
+            Some(body) => http.post(request.url).json(body),
+            None => http.get(request.url),
         }
         .timeout(request.timeout);
         for (name, value) in request.secrets {

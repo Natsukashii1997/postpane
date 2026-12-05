@@ -438,6 +438,7 @@ pub enum Flaw {
     Mismatch,
     /// A pass with no 「受审版本」 line, when a commit is under review (#347).
     NoVersion,
+    Blockers, // The way out and 「未决：P0 n，P1 n」 deny each other (#651).
 }
 
 impl Handoff {

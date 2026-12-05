@@ -46,9 +46,11 @@ pub(crate) fn client_command_line(arguments: &[String]) -> String {
     target::client_command_line(arguments)
 }
 
-/// Client setup runs in the background even when its executable is a console app.
+/// Client setup runs in the background even when its executable is a console
+/// app, and through the system proxy as it is now (#567, #648).
 pub(crate) fn configure_client_command(command: &mut std::process::Command) {
-    target::configure_client_command(command)
+    target::configure_client_command(command);
+    agent_hud_runtime::hand_system_proxy(command);
 }
 
 pub(crate) fn stop_client(child: &mut std::process::Child) {

@@ -8,7 +8,13 @@ pub mod instance;
 pub use file_changes::FileChanges;
 mod accounts;
 mod child_proxy;
-pub use child_proxy::inherit_system_proxy;
+pub use child_proxy::hand_system_proxy;
+/// What every program started here that may go to the web is set up with:
+/// the host's own settings, and the system proxy as it is now (#648).
+pub(crate) fn prepare_child(command: &mut std::process::Command) {
+    os::configure_command(command);
+    child_proxy::hand_system_proxy(command);
+}
 pub mod app_log;
 pub mod claude_plugin;
 pub mod clients;

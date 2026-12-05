@@ -297,7 +297,10 @@ fn a_background_run_that_found_claude_code_signed_out_says_so() {
     assert!(desk.woke_up(&handoff.id, Err(error.into()), 9));
     let shown = desk.projection(9);
     assert_eq!(shown[0]["auto"], false);
-    assert_eq!(shown[0]["halt"], woke_signed_out());
+    assert!(shown[0]["halt"]
+        .as_str()
+        .unwrap()
+        .contains("Run claude auth login in a terminal"));
 }
 
 #[test]
@@ -311,5 +314,7 @@ fn claude_codes_sign_in_is_read_from_auth_status() {
         "Failed to authenticate: OAuth session expired and could not be refreshed"
     ));
     assert!(signed_out("Not logged in · Please run /login"));
+    assert!(signed_out("Login expired · Please run /login"));
+    assert!(signed_out("Please run /login"));
     assert!(!signed_out("exit 1"));
 }

@@ -151,7 +151,7 @@ fn stop(claude: &Path, job: &str, path: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    crate::os::configure_command(&mut command);
+    crate::prepare_child(&mut command);
     let Ok(mut child) = command.spawn() else {
         return;
     };

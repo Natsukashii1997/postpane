@@ -1,9 +1,10 @@
 //! A pull request's current commit, as GitHub has it (#347): what a pass
-//! is held to. Read through the proxy git and the app are set up with;
-//! that failing, once more straight to GitHub (#527, owner 2026-11-24):
-//! on 2026-11-23 the local proxy broke and a pass stayed 「版本待核」 for a
-//! round. Only second, as the way straight may be the one that fails
-//! (G-19).
+//! is held to. Read through the system proxy as it is at that moment
+//! (#648: read only at launch, before the proxy was on, both reads went
+//! straight and timed out); that failing, once more straight to GitHub
+//! (#527, owner 2026-11-24): on 2026-11-23 the local proxy broke and a
+//! pass stayed 「版本待核」 for a round. Only second, as the way straight
+//! may be the one that fails (G-19).
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -72,17 +73,25 @@ pub(crate) fn read_ref(url: &str, reference: &str) -> Result<String, String> {
     with_fallback(|straight| ref_at(url, reference, straight))
 }
 
-/// `git ls-remote`, with the person's own git credentials.
-fn ref_at(url: &str, reference: &str, straight: bool) -> Result<String, String> {
-    // Never asks anyone for credentials: what git has, or it fails.
+/// The `git ls-remote` to run: through the system proxy as it is now, or
+/// straight, with every proxy taken away.
+fn git(url: &str, reference: &str, straight: bool) -> Command {
     let mut git = Command::new("/usr/bin/git");
     git.args(args(url, reference, straight));
     if straight {
         for name in PROXY_VARS {
             git.env_remove(name);
         }
+    } else {
+        agent_hud_runtime::hand_system_proxy(&mut git);
     }
-    let mut child = git
+    git
+}
+
+/// `git ls-remote`, with the person's own git credentials.
+fn ref_at(url: &str, reference: &str, straight: bool) -> Result<String, String> {
+    // Never asks anyone for credentials: what git has, or it fails.
+    let mut child = git(url, reference, straight)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/usr/bin/false")
         .env("SSH_ASKPASS", "/usr/bin/false")
@@ -164,6 +173,28 @@ mod tests {
     fn a_pull_request_not_there_is_not_read_again() {
         let (got, asked) = reads(vec![Err(NOT_FOUND.into())]);
         assert_eq!((got, asked), (Err(NOT_FOUND.into()), vec![false]));
+    }
+
+    /// Against GitHub, run by hand as a GUI app is started, with no proxy
+    /// variables (#648): `env -i HOME=$HOME PATH=/usr/bin:/bin cargo test
+    /// -p agent-hud-host real_pr_head -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads GitHub"]
+    fn real_pr_head() {
+        let pr = std::env::var("PR").unwrap_or("natsukashii1997/agent-kit#214".into());
+        let started = std::time::Instant::now();
+        let got = ls_remote(&pr, false);
+        println!("{pr}: {got:?} in {:?}", started.elapsed());
+        assert_eq!(got.map(|commit| commit.len()), Ok(40));
+    }
+
+    #[test]
+    fn a_read_straight_takes_every_proxy_variable_away() {
+        let straight = git("u", "r", true);
+        let envs: Vec<_> = straight.get_envs().collect();
+        for name in PROXY_VARS {
+            assert!(envs.contains(&(name.as_ref(), None)), "{name} kept");
+        }
     }
 
     #[test]
