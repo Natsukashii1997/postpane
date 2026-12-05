@@ -1473,7 +1473,7 @@ fn again_text(round: u32) -> String {
 }
 /// What an engineering review's answer is asked to end with, as the
 /// relay tool says (#347): its ledger and four last lines.
-const REVIEW_TAIL: &str = "请 ChatGPT 按严重程度列问题、给出「## 问题台账」，回信最后四行依次写「受审版本：<SHA>」「未决：P0 n，P1 n」「审查出口：通过 / 返修 / 证据不足暂停 / 决策升级」「结论：通过 / 需修改」";
+const REVIEW_TAIL: &str = "请 ChatGPT 按严重程度列问题、给出「## 问题台账」，回信最后四行依次写「受审版本：<SHA>」「未决：P0 n，P1 n」「审查出口：通过 / 返修 / 证据不足暂停 / 决策升级」「结论：通过 / 需修改」；未决 P0、P1 都为 0 时不能返修：只剩 P2/P3 就写通过、把它们写成建议，缺关键材料判断不了写证据不足暂停，要常浩取舍写决策升级；还有未决 P0/P1 时不能通过";
 /// 再审一轮 for a 思维评审 (#209): only what is to deepen goes, and the
 /// answer ends with its way out and verdict.
 fn thinking_again_text(round: u32) -> String {
