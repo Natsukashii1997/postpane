@@ -9,44 +9,58 @@
 pub(crate) fn system_proxy() -> Result<Option<String>, String> {
     let text = super::super::unix::script_output("exec /usr/sbin/scutil --proxy")
         .ok_or("scutil --proxy did not answer")?;
-    from_scutil(&text)
+    match unreadable(&text) {
+        Some(why) => Err(why),
+        None => Ok(from_scutil(&text)),
+    }
+}
+
+/// Why `text` does not read as `scutil --proxy`'s settings: not its
+/// dictionary (empty, or changed), or a proxy switched on without a host and
+/// port it can be reached at.
+fn unreadable(text: &str) -> Option<String> {
+    if !text.contains("<dictionary>") {
+        return Some("scutil --proxy answered no settings".into());
+    }
+    ["HTTPS", "HTTP"].into_iter().find_map(|kind| {
+        let on = setting(text, &format!("{kind}Enable")) == Some("1");
+        let host = setting(text, &format!("{kind}Proxy")).filter(|host| !host.is_empty());
+        let port = setting(text, &format!("{kind}Port")).and_then(|port| port.parse::<u16>().ok());
+        (on && (host.is_none() || port.is_none()))
+            .then(|| format!("the {kind} proxy is on without a host and port"))
+    })
+}
+
+/// One `name : value` line of `scutil --proxy`'s dictionary.
+fn setting<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(" : ")?;
+        (name.trim() == key).then(|| value.trim())
+    })
 }
 
 /// Reads `scutil --proxy`'s dictionary: `HTTPSEnable : 1` with its
-/// `HTTPSProxy` and `HTTPSPort`, else the same for HTTP. A proxy switched on
-/// without a host and port it can be reached at is not read as none.
-fn from_scutil(text: &str) -> Result<Option<String>, String> {
-    if !text.contains("<dictionary>") {
-        return Err("scutil --proxy answered no settings".into());
-    }
-    let value = |key: &str| {
-        text.lines().find_map(|line| {
-            let (name, value) = line.split_once(" : ")?;
-            (name.trim() == key).then(|| value.trim())
-        })
-    };
-    for kind in ["HTTPS", "HTTP"] {
+/// `HTTPSProxy` and `HTTPSPort`, else the same for HTTP.
+fn from_scutil(text: &str) -> Option<String> {
+    let value = |key: &str| setting(text, key);
+    ["HTTPS", "HTTP"].into_iter().find_map(|kind| {
         if value(&format!("{kind}Enable")) != Some("1") {
-            continue;
+            return None;
         }
-        let host = value(&format!("{kind}Proxy")).filter(|host| !host.is_empty());
-        let port = value(&format!("{kind}Port")).and_then(|port| port.parse::<u16>().ok());
-        let (Some(host), Some(port)) = (host, port) else {
-            return Err(format!("the {kind} proxy is on without a host and port"));
-        };
+        let host = value(&format!("{kind}Proxy")).filter(|host| !host.is_empty())?;
+        let port = value(&format!("{kind}Port"))?.parse::<u16>().ok()?;
         let host = if host.contains(':') && !host.starts_with('[') {
             format!("[{host}]")
         } else {
             host.to_owned()
         };
-        return Ok(Some(format!("http://{host}:{port}")));
-    }
-    Ok(None)
+        Some(format!("http://{host}:{port}"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::from_scutil;
+    use super::{from_scutil, unreadable};
 
     const ON: &str = "<dictionary> {
   ExceptionsList : <array> {
@@ -64,7 +78,7 @@ mod tests {
 
     #[test]
     fn reads_the_https_proxy() {
-        assert_eq!(from_scutil(ON), Ok(Some("http://127.0.0.1:8086".into())));
+        assert_eq!(from_scutil(ON).as_deref(), Some("http://127.0.0.1:8086"));
     }
 
     #[test]
@@ -75,13 +89,13 @@ mod tests {
   HTTPProxy : proxy.lan
   HTTPSEnable : 0
 }";
-        assert_eq!(from_scutil(text), Ok(Some("http://proxy.lan:7890".into())));
+        assert_eq!(from_scutil(text).as_deref(), Some("http://proxy.lan:7890"));
     }
 
     #[test]
     fn brackets_an_ipv6_host() {
-        let text = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 8086\n  HTTPSProxy : ::1\n}";
-        assert_eq!(from_scutil(text), Ok(Some("http://[::1]:8086".into())));
+        let text = "  HTTPSEnable : 1\n  HTTPSPort : 8086\n  HTTPSProxy : ::1\n";
+        assert_eq!(from_scutil(text).as_deref(), Some("http://[::1]:8086"));
     }
 
     #[test]
@@ -92,22 +106,35 @@ mod tests {
   ProxyAutoConfigEnable : 1
   ProxyAutoConfigURLString : http://wpad/wpad.dat
 }";
-        assert_eq!(from_scutil(off), Ok(None));
-        // Nothing set at all lists no Enable keys.
-        assert_eq!(from_scutil("<dictionary> {\n}"), Ok(None));
+        assert_eq!(from_scutil(off), None);
+        assert_eq!(from_scutil(""), None);
+        // On, but without a port it names nothing to go through.
+        assert_eq!(
+            from_scutil("  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n"),
+            None
+        );
     }
 
     #[test]
     fn what_does_not_read_as_settings_is_not_none() {
         // Empty, or not the dictionary scutil prints.
-        assert!(from_scutil("").is_err());
-        assert!(from_scutil("No proxies\n").is_err());
+        assert!(unreadable("").is_some());
+        assert!(unreadable("No proxies\n").is_some());
         // On, but without a port or a host it names nothing to go through.
         let no_port = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n}";
-        assert!(from_scutil(no_port).is_err());
+        assert!(unreadable(no_port).is_some());
         let no_host = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 8086\n}";
-        assert!(from_scutil(no_host).is_err());
+        assert!(unreadable(no_host).is_some());
         let bad_port = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : h\n  HTTPSPort : x\n}";
-        assert!(from_scutil(bad_port).is_err());
+        assert!(unreadable(bad_port).is_some());
+    }
+
+    #[test]
+    fn settings_that_read_are_readable() {
+        assert_eq!(unreadable(ON), None);
+        // Off, an automatic (PAC) configuration, or nothing set at all.
+        let off = "<dictionary> {\n  HTTPSEnable : 0\n  ProxyAutoConfigEnable : 1\n}";
+        assert_eq!(unreadable(off), None);
+        assert_eq!(unreadable("<dictionary> {\n}"), None);
     }
 }
