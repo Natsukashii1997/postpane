@@ -3,10 +3,12 @@
 //! (PAC) configuration has no single address to name.
 
 /// The system proxy as a URL (`http://127.0.0.1:8086`), the HTTPS one
-/// before the HTTP one; None when neither is on or `scutil` did not answer.
-pub(crate) fn system_proxy() -> Option<String> {
+/// before the HTTP one; None when neither is on. An error when `scutil` did
+/// not answer: that says nothing of whether a proxy is on (#648).
+pub(crate) fn system_proxy() -> Result<Option<String>, String> {
     super::super::unix::script_output("exec /usr/sbin/scutil --proxy")
-        .and_then(|text| from_scutil(&text))
+        .map(|text| from_scutil(&text))
+        .ok_or_else(|| "scutil --proxy did not answer".to_owned())
 }
 
 /// Reads `scutil --proxy`'s dictionary: `HTTPSEnable : 1` with its

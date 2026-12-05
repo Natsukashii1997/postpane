@@ -10,7 +10,7 @@
 //! read each time a program starts, and each time PostPane asks the web.
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The variables a program reads its proxy from; one set is the user's own
 /// choice and stands as it is.
@@ -59,7 +59,9 @@ pub(crate) fn additions(
     out
 }
 
-/// The environment `command` starts with: `process`'s, as `command` changes it.
+/// The environment `command` starts with: `process`'s, as `command` changes
+/// it. `Command::env_clear` does not show here: call this only on commands
+/// that start from the process's environment.
 fn starting_env(command: &Command, mut env: HashMap<String, String>) -> HashMap<String, String> {
     for (key, value) in command.get_envs() {
         let key = key.to_string_lossy().into_owned();
@@ -75,60 +77,113 @@ fn starting_env(command: &Command, mut env: HashMap<String, String>) -> HashMap<
 /// with already names a proxy. Call it on every program that goes to the
 /// web, just before it starts.
 pub fn hand_system_proxy(command: &mut Command) {
-    hand(command, std::env::vars().collect(), crate::os::system_proxy);
+    hand(command, std::env::vars().collect(), current);
 }
 
 fn hand(
     command: &mut Command,
     process: HashMap<String, String>,
-    system_proxy: impl FnOnce() -> Option<String>,
+    current: impl FnOnce() -> Option<String>,
 ) {
     let env = starting_env(command, process);
     if has_proxy(&env) {
         return;
     }
-    let proxy = system_proxy();
-    note_if_changed(proxy.as_deref());
+    let proxy = current();
     for (key, value) in additions(&env, proxy.as_deref()) {
         command.env(key, value);
     }
 }
 
-/// The system proxy last seen, so the log says when it changes, not each time.
-static LAST_SEEN: Mutex<Option<Option<String>>> = Mutex::new(None);
+/// The system proxy as last read; None until it has been.
+static SEEN: Mutex<Option<Option<String>>> = Mutex::new(None);
 
-fn note_if_changed(proxy: Option<&str>) {
-    let mut last = LAST_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_ref().map(Option::as_deref) == Some(proxy) {
-        return;
-    }
-    *last = Some(proxy.map(str::to_owned));
-    match proxy {
-        Some(proxy) => agent_hud_core::note!(
-            "Programs started from here go through the system proxy {proxy} (#567, #648)"
-        ),
-        None => agent_hud_core::note!(
-            "No system proxy is on: programs started from here go straight out (#648)"
-        ),
+/// The system proxy now. Read under the lock, so reads and their log lines
+/// keep their order (#648 review PP649-P2-05).
+fn current() -> Option<String> {
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    settle(&mut seen, crate::os::system_proxy())
+}
+
+/// What a read of the system proxy says, the log told when it changes. A
+/// read that failed says nothing of whether a proxy is on: the last one read
+/// stands, not "none" (#648 review PP649-P1-03).
+fn settle(
+    seen: &mut Option<Option<String>>,
+    read: Result<Option<String>, String>,
+) -> Option<String> {
+    match read {
+        Ok(proxy) => {
+            if seen.as_ref() != Some(&proxy) {
+                match &proxy {
+                    Some(proxy) => agent_hud_core::note!(
+                        "Programs started from here go through the system proxy {proxy} (#567, #648)"
+                    ),
+                    None => agent_hud_core::note!(
+                        "No system proxy is on: programs started from here go straight out (#648)"
+                    ),
+                }
+                *seen = Some(proxy.clone());
+            }
+            proxy
+        }
+        Err(error) => {
+            let last = seen.clone().flatten();
+            agent_hud_core::note!(
+                "The system proxy could not be read ({error}); the last one read stands: {}",
+                last.as_deref().unwrap_or("none")
+            );
+            last
+        }
     }
 }
 
-/// For a client this app keeps (#648): through the proxy the environment
-/// names, as reqwest reads it; naming none, through the system proxy as it
-/// is at each request, not as it was when the client was built.
-pub(crate) fn live_proxy(
-    builder: reqwest::blocking::ClientBuilder,
-) -> reqwest::blocking::ClientBuilder {
-    if has_proxy(&std::env::vars().collect()) {
-        return builder;
+/// A client this app keeps (#648), built again when the system proxy
+/// changes. reqwest reads the proxy once, as a client is built, from the
+/// environment and the system's own settings (its exceptions, and Windows'
+/// too); a client built before the proxy was on would go straight out for
+/// good. Naming a proxy, the environment is what reqwest goes by: no watch.
+#[derive(Clone)]
+pub(crate) struct LiveClient<T> {
+    build: fn() -> Result<T, String>,
+    held: Arc<Mutex<(Option<String>, T)>>,
+    watch: bool,
+}
+
+impl<T: Clone> LiveClient<T> {
+    pub(crate) fn new(build: fn() -> Result<T, String>) -> Result<Self, String> {
+        Self::start(build, !has_proxy(&std::env::vars().collect()), current)
     }
-    builder.proxy(
-        reqwest::Proxy::custom(|url| {
-            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            (!local).then(crate::os::system_proxy).flatten()
-        })
-        .no_proxy(reqwest::NoProxy::from_env()),
-    )
+
+    fn start(
+        build: fn() -> Result<T, String>,
+        watch: bool,
+        current: impl FnOnce() -> Option<String>,
+    ) -> Result<Self, String> {
+        let proxy = if watch { current() } else { None };
+        let held = Arc::new(Mutex::new((proxy, build()?)));
+        Ok(Self { build, held, watch })
+    }
+
+    /// The client for the system proxy as it is now; read here, on the
+    /// caller's thread, not inside reqwest's runtime (PP649-P2-04).
+    pub(crate) fn get(&self) -> T {
+        self.get_with(current)
+    }
+
+    fn get_with(&self, current: impl FnOnce() -> Option<String>) -> T {
+        let proxy = if self.watch { current() } else { None };
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.0 != proxy {
+            match (self.build)() {
+                Ok(client) => *held = (proxy, client),
+                Err(error) => agent_hud_core::note!(
+                    "A client could not be built again for the system proxy now: {error}"
+                ),
+            }
+        }
+        held.1.clone()
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +249,42 @@ mod tests {
             || Some("http://127.0.0.1:8086".into()),
         );
         assert_eq!(handed(&command)["HTTPS_PROXY"], "http://127.0.0.1:8086");
+    }
+
+    #[test]
+    fn a_read_that_failed_keeps_the_proxy_last_read() {
+        let on = || Ok(Some("http://127.0.0.1:8086".to_owned()));
+        let mut seen = None;
+        assert_eq!(settle(&mut seen, Err("no answer".into())), None);
+        assert_eq!(
+            settle(&mut seen, on()).as_deref(),
+            Some("http://127.0.0.1:8086")
+        );
+        assert_eq!(
+            settle(&mut seen, Err("no answer".into())).as_deref(),
+            Some("http://127.0.0.1:8086")
+        );
+        assert_eq!(settle(&mut seen, Ok(None)), None);
+        assert_eq!(settle(&mut seen, Err("no answer".into())), None);
+    }
+
+    static BUILT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    fn build() -> Result<u32, String> {
+        Ok(BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_client_is_built_again_only_when_the_system_proxy_changes() {
+        let proxy = || Some("http://127.0.0.1:8086".to_owned());
+        let client = LiveClient::start(build, true, || None).unwrap();
+        let first = client.get_with(|| None);
+        let switched_on = client.get_with(proxy);
+        assert_ne!(first, switched_on);
+        assert_eq!(client.get_with(proxy), switched_on);
+        // With a proxy the environment names, reqwest goes by that alone.
+        let named = LiveClient::start(build, false, || panic!("asked")).unwrap();
+        let held = named.get_with(|| panic!("asked"));
+        assert_eq!(named.get_with(|| panic!("asked")), held);
     }
 
     #[test]

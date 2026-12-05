@@ -17,9 +17,10 @@ pub(crate) const READS_PROCESS_ENVIRONMENT: bool = false;
 /// Claude has no desktop app on this host to take a background job in.
 pub(crate) const MOVES_CLAUDE_JOBS: bool = false;
 /// The system proxy is read on macOS only so far (#567); here programs
-/// keep the proxy variables they were given.
-pub(crate) fn system_proxy() -> Option<String> {
-    None
+/// keep the proxy variables they were given, and this app's own clients
+/// the proxy reqwest reads by itself (#648).
+pub(crate) fn system_proxy() -> Result<Option<String>, String> {
+    Ok(None)
 }
 pub(crate) const VALIDATION: &str = "unverified";
 pub(crate) const PORTABLE_VALIDATION: &str = "unverified";

@@ -38,7 +38,7 @@ pub(super) struct AccountContext {
     pub data_dir: PathBuf,
     pub env: HashMap<String, String>,
     pub account_homes: HashMap<String, Vec<PathBuf>>,
-    pub http: Client,
+    pub http: crate::child_proxy::LiveClient<Client>,
     pub children: Arc<Mutex<Vec<Weak<Mutex<Child>>>>>,
     pub cancelled: Arc<AtomicBool>,
     pub copilot_consent: Arc<AtomicBool>,
@@ -173,19 +173,7 @@ impl AccountService {
         gate: CollectionGate,
         readers: Providers,
     ) -> Result<Self, String> {
-        // No credentialed redirects off-origin; the proxy read per request (#648).
-        let http = crate::child_proxy::live_proxy(Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .user_agent("AgentHUD/0.1")
-            .build()
-            .map_err(|_| {
-                l10n::text(
-                    "账户网络请求无法启动",
-                    "Account HTTP client could not start",
-                )
-            })?;
+        let http = crate::child_proxy::LiveClient::new(http::client)?;
         let children = Arc::new(Mutex::new(Vec::new()));
         let cancelled = Arc::new(AtomicBool::new(false));
         let restored = restart_copy::load(&data_dir, readers);
@@ -764,7 +752,7 @@ fn run(context: AccountContext, shared: Arc<Shared>, gate: CollectionGate, reade
                 if shared.cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                let summary = status::read(&context.http, page.url);
+                let summary = status::read(&context.http.get(), page.url);
                 let waker = {
                     let _turn = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);

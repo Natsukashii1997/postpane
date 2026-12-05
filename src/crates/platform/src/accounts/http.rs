@@ -1,7 +1,26 @@
 use agent_hud_agents::account::{HttpFailure, MAX_BODY};
-use reqwest::blocking::Response;
+use agent_hud_core::l10n;
+use reqwest::blocking::{Client, Response};
 use serde_json::Value;
 use std::io::Read;
+use std::time::Duration;
+
+/// The accounts' client; built again when the system proxy changes (#648).
+/// Never follows a redirect carrying credentials to a different origin.
+pub(crate) fn client() -> Result<Client, String> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .user_agent("AgentHUD/0.1")
+        .build()
+        .map_err(|_| {
+            l10n::text(
+                "账户网络请求无法启动",
+                "Account HTTP client could not start",
+            )
+        })
+}
 
 /// Authentication and response bodies never become diagnostics. Limit even a
 /// successful endpoint response before parsing it, without retaining raw
