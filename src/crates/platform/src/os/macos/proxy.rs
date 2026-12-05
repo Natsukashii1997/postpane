@@ -17,8 +17,8 @@ pub(crate) fn system_proxy() -> Result<Option<String>, String> {
 
 /// Why `text` does not read as `scutil --proxy`'s settings: not its
 /// dictionary (empty, or changed), an on/off that is neither, or a proxy
-/// switched on without a host and port it can be reached at (review
-/// PP649-P2-09: port 0, or a host no address could be made of).
+/// switched on without a host and port a proxy address can be made of
+/// (review PP649-P2-09).
 fn unreadable(text: &str) -> Option<String> {
     if !text.contains("<dictionary>") {
         return Some("scutil --proxy answered no settings".into());
@@ -29,22 +29,35 @@ fn unreadable(text: &str) -> Option<String> {
             Some("1") => true,
             Some(other) => return Some(format!("{kind}Enable reads {other}")),
         };
-        let host = setting(text, &format!("{kind}Proxy")).filter(|host| is_host(host));
-        let port = setting(text, &format!("{kind}Port"))
-            .and_then(|port| port.parse::<u16>().ok())
-            .filter(|port| *port != 0);
-        (on && (host.is_none() || port.is_none()))
-            .then(|| format!("the {kind} proxy is on without a host and port"))
+        let url = || {
+            proxy_url(
+                setting(text, &format!("{kind}Proxy"))?,
+                setting(text, &format!("{kind}Port"))?,
+            )
+        };
+        (on && url().is_none()).then(|| format!("the {kind} proxy is on without a host and port"))
     })
 }
 
-/// A name or address a proxy can be reached at: letters, digits and the
-/// marks names and IP addresses are written with, nothing else.
-fn is_host(host: &str) -> bool {
-    !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
+/// The proxy at `host` and `port` as a URL, when a URL parser takes them for
+/// a host and a port and nothing more: an IPv6 address bracketed, a name in
+/// any script written as DNS has it; port 0, a broken address, or a scheme,
+/// path or user in the host make none (review PP649-P2-09).
+fn proxy_url(host: &str, port: &str) -> Option<String> {
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let url = reqwest::Url::parse(&format!("http://{host}:{port}")).ok()?;
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.port_or_known_default() == Some(port);
+    plain.then(|| url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// One `name : value` line of `scutil --proxy`'s dictionary.
@@ -63,20 +76,16 @@ fn from_scutil(text: &str) -> Option<String> {
         if value(&format!("{kind}Enable")) != Some("1") {
             return None;
         }
-        let host = value(&format!("{kind}Proxy")).filter(|host| !host.is_empty())?;
-        let port = value(&format!("{kind}Port"))?.parse::<u16>().ok()?;
-        let host = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host.to_owned()
-        };
-        Some(format!("http://{host}:{port}"))
+        proxy_url(
+            value(&format!("{kind}Proxy"))?,
+            value(&format!("{kind}Port"))?,
+        )
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{from_scutil, unreadable};
+    use super::{from_scutil, proxy_url, unreadable};
 
     const ON: &str = "<dictionary> {
   ExceptionsList : <array> {
@@ -167,5 +176,38 @@ mod tests {
         let named =
             "<dictionary> {\n  HTTPEnable : 1\n  HTTPProxy : proxy.lan\n  HTTPPort : 7890\n}";
         assert_eq!(unreadable(named), None);
+    }
+
+    #[test]
+    fn a_proxy_address_is_what_a_url_parser_takes_for_one() {
+        let ok = |host: &str| proxy_url(host, "8086");
+        assert_eq!(ok("proxy.lan").as_deref(), Some("http://proxy.lan:8086"));
+        assert_eq!(ok("127.0.0.1").as_deref(), Some("http://127.0.0.1:8086"));
+        assert_eq!(ok("::1").as_deref(), Some("http://[::1]:8086"));
+        assert_eq!(ok("[::1]").as_deref(), Some("http://[::1]:8086"));
+        // A name in another script, written as DNS has it.
+        assert_eq!(
+            ok("代理.example").as_deref(),
+            Some("http://xn--mnq481g.example:8086")
+        );
+        for bad in [
+            "",
+            "[]",
+            "[",
+            "::::",
+            "[::1",
+            "http://proxy/",
+            "invalid host",
+            "u@proxy",
+            "proxy/x",
+        ] {
+            assert_eq!(ok(bad), None, "{bad}");
+        }
+        assert_eq!(proxy_url("proxy.lan", "0"), None);
+        assert_eq!(proxy_url("proxy.lan", "70000"), None);
+        assert_eq!(
+            proxy_url("proxy.lan", "80").as_deref(),
+            Some("http://proxy.lan")
+        );
     }
 }
