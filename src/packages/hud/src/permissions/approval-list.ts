@@ -5,6 +5,7 @@ import type {
   Session,
 } from "@agent-hud/protocol";
 import { REPLY_BADGE, START_BADGE, type TagTone } from "./tag-tone.ts";
+import { sortTime } from "../newest-first.ts";
 // A tag's colour has one place of its own (owner, 2026-11-28).
 export * from "./tag-tone.ts";
 
@@ -198,13 +199,11 @@ const tucked = (entry: ApprovalEntry) =>
 /** The lines as listed, each kind newest first, a line without a time last
  * of its kind: requests, replies, then those only the client takes (#331). */
 export function orderEntries(entries: readonly ApprovalEntry[]) {
-  const time = (entry: ApprovalEntry) => {
-    const at = Date.parse(entry.at);
-    return Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
-  };
   const rank = (entry: ApprovalEntry) =>
     tucked(entry) ? 2 : entry.kind === "reply" ? 1 : 0;
-  return [...entries].sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
+  return [...entries].sort(
+    (a, b) => rank(a) - rank(b) || sortTime(b.at) - sortTime(a.at),
+  );
 }
 
 /** The line the waiting card opens, one at a time: the one picked while

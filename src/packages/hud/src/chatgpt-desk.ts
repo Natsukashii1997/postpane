@@ -13,7 +13,6 @@ import {
   type RelayGroup,
 } from "./relay-groups.ts";
 
-export { STALE_REVIEW };
 /** The upper slip lists at most this many chats. */
 export const DESK_CHATS = 3;
 /** The lower slip lists at most this many relays; the card lists them all

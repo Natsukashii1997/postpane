@@ -93,7 +93,6 @@ export function NewsCard({
       currentID={event.id}
       requests={news.requests}
       select={news.select}
-      includeRequests
       light={light}
       zh={zh}
     />

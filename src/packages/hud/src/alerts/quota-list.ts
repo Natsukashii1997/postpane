@@ -1,5 +1,6 @@
 import type { IslandEvent, PanelLayout, Quota } from "@agent-hud/protocol";
 import { quotaRowShown } from "../quota-rows.ts";
+import { newestFirstBy } from "../newest-first.ts";
 
 /** A quota window's news: running low, used up, or reset. */
 export const isQuotaWindowEvent = (event: IslandEvent) =>
@@ -21,15 +22,12 @@ export function queuedQuotas(
     { type: "request" } | { type: "news"; event: IslandEvent }
   )[],
 ): IslandEvent[] {
-  const time = (event: IslandEvent) => {
-    const at = Date.parse(event.at);
-    return Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
-  };
-  return queue
-    .flatMap((card) =>
+  return newestFirstBy(
+    queue.flatMap((card) =>
       card.type === "news" && isQuotaEvent(card.event) ? [card.event] : [],
-    )
-    .sort((a, b) => time(b) - time(a));
+    ),
+    (event) => event.at,
+  );
 }
 
 /** The news the sidebar tells, as far as the hover panel's rows go: none

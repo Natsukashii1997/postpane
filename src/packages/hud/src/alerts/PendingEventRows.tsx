@@ -16,6 +16,7 @@ import { tagInk } from "../permissions/approval-list";
 import { cardColumn } from "../card-column";
 import { dateFormat } from "@agent-hud/ui/format";
 import { permissionToolBadge } from "./tool-badge";
+import { listedRequests } from "./news-lanes";
 
 export function WaitedLabel({ createdAt }: { createdAt: string }) {
   const [, setTick] = useState(0);
@@ -306,7 +307,6 @@ export function PendingEventRows({
   currentID,
   requests,
   select,
-  includeRequests = false,
   light = false,
   zh = false,
 }: {
@@ -314,14 +314,11 @@ export function PendingEventRows({
   currentID: string;
   requests: Approval[];
   select: (id: string) => void;
-  includeRequests?: boolean;
   light?: boolean;
   zh?: boolean;
 }) {
   const ground = useGround(light);
-  const waitingRequests = includeRequests
-    ? requests.filter((req) => req.id !== currentID)
-    : [];
+  const waitingRequests = listedRequests(requests, currentID);
   // A reply's card lists the other replies itself.
   const current = queue.find((card) => card.id === currentID);
   const repliesListed =
