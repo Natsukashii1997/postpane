@@ -26,6 +26,12 @@ impl Desk {
         conversation: &str,
         now: i64,
     ) -> Result<(), String> {
+        if !self.wait_for_listener() {
+            return Err(l10n::text(
+                "驿窗仍在记录较早的 ChatGPT 消息，这次没有发送，请稍后重试。",
+                "PostPane is still recording earlier ChatGPT messages. Nothing was sent; try again shortly.",
+            ));
+        }
         let held = |handoff: &Handoff| (handoff.in_flight(), handoff.writing(now));
         let (waiting, writing) = self.lock().get(id).map_or((false, false), held);
         if waiting {
@@ -117,13 +123,20 @@ impl Desk {
             Err(error) => return self.change(|book| book.stop(id, &error, true, now)),
         }
         let done = match lines.send(&conversation, &text, &request) {
-            Ok(asked_id) => {
+            Ok(asked_id) if self.wait_for_listener() => {
                 self.change(|book| {
                     book.confirm_pending(id, &request);
                     book.asked_as(id, asked_id.as_deref())
                 });
                 true
             }
+            Ok(_) => self.change(|book| {
+                if book.mending_gave_up(id, &request) {
+                    book.trouble(id, &super::guard::listener_behind(), now);
+                    book.unconfirmed(id, &super::guard::send_unconfirmed(), true, now);
+                }
+                true
+            }),
             // Send never pressed: it did not go, and goes once more (#528);
             // never pressed that time too, it is not asked again, and holds
             // nothing back (#544).

@@ -548,3 +548,149 @@ fn a_thinking_review_from_a_subfolder_goes_into_the_conversation_named() {
     assert_eq!((last.0.as_str(), last.1.as_str()), ("send", "c-mine"));
     assert_eq!(opens(), before, "nothing opened");
 }
+
+/// Earlier word from the extension still being booked when the first brief
+/// went into the named conversation (#444 review P1-01): it went in all the
+/// same, and no late word would bind it, so it is bound, not failed, and
+/// left to the person as never known to have gone in; its answer is taken.
+#[test]
+fn a_first_brief_into_a_named_conversation_binds_when_earlier_word_is_still_booked() {
+    use super::super::driver::hearing;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let (entered, enters) = channel();
+    let (go, release) = channel::<()>();
+    let release = Mutex::new(release);
+    let hear = hearing(
+        desk.listener_progress(),
+        move |_| {
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv().unwrap();
+            false
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
+    enters
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the earlier word is being booked");
+    let Started::Opening { handoff, project } =
+        into(&desk, &lines, "s1", "c-mine", "规划全文", 1).unwrap()
+    else {
+        panic!("it starts as an opening one does");
+    };
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "规划全文", project.as_deref(), || 2)
+            .unwrap(),
+        "c-mine"
+    );
+    let bound = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert_eq!(bound.status, Status::Open);
+    assert_eq!(bound.chatgpt_conversation.as_deref(), Some("c-mine"));
+    assert_eq!(
+        bound.steps.last().and_then(|s| s.cause),
+        Some(crate::handoff::book::Cause::Unconfirmed)
+    );
+    go.send(()).unwrap();
+    drop(hear);
+    desk.observe(
+        &answered("c-mine", "看过了\n评审出口：继续深化\n结论：需修改"),
+        3,
+    );
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Replied);
+}
+
+/// The same timeout in an engineering review (#444 review rounds 2–3,
+/// P1-03): an older answer in the named conversation booked only after the
+/// binding, even one that passes, is not this round's, though it answers
+/// the very same words typed there before, with or without a prompt id: the
+/// words are kept unsure, named by their request. It ends nothing, though
+/// driven; the answer to these words is taken, and cannot pass.
+#[test]
+fn an_older_passing_answer_booked_after_the_binding_does_not_end_the_review() {
+    use super::super::driver::hearing;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p-new".into());
+    let (entered, enters) = channel();
+    let (go, release) = channel::<()>();
+    let release = Mutex::new(release);
+    let hear = hearing(
+        desk.listener_progress(),
+        move |_| {
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv().unwrap();
+            false
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
+    enters
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the earlier word is being booked");
+    let rule = Rule {
+        conversation: Some("c-mine".to_owned()),
+        ..Rule::default()
+    };
+    let Started::Opening { handoff, project } = desk
+        .start_ruled(
+            &lines,
+            "s1",
+            Some("/w"),
+            "修登录",
+            None,
+            "改动如下",
+            false,
+            &rule,
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("it starts as an opening one does");
+    };
+    desk.open(&lines, &handoff.id, "改动如下", project.as_deref(), || 2)
+        .unwrap();
+    go.send(()).unwrap();
+    drop(hear);
+    // Kept unsure, and not looked for as a later review's words are (#646).
+    let unsure = desk.lock().get(&handoff.id).unwrap().gate.pending.clone();
+    assert!(unsure.is_some_and(|p| p.booked && !p.answered));
+    assert!(desk.lock().to_find(i64::MAX / 2).is_empty());
+    let passing = "没问题\n审查出口：通过\n结论：通过";
+    // An answer to the person's own words before, known by its prompt id,
+    // and one to words of theirs with no id: neither is this round's.
+    let older = [
+        json!({"type":"turn","phase":"complete","conversation":"c-mine","reply":passing,"prompt":"改动如下","promptId":"p-old","messageId":"m1","tab":1}),
+        json!({"type":"turn","phase":"complete","conversation":"c-mine","reply":passing,"prompt":"我之前自己问的一句话","messageId":"m2","tab":1}),
+        json!({"type":"turn","phase":"complete","conversation":"c-mine","reply":passing,"prompt":"改动如下","messageId":"m4","tab":1}),
+    ];
+    for turn in &older {
+        desk.observe(turn, 3);
+        desk.drive(&lines, 4);
+        let held = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert_eq!(held.status, Status::Open, "{turn}");
+        assert_ne!(held.phase, Phase::Replied, "{turn}");
+    }
+    desk.observe(
+        &json!({"type":"turn","phase":"complete","conversation":"c-mine","reply":passing,"prompt":asked(),"promptId":"p-new","messageId":"m3","tab":1}),
+        5,
+    );
+    desk.drive(&lines, 6);
+    let answered = desk.lock().get(&handoff.id).cloned().unwrap();
+    // Taken, and handed back to the session; not ended as a pass.
+    assert!(answered.steps.iter().any(|s| s.kind == StepKind::Reply));
+    assert_eq!(answered.phase, Phase::Returned);
+    assert_eq!(
+        answered.status,
+        Status::Open,
+        "words never known to have gone in cannot pass"
+    );
+}
