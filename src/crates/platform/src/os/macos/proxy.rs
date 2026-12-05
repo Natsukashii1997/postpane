@@ -16,19 +16,35 @@ pub(crate) fn system_proxy() -> Result<Option<String>, String> {
 }
 
 /// Why `text` does not read as `scutil --proxy`'s settings: not its
-/// dictionary (empty, or changed), or a proxy switched on without a host and
-/// port it can be reached at.
+/// dictionary (empty, or changed), an on/off that is neither, or a proxy
+/// switched on without a host and port it can be reached at (review
+/// PP649-P2-09: port 0, or a host no address could be made of).
 fn unreadable(text: &str) -> Option<String> {
     if !text.contains("<dictionary>") {
         return Some("scutil --proxy answered no settings".into());
     }
     ["HTTPS", "HTTP"].into_iter().find_map(|kind| {
-        let on = setting(text, &format!("{kind}Enable")) == Some("1");
-        let host = setting(text, &format!("{kind}Proxy")).filter(|host| !host.is_empty());
-        let port = setting(text, &format!("{kind}Port")).and_then(|port| port.parse::<u16>().ok());
+        let on = match setting(text, &format!("{kind}Enable")) {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(other) => return Some(format!("{kind}Enable reads {other}")),
+        };
+        let host = setting(text, &format!("{kind}Proxy")).filter(|host| is_host(host));
+        let port = setting(text, &format!("{kind}Port"))
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0);
         (on && (host.is_none() || port.is_none()))
             .then(|| format!("the {kind} proxy is on without a host and port"))
     })
+}
+
+/// A name or address a proxy can be reached at: letters, digits and the
+/// marks names and IP addresses are written with, nothing else.
+fn is_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
 }
 
 /// One `name : value` line of `scutil --proxy`'s dictionary.
@@ -127,6 +143,16 @@ mod tests {
         assert!(unreadable(no_host).is_some());
         let bad_port = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : h\n  HTTPSPort : x\n}";
         assert!(unreadable(bad_port).is_some());
+        let port_0 = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : h\n  HTTPSPort : 0\n}";
+        assert!(unreadable(port_0).is_some());
+        let bad_host =
+            "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : invalid host\n  HTTPSPort : 8086\n}";
+        assert!(unreadable(bad_host).is_some());
+        let url_host =
+            "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : http://h/\n  HTTPSPort : 8086\n}";
+        assert!(unreadable(url_host).is_some());
+        // An on/off that is neither is not read as off.
+        assert!(unreadable("<dictionary> {\n  HTTPSEnable : yes\n}").is_some());
     }
 
     #[test]
@@ -136,5 +162,10 @@ mod tests {
         let off = "<dictionary> {\n  HTTPSEnable : 0\n  ProxyAutoConfigEnable : 1\n}";
         assert_eq!(unreadable(off), None);
         assert_eq!(unreadable("<dictionary> {\n}"), None);
+        let ipv6 = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : ::1\n  HTTPSPort : 8086\n}";
+        assert_eq!(unreadable(ipv6), None);
+        let named =
+            "<dictionary> {\n  HTTPEnable : 1\n  HTTPProxy : proxy.lan\n  HTTPPort : 7890\n}";
+        assert_eq!(unreadable(named), None);
     }
 }

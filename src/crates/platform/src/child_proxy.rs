@@ -120,7 +120,7 @@ fn settle(
                         "Programs started from here go through the system proxy {proxy} (#567, #648)"
                     ),
                     None => agent_hud_core::note!(
-                        "No system proxy is on: programs started from here go straight out (#648)"
+                        "No fixed HTTP/HTTPS system proxy is on (an automatic one is not handed on): programs started from here go straight out (#648)"
                     ),
                 }
                 *seen = Some(proxy.clone());
