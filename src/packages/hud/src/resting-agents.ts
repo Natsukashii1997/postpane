@@ -29,7 +29,8 @@ export function sourcesForMark(
 }
 
 /** How long after its last event an agent still belongs on a Dynamic dock
- * (Open's ReportView.queueRecency). */
+ * (Open's ReportView.queueRecency). The host draws the same dock itself:
+ * keep `QUEUE_RECENCY_MS` in crates/hud/src/presentation/rules.rs equal. */
 const queueRecency = 86_400_000;
 
 /** The agents a resting HUD in `mode` shows without a list, one per mark, in

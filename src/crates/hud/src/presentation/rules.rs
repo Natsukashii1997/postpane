@@ -954,7 +954,7 @@ pub(super) fn hud_issues(
     found
 }
 
-/// How long after its last event an agent still belongs on a Dynamic dock.
+/// How long after its last event an agent stays on a Dynamic dock (= resting-agents.ts queueRecency).
 const QUEUE_RECENCY_MS: i64 = 86_400_000;
 
 /// The agents a resting HUD in `mode` (notch, logos or simple) shows without a list,

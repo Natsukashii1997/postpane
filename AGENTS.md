@@ -1,6 +1,6 @@
 # 驿窗 PostPane 协作约定（Codex / Claude 必读）
 
-驿窗是守在屏幕边上的个人工作中枢：汇总 Claude Code、Codex、Hermes 的额度、实时状态、审批和回复，能一键跳回会话，只有常浩本人使用；代码源自 Agent HUD `917df21`（见 [NOTICE](NOTICE)），不再与上游同步。进入顺序：本文件 → [CURRENT.md](CURRENT.md)（当前状态与唯一下一步）。需求以 [docs/ROADMAP.md](docs/ROADMAP.md) 为准。所有面向用户的文字用简体中文。本文件只放怎么开始和做什么事之前读哪份；操作细节在 [docs/OPERATIONS.md](docs/OPERATIONS.md)，按需读对应一节。
+驿窗是守在屏幕边上的个人工作中枢：汇总 Claude Code、Codex、ChatGPT、Antigravity、DeepSeek、Hermes 的额度、实时状态、审批和回复，能一键跳回会话，只有常浩本人使用；代码源自 Agent HUD `917df21`（见 [NOTICE](NOTICE)），不再与上游同步。进入顺序：本文件 → [CURRENT.md](CURRENT.md)（当前状态与唯一下一步）。需求以 [docs/ROADMAP.md](docs/ROADMAP.md) 为准。所有面向用户的文字用简体中文。本文件只放怎么开始和做什么事之前读哪份；操作细节在 [docs/OPERATIONS.md](docs/OPERATIONS.md)，按需读对应一节。
 
 ## 做什么事之前读哪份
 
@@ -13,7 +13,7 @@
 | 改 ChatGPT 通道（Chrome 插件、转接程序、host manifest） | [docs/chatgpt-channel.md](docs/chatgpt-channel.md) |
 | 加或改 AI 功能、MCP 工具、读取哪家数据 | 下面「AI 接入」一节；改完同步设置 →「AI 接入」页 |
 | 写系统相关代码 | [docs/platform-architecture.md](docs/platform-architecture.md)（共用代码不写系统判断，`check:platform` 会查） |
-| 改小人 | `src/packages/hud/src/bots/`（画法与动作）、`src/crates/hud/src/bots/`（什么状态演什么）；各小人的测试在 `src/packages/hud/test/`（`codex-cloud`、`deepseek-whale`、`hermes-avatar` 等） |
+| 改小人 | `src/packages/hud/src/bots/`（画法与动作）、`src/crates/hud/src/bots/`（什么状态演什么）；各小人的测试在 `src/packages/hud/test/` |
 | 动侧栏任何界面：加一种行、改签或按钮、改对齐缩进和区块顺序，也包括画预览和规范版 | [docs/design/卡片版式规范.md](docs/design/卡片版式规范.md)（两条左对齐线、「每种元素放在哪」：类型签只在标题下面一行，图标列只放图标和章）和全局基础规范 `~/Documents/ChatGPT/个人/work/ui-system/docs/design-spec/DESIGN.md`；交付前 `pnpm run check` 里的 `check:card-layout` 会拦类型签进图标列、缩进写死数字、签自己挑颜色 |
 | 改侧栏结构、给某家加能力（等你、在跑、回执、接力入口、看板） | [docs/adr/0001-工作场所契约.md](docs/adr/0001-工作场所契约.md)、[GLOSSARY.md](GLOSSARY.md)；改完跑 `workplace-contract.test.ts`，在场景预览台（`pnpm --filter @agent-hud/hud run scenes`，127.0.0.1:1480）逐个场景看，不再另搭 `preview-xxx` 脚手架 |
 | 排障、改脚本、装 launchd 或定时任务 | 先 `grep -n 关键词 docs/LESSONS.md`，再搜全局坑 `/Users/nat/Documents/ChatGPT/个人/work/agent-kit/LESSONS.md` |
