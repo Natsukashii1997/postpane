@@ -57,7 +57,7 @@ test("每个场景只用合成数据：没有本机路径和邮箱", () => {
   }
 });
 
-test("在跑：四家各自的卡底都能找到本家在跑的会话", () => {
+test("在跑：五家各自的卡底都能找到本家在跑的会话", () => {
   const { snapshot } = scene("all-running");
   for (const place of WORKPLACES) {
     const rows = runningForMark(snapshot, place);
@@ -191,7 +191,7 @@ test("出错回执：失败、限流各家一张，不走 4 秒，限流挂到�
   );
 });
 
-test("混合场景里四家的在跑、等你互不串家", () => {
+test("混合场景里五家的在跑、等你互不串家", () => {
   const { snapshot } = scene("mixed");
   for (const place of WORKPLACES)
     for (const row of runningForMark(snapshot, place))
@@ -209,7 +209,7 @@ test("回执停留是每家一项配置：Hermes、ChatGPT 看过才收，其余
   });
 });
 
-test("Hermes 断线、没跑成和四家共用出错回执：本家一张卡、红色「出错」印章，不进等你（第 4 批，#498）", () => {
+test("Hermes 断线、没跑成和五家共用出错回执：本家一张卡、红色「出错」印章，不进等你（第 4 批，#498）", () => {
   const { snapshot } = scene("hermes-trouble");
   const queue = reconcileIslandCards(
     [],
