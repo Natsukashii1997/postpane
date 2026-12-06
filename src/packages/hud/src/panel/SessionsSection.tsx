@@ -204,8 +204,9 @@ export function LiveRow({
   backlog,
 }: {
   entry: LiveSession;
-  /** A backlog line: WAIT, how long it has waited, its question whole and
-   * its buttons (owner, 2026-11-28). */
+  /** A backlog line: the violet stalled ring in the icon column and no type
+   * tag, how long it has waited, its question whole and its buttons (owner,
+   * 2026-11-28, third version). */
   backlog?: BacklogSlot;
   /** The handoff it is in: its second line says how that goes. */
   handoff?: Handoff;

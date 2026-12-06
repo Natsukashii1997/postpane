@@ -1,6 +1,6 @@
 # 驿窗 PostPane 协作约定（Codex / Claude 必读）
 
-驿窗是守在屏幕边上的个人工作中枢：汇总 Claude Code、Codex、Hermes 的额度、实时状态、审批和回复，能一键跳回会话，只有常浩本人使用；代码源自 Agent HUD `917df21`（见 [NOTICE](NOTICE)），不再与上游同步。进入顺序：本文件 → [CURRENT.md](CURRENT.md)（当前状态与唯一下一步）。需求以 [docs/ROADMAP.md](docs/ROADMAP.md) 为准。所有面向用户的文字用简体中文。本文件只放怎么开始和做什么事之前读哪份；操作细节在 [docs/OPERATIONS.md](docs/OPERATIONS.md)，按需读对应一节。
+驿窗是守在屏幕边上的个人工作中枢：汇总 Claude Code、Codex、ChatGPT 网页、Antigravity、DeepSeek 五个工作场所和 Hermes 飞书工作台的额度、实时状态、审批和回复（术语见 [GLOSSARY.md](GLOSSARY.md)），能一键跳回会话，只有常浩本人使用；代码源自 Agent HUD `917df21`（见 [NOTICE](NOTICE)），不再与上游同步。进入顺序：本文件 → [CURRENT.md](CURRENT.md)（当前状态与唯一下一步）。需求以 [docs/ROADMAP.md](docs/ROADMAP.md) 为准。所有面向用户的文字用简体中文。本文件只放怎么开始和做什么事之前读哪份；操作细节在 [docs/OPERATIONS.md](docs/OPERATIONS.md)，按需读对应一节。
 
 ## 做什么事之前读哪份
 
