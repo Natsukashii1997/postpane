@@ -1,5 +1,5 @@
 import type { Handoff, Snapshot } from "@agent-hud/protocol";
-import { STALE_REVIEW } from "./chatgpt-desk.ts";
+import { STALE_REVIEW } from "./relay-groups.ts";
 import { doerOf, type Doer } from "./alerts/handoff-doer.ts";
 import { settledSince, stopped as atCap } from "./alerts/relay-stop.ts";
 import { STORY } from "./scene/flight-plan.ts";
