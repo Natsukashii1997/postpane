@@ -1,9 +1,11 @@
 // The peek's work line (ADR-0001 C3): 「等你 n · 在跑 n · 接力 n」 under the
 // readings, from the same workspace as the card and the board; a zero is
-// written out too, in the faint ink. Its room is `PEEK_WORK` in peek-size.
+// written out too, in the faint ink, and 「接力」 only for a place that takes
+// part in relays (#640). Its room is `PEEK_WORK` in peek-size.
 import { Fragment } from "react";
 import type { PeekWork } from "../workspace";
 import { PEEK_WORK } from "./peek-size";
+import { workItems } from "./work-items.ts";
 
 export interface WorkInks {
   /** The labels' and dots' ink, and how faint where it is the text's own. */
@@ -27,11 +29,7 @@ export function WorkLine({
   zh: boolean;
   inks: WorkInks;
 }) {
-  const items = [
-    { key: "waiting", label: zh ? "等你" : "Waiting", count: work.waiting },
-    { key: "running", label: zh ? "在跑" : "Running", count: work.running },
-    { key: "relays", label: zh ? "接力" : "Relays", count: work.relays },
-  ];
+  const items = workItems(work, zh);
   const dim = { color: inks.dim, opacity: inks.dimOpacity };
   return (
     <div
