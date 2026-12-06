@@ -2,6 +2,20 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 接手 #644 合并装机：侧栏五家展示统一第 2、3 批上线（2026-12-06，Claude，常浩 2026-12-05 授权「驿窗侧栏全面审查」任务无人托管、AI 代定记账本；#644 审查 3 轮通过后合并 `3adfff4e`，从 main 打包装机回读通过）
+
+- 时间：开工 `2026-12-05 20:02`（接手会话）。来由：任务二终判第 1 批——#644 原会话暂停，接手收尾。
+- 改了哪些文件：`docs/LESSONS.md` 新增 L-100（本节）。#644 本身的改动见下面第 2、3 批两节；接手只做了：合最新 main（只有 CURRENT.md 冲突）、两个空提交补和更正 `SourceBalances.tsx` 的「无法测试」申明（`2f46ebbb`、`40cabf51`）。
+- 测试：合 main 后 `pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 1366 passed，前端 `ℹ pass 605`，MCP `ℹ pass 11`，插件 `ℹ pass 14`，Chrome 插件 `ℹ pass 264`，注入脚本 `ℹ pass 11`）；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。机器改动清单 11 项经 Codex 审过通过（第一次「无法测试」理由不准被打回，见 L-100），PR 正文结论「可以合并」。
+- 审查：ChatGPT 审查链 `r1a234cf366a02`，第 2 轮复核 `2f46ebbb` 通过、第 3 轮复核 `40cabf51`（只差空提交）通过，未决 P0 0、P1 0。建议转单：PP644-P2-01 → #645，P2-04（看板顶部不计要你管的接力）→ #654，P2-05（看板用 Date.now）→ #655。
+- 验证：装机后侧栏实机截图，六家票根和挂件都在、在动，无弹窗。五家卡并排给常浩验收的截图未做（无人托管任务里不请常浩验收，留到任务总结一起给）。
+- 截图：`~/Library/Application Support/postpane/evidence/2026-12-06-644-takeover/`（`smoke-after-1-1.png`、`smoke-before-after-1.png`）。
+- 发布与回读：从 main `3adfff4e` 打包，装机 `b8839fdca614`，`install.sh check`「一致：已装的是本目录装的」。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-06-644-takeover/PostPane-2c10c9b8b933.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 与授权不一致之处：无。范围外发现：12-06 #656 的接力「ChatGPT 新会话两分钟没打开」，失败通知排进会话队列后 6 小时没送到本会话，靠 `relay_list` 才发现，已重送；`gh` 的 graphql 请求断断续续报 EOF，改用 REST 重试才建成 PR。
+- 主线：驿窗任务二｜✅ 第 1 批 #644 ▶ 第 2 批 #656（审查中）⏳ 第 3 批文档。
+- skill 进化：无。
+- 本轮新坑：L-100。
+
 ## 侧栏五家展示统一 第 3 批：卡片模板统一——Antigravity 中文窗口名、DeepSeek 余额行、Claude 和 Codex 卡列出本家接力（2026-12-02，Claude，常浩回「都按推荐」含两项改动确认，#640；PR 叠在第 2 批上，审查通过后合并；装机后五家并排截图请常浩验收）
 
 - 时间：开工 `2026-12-02 08:18`（与第 1、2 批同一轮）。来由：#640 第 3 批。

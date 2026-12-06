@@ -798,3 +798,11 @@
 - 正确做法：不在启动时把代理写死。每启动一个会联网的子程序时读当下的系统代理交给它（`hand_system_proxy`，平台层 `prepare_child`、host 的 `configure_client_command` 和审核门的 `git` 都走这一处）；常驻的网络客户端用 `LiveClient`，系统代理变了就重建，代理仍交给 reqwest 自己读（它认环境变量含 `NO_PROXY`、macOS 和 Windows 的系统代理设置；macOS 的例外列表 reqwest 本身也不读，见 #650），不要用 `Proxy::custom` 顶掉它（#649 第 1 轮审查：顶掉后 Windows 系统代理和例外列表都丢了）。读系统代理分「开着 / 关着 / 读不到」（`scutil` 没回、输出认不出、显示开着却缺地址或端口都算读不到），读不到时沿用上一次读到的值，不当成关着。环境里本来就有代理变量的照旧不动。系统代理变了日志记一行（开着记地址，没开记「直连」，读不到记原因）。排查「终端里好、驿窗里不好」的网络问题，先 `lsof -nP -a -p <驿窗子进程> -i TCP` 看连的是 `127.0.0.1:8086` 还是外网地址（只认环境变量的 claude、agy 才说明问题，codex 自己会读系统代理），不读进程环境（G-42）。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-05-648-live-proxy/`（`running-app-direct.txt`：改前装机版拉起的 claude 直连 `160.79.104.10:443`、agy 直连 Google 卡在 SYN_SENT；`green-red.txt`：去掉全部代理变量的环境里修后连续读 #214 7 次都在 1.7 秒内读到 `86e0c13`，直连同期也通，说明直连是时好时坏）。
 - 升级：〔结构〕已升级（2026-12-05，#648）：子程序和常驻网络客户端都在用的那一刻读系统代理，单测 `a_proxy_switched_on_after_launch_reaches_the_next_program` 守住「启动后才开的代理也能用上」。可提议提升为全局坑：并进 G-19（常驻服务缺代理），补「代理在服务之后才起来」这一面。
+
+## L-100 给 .tsx 组件写「无法测试」申明，理由写成「测试不挂载 React」被另一家审查打回；真正的限制是前端测试运行器加载不了 JSX（2026-12-05）
+
+- 现象：#644 推送前规则检查拦下 `panel/SourceBalances.tsx`（本分支删改 226 行、改前没有测试提到它）。接手会话补了一条「无法测试：… 前端测试不挂载 React」，Codex 审查判不通过：仓库测试用了 `renderToStaticMarkup`。照它的意思补一份 import `SourceBalances.tsx` 的渲染测试，运行即报 `ERR_UNKNOWN_FILE_EXTENSION ".tsx"`。
+- 根因：前端测试由 `node --test` 直接跑 `.ts`（Node 自带类型剥离），只认 `.ts`，加载不了 `.tsx`/JSX；`renderToStaticMarkup` 只用在 `fold-store.ts` 这类不含 JSX 的 `.ts` 模块上。`src/packages/*/test` 下没有任何测试 import `.tsx`，凡涉及 `.tsx` 的测试都只读源码文本（present、spotlight、card-column、unified-card）。申明时没查就凭印象写理由，写错了一半。
+- 正确做法：要改的逻辑先抽到 `.ts`（如 `balance-rows.ts`）写单测，`.tsx` 只留渲染；`.tsx` 组件大改时，「无法测试：」的理由写「前端测试运行器（node --test 类型剥离）加载不了 .tsx/JSX，取值逻辑在 <某 .ts> 由 <某测试> 覆盖」，并实跑一次 import 证明。申明写错要更正时补一个空提交写新的「无法测试：」行（`change-guard.mjs` 取区间里最新那条），再送审。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-05-644-takeover/change-review.txt`（第一次不通过）、`change-review-2.txt`（更正后通过）；提交 `2f46ebbb`、`40cabf51`（postpane#644）。
+- 升级：〔提醒〕不升级：只一次，规则检查和另一家审查已经能拦住写错的申明；若再有人想给 `.tsx` 写渲染单测，考虑给测试加 JSX 加载器另开 issue。
