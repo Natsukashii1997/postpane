@@ -6,7 +6,7 @@ use super::guard::Held;
 use super::texts::Sent;
 use super::{Desk, Lines};
 use crate::handoff::book::{self, Handoff};
-use crate::handoff::driver::ListenerWait;
+use crate::handoff::send_gate::{Delivery, Sent as Gone};
 use agent_hud_runtime::{chatgpt::SendFailed, l10n};
 
 #[path = "desk_pr_head.rs"]
@@ -15,42 +15,6 @@ pub(super) use pr_head::read_pr_head;
 pub(crate) use pr_head::read_ref;
 
 impl Desk {
-    /// Whether words may go into `id`'s `conversation` now, else why not:
-    /// its review is with ChatGPT still, and other words would take its
-    /// answer; or another answer is being written there (#507 review
-    /// P1-04), and the conversation is read again, so a beginning heard
-    /// with no end does not hold the same words the next time.
-    pub(in crate::handoff) fn unheld(
-        &self,
-        lines: &dyn Lines,
-        id: &str,
-        conversation: &str,
-        now: i64,
-    ) -> Result<(), String> {
-        let listener = self.wait_for_listener();
-        if listener != ListenerWait::Ready {
-            return Err(if listener == ListenerWait::Broken {
-                super::guard::listener_broken()
-            } else {
-                l10n::text(
-                    "驿窗仍在记录较早的 ChatGPT 消息，这次没有发送，请稍后重试。",
-                    "PostPane is still recording earlier ChatGPT messages. Nothing was sent; try again shortly.",
-                )
-            });
-        }
-        let held = |handoff: &Handoff| (handoff.in_flight(), handoff.writing(now));
-        let (waiting, writing) = self.lock().get(id).map_or((false, false), held);
-        if waiting {
-            return Err(super::guard::still_waiting());
-        }
-        if writing {
-            if let Err(error) = lines.reread(conversation) {
-                agent_hud_runtime::note!("{error}");
-            }
-            return Err(super::guard::writing_other());
-        }
-        Ok(())
-    }
     /// The review cap as set now (`reviewLimit`, #347).
     pub(super) fn review_limit(&self) -> u32 {
         self.data.as_deref().map_or(book::LIMIT, book::review_limit)
@@ -120,6 +84,12 @@ impl Desk {
         // Named by its request, so an earlier ask's answer never passes for
         // this one's (round 4 P1-11).
         let text = book::tagged(&request, &format_ask(&handoff));
+        // Through the one gate before anything is kept (#444 review round
+        // 7): refused, nothing went and nothing is unsure. Not held to the
+        // handoff's own in-flight answer: the ask mends that very answer.
+        if let Err(error) = self.send_gate(lines, None, now) {
+            return self.change(|book| book.stop(id, &error, true, now));
+        }
         // On the card and kept apart from the review as one change, before
         // it goes (round 4 P1-10, P1-15): an answer quicker than the send's
         // own word is taken, and any that came early is caught up after.
@@ -129,17 +99,17 @@ impl Desk {
             Err(error) => return self.change(|book| book.stop(id, &error, true, now)),
         }
         let done = match lines.send(&conversation, &text, &request) {
-            Ok(asked_id) => match self.wait_for_listener() {
-                ListenerWait::Ready => {
+            Ok(asked_id) => match self.delivery(Gone::Sure(asked_id)) {
+                Delivery::Sure(asked_id) => {
                     self.change(|book| {
                         book.confirm_pending(id, &request);
                         book.asked_as(id, asked_id.as_deref())
                     });
                     true
                 }
-                why => self.change(|book| {
+                Delivery::Unsure(reason) => self.change(|book| {
                     if book.mending_gave_up(id, &request) {
-                        book.trouble(id, &super::guard::listener_wait(why), now);
+                        book.trouble(id, &reason, now);
                         book.unconfirmed(id, &super::guard::send_unconfirmed(), true, now);
                     }
                     true

@@ -73,6 +73,8 @@ mod notice;
 mod prompt;
 #[path = "handoff/answers/desk_reread.rs"]
 mod reread;
+#[path = "handoff/sending/desk_gate.rs"]
+mod send_gate;
 pub mod settings;
 #[path = "handoff/back/desk_texts.rs"]
 mod texts;
@@ -109,6 +111,8 @@ const FAILED_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) trait Lines {
     /// Whether the ChatGPT extension is connected.
     fn connected(&self) -> bool;
+    /// Lets inbound bookkeeping already in progress finish before sending.
+    fn settle(&self) {}
     /// Opens a conversation (in `project`) with `text`, listed under
     /// `title` and asked as `request`: its id, and ChatGPT's id of the
     /// prompt the words went in as when the page showed it (#410).
@@ -934,7 +938,7 @@ impl Desk {
             });
         }
         // Its review with ChatGPT still, or another answer being written.
-        self.unheld(lines, &handoff.id, conversation, now)?;
+        self.send_gate(lines, Some((&handoff.id, conversation)), now)?;
         // Evidence a 思维评审 paused for (#209): it goes on by itself again.
         let evidence = self
             .lock()
@@ -1005,8 +1009,8 @@ impl Desk {
                 anchor: anchor.clone(),
             },
         );
-        let asked_id = match lines.send(conversation, sent, &request) {
-            Ok(asked_id) => asked_id,
+        let sent_result = match lines.send(conversation, sent, &request) {
+            Ok(asked_id) => send_gate::Sent::Sure(asked_id),
             // Send never pressed (#466): they are not there, and may go again.
             Err(SendFailed::NotPressed(error)) => {
                 return Err(self.not_sent(&handoff.id, &request, &error, now));
@@ -1014,22 +1018,19 @@ impl Desk {
             // Never known to have gone in: the round trip stops on it, and
             // its answer, if one comes, cannot pass (L3 P1-10). The caller
             // hears it now, so no notice besides.
-            Err(SendFailed::Unsure(error)) => {
+            Err(SendFailed::Unsure(error)) => send_gate::Sent::Unsure(error),
+        };
+        match self.delivery(sent_result) {
+            send_gate::Delivery::Sure(asked_id) => {
+                self.went_in(&request, now, asked_id.as_deref());
+            }
+            send_gate::Delivery::Unsure(error) => {
                 self.change(|book| {
                     book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
                 });
                 return Err(guard::sent_unknown(&error));
             }
-        };
-        let listener = self.wait_for_listener();
-        if listener != driver::ListenerWait::Ready {
-            let error = guard::listener_wait(listener);
-            self.change(|book| {
-                book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
-            });
-            return Err(guard::sent_unknown(&error));
         }
-        self.went_in(&request, now, asked_id.as_deref());
         let sent = self.lock().get(&handoff.id).cloned().unwrap_or(handoff);
         Ok(Started::Sent {
             handoff: sent,
@@ -1068,18 +1069,17 @@ impl Desk {
             let sent = book::tagged(&request, brief);
             // Taken out first: the book is not held while words go (#598).
             let named = self.lock().get(id).and_then(|h| h.named.clone());
-            let into_named = named.is_some();
+            if let Err(error) = self.send_gate(lines, None, now()) {
+                self.change(|book| book.failed(id, &error, now()));
+                return Err(error);
+            }
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
                 None => lines
                     .open(&sent, project, &title, &request)
-                    .map(|(conversation, asked)| (conversation, asked, false)),
+                    .map(|(conversation, asked)| (conversation, send_gate::Sent::Sure(asked))),
             };
-            // Earlier word still being booked past the wait (#444): an opened
-            // one fails, and its late 「opened」 binds it (`opened_late`); words
-            // sent into a named conversation went in all the same, and no late
-            // word would bind them (review P1-01): bound, and unsure (P1-03).
-            self.finish_open(id, &request, &sent, into_named, opened, now)
+            self.finish_open(id, &request, &sent, opened, now)
         };
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);

@@ -650,7 +650,7 @@ fn a_first_brief_into_a_named_conversation_binds_when_earlier_word_is_still_book
     use std::sync::Mutex;
     use std::time::Duration;
     let (_temp, desk) = desk();
-    let lines = Fake::default();
+    let mut lines = Fake::default();
     let (entered, enters) = channel();
     let (go, release) = channel::<()>();
     let release = Mutex::new(release);
@@ -664,10 +664,17 @@ fn a_first_brief_into_a_named_conversation_binds_when_earlier_word_is_still_book
         || {},
         || {},
     );
-    hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
-    enters
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the earlier word is being booked");
+    // Heard as the words go (#444 review round 7): before, the one gate
+    // would refuse them.
+    let first = std::cell::Cell::new(true);
+    lines.on_send = Some(Box::new(move || {
+        if first.replace(false) {
+            hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
+            enters
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the earlier word is being booked");
+        }
+    }));
     let Started::Opening { handoff, project } =
         into(&desk, &lines, "s1", "c-mine", "规划全文", 1).unwrap()
     else {
@@ -686,7 +693,6 @@ fn a_first_brief_into_a_named_conversation_binds_when_earlier_word_is_still_book
         Some(crate::handoff::book::Cause::Unconfirmed)
     );
     go.send(()).unwrap();
-    drop(hear);
     desk.observe(
         &answered("c-mine", "看过了\n评审出口：继续深化\n结论：需修改"),
         3,
@@ -707,7 +713,7 @@ fn an_older_passing_answer_booked_after_the_binding_does_not_end_the_review() {
     use std::sync::Mutex;
     use std::time::Duration;
     let (_temp, desk) = desk();
-    let lines = Fake::default();
+    let mut lines = Fake::default();
     *lines.asked_as.borrow_mut() = Some("p-new".into());
     let (entered, enters) = channel();
     let (go, release) = channel::<()>();
@@ -722,10 +728,17 @@ fn an_older_passing_answer_booked_after_the_binding_does_not_end_the_review() {
         || {},
         || {},
     );
-    hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
-    enters
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the earlier word is being booked");
+    // Heard as the words go (#444 review round 7): before, the one gate
+    // would refuse them.
+    let first = std::cell::Cell::new(true);
+    lines.on_send = Some(Box::new(move || {
+        if first.replace(false) {
+            hear(&json!({"type":"turn","phase":"stopped","conversation":"c-other"}));
+            enters
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the earlier word is being booked");
+        }
+    }));
     let rule = Rule {
         conversation: Some("c-mine".to_owned()),
         ..Rule::default()
@@ -749,7 +762,6 @@ fn an_older_passing_answer_booked_after_the_binding_does_not_end_the_review() {
     desk.open(&lines, &handoff.id, "改动如下", project.as_deref(), || 2)
         .unwrap();
     go.send(()).unwrap();
-    drop(hear);
     // Kept unsure, and not looked for as a later review's words are (#646).
     let unsure = desk.lock().get(&handoff.id).unwrap().gate.pending.clone();
     assert!(unsure.is_some_and(|p| p.booked && !p.answered));

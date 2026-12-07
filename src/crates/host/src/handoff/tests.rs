@@ -26,6 +26,7 @@ mod read_older;
 mod review_gate;
 mod round_trip;
 mod save_failures;
+mod send_gate;
 mod swipes;
 mod thinking;
 mod told;
@@ -50,6 +51,8 @@ struct Fake {
     open_fails: bool,
     unreachable: bool,
     sent: RefCell<Vec<(String, String, String)>>,
+    /// What was asked of the extension, in order: settle, open, send.
+    events: RefCell<Vec<&'static str>>,
     /// What happens while words are being sent.
     on_send: Option<Box<dyn Fn()>>,
     on_reply: Option<Box<dyn Fn()>>,
@@ -119,6 +122,9 @@ impl Fake {
 }
 
 impl Lines for Fake {
+    fn settle(&self) {
+        self.events.borrow_mut().push("settle");
+    }
     fn connected(&self) -> bool {
         !self.offline
     }
@@ -129,6 +135,7 @@ impl Lines for Fake {
         title: &str,
         request: &str,
     ) -> Result<(String, Option<String>), String> {
+        self.events.borrow_mut().push("open");
         self.sent.borrow_mut().push((
             "open".into(),
             format!("{}|{title}|{request}", project.unwrap_or("")),
@@ -150,6 +157,7 @@ impl Lines for Fake {
         text: &str,
         request: &str,
     ) -> Result<Option<String>, SendFailed> {
+        self.events.borrow_mut().push("send");
         self.sent
             .borrow_mut()
             .push(("send".into(), conversation.into(), text.into()));

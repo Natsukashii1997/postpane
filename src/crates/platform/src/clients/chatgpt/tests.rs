@@ -694,6 +694,23 @@ fn attach_waits_for_the_shared_message_order_lock() {
     attach.join().unwrap();
 }
 
+#[test]
+fn settle_waits_for_the_inbound_order_lock_then_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::new(temp.path().join("data")));
+    let held = shared.order.lock().unwrap();
+    let (returned, returns) = mpsc::channel();
+    let settling = shared.clone();
+    let thread = std::thread::spawn(move || {
+        settling.settle();
+        returned.send(()).unwrap();
+    });
+    assert!(returns.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(held);
+    assert!(returns.recv_timeout(Duration::from_secs(2)).is_ok());
+    thread.join().unwrap();
+}
+
 /// The order is held from the moment a message is heard (#444 review round
 /// 3, P2-01): while one is anywhere in being heard, its event being
 /// recorded included, a newer connection's word cannot wake its sender. Were
