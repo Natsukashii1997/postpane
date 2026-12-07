@@ -184,6 +184,96 @@ fn send_never_pressed_fails_it_and_unsure_binds_it() {
     assert_eq!(desk.lock().get(&handoff.id).unwrap().status, Status::Open);
 }
 
+/// Words sent into a named conversation and never known to have gone in
+/// (#444 review round 5, P1-03), the listener not behind: bound, kept
+/// unsure, and an engineering review's passing answer to them ends nothing
+/// (a thinking review never passes, so it would prove nothing here).
+#[test]
+fn unsure_named_send_stays_open_after_a_passing_answer() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    lines.send_fails.set(true);
+    let rule = Rule {
+        conversation: Some("c-mine".to_owned()),
+        ..Rule::default()
+    };
+    let Started::Opening { handoff, project } = desk
+        .start_ruled(
+            &lines,
+            "s1",
+            Some("/w"),
+            "修登录",
+            None,
+            "改动如下",
+            false,
+            &rule,
+            1,
+        )
+        .unwrap()
+    else {
+        panic!("opening");
+    };
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "改动如下", project.as_deref(), || 2)
+            .unwrap(),
+        "c-mine"
+    );
+    let bound = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert_eq!(bound.chatgpt_conversation.as_deref(), Some("c-mine"));
+    let pending = bound.gate.pending.as_ref().expect("pending send");
+    assert!(!pending.answered);
+    assert_eq!(
+        bound.steps.last().and_then(|step| step.cause),
+        Some(crate::handoff::book::Cause::Unconfirmed)
+    );
+
+    lines.send_fails.set(false);
+    desk.observe(&answered("c-mine", "已检查\n审查出口：通过\n结论：通过"), 3);
+    desk.drive(&lines, 4);
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().status, Status::Open);
+}
+
+#[test]
+fn listener_panic_blocks_named_followup_with_restart_instruction() {
+    use super::super::driver::hearing;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening { handoff, project } =
+        into(&desk, &lines, "s1", "c-mine", "规划", 1).unwrap()
+    else {
+        panic!("opening");
+    };
+    desk.open(&lines, &handoff.id, "规划", project.as_deref(), || 2)
+        .unwrap();
+    lines.sent.borrow_mut().clear();
+
+    let (panicked, panics) = channel();
+    let hear = hearing(
+        desk.listener_progress(),
+        move |_| {
+            panicked.send(()).unwrap();
+            panic!("listener cannot record this message");
+        },
+        || {},
+        || {},
+    );
+    hear(&json!({"type":"turn","phase":"start","conversation":"c-mine"}));
+    panics.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!desk.listener_progress().wait(Duration::from_secs(2)));
+
+    let refused = into(&desk, &lines, "s1", "c-mine", "第二轮", 3).unwrap_err();
+    assert_eq!(refused, guard::listener_broken());
+    assert!(
+        lines.sent.borrow().is_empty(),
+        "{:#?}",
+        *lines.sent.borrow()
+    );
+    drop(hear);
+}
+
 #[test]
 fn a_conversation_is_named_by_its_link_or_its_id() {
     let id = "6a2f9c1e-0b7d-8001-9f3a-1c2d3e4f5a6b";

@@ -15,10 +15,18 @@ use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ListenerWait {
+    Ready,
+    Behind,
+    Broken,
+}
+
 #[derive(Default)]
 struct Position {
     queued: u64,
     processed: u64,
+    broken: bool,
 }
 
 /// Orders listener bookkeeping against sends that the channel acknowledges
@@ -39,13 +47,21 @@ impl ListenerProgress {
         position.queued
     }
 
-    fn processed(&self, sequence: u64) {
+    fn processed(&self, sequence: u64, succeeded: bool) {
         let mut position = self
             .position
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         position.processed = sequence;
+        position.broken |= !succeeded;
         self.changed.notify_all();
+    }
+
+    pub(super) fn broken(&self) -> bool {
+        self.position
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .broken
     }
 
     /// Waits for all messages queued before this call, without waiting for
@@ -56,6 +72,9 @@ impl ListenerProgress {
             .position
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if position.broken {
+            return false;
+        }
         let target = position.queued;
         while position.processed < target {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -67,6 +86,9 @@ impl ListenerProgress {
                 .wait_timeout(position, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             position = next;
+            if position.broken {
+                return false;
+            }
             if timed_out.timed_out() && position.processed < target {
                 return false;
             }
@@ -156,11 +178,11 @@ pub(super) fn hearing(
         .spawn(move || {
             for (sequence, message) in queued {
                 let changed = catch_unwind(AssertUnwindSafe(|| worker_observe(&message)));
-                worker_progress.processed(sequence);
+                worker_progress.processed(sequence, changed.is_ok());
                 match changed {
                     Ok(true) => worker_driver.ask(),
                     Ok(false) => {}
-                    Err(_) => agent_hud_runtime::note!("The handoff listener's work panicked"),
+                    Err(_) => listener_panicked(),
                 }
             }
             let _ = finished.send(());
@@ -178,14 +200,20 @@ pub(super) fn hearing(
     move |message| {
         if let Err((sequence, message)) = queue.send(message.clone()) {
             let observed = catch_unwind(AssertUnwindSafe(|| observe(&message)));
-            queue.progress.processed(sequence);
+            queue.progress.processed(sequence, observed.is_ok());
             match observed {
                 Ok(true) => driver.ask(),
                 Ok(false) => {}
-                Err(_) => agent_hud_runtime::note!("The handoff listener's work panicked"),
+                Err(_) => listener_panicked(),
             }
         }
     }
+}
+
+fn listener_panicked() {
+    agent_hud_runtime::note!(
+        "The handoff listener panicked; sending is stopped, restart PostPane to recover"
+    );
 }
 
 /// Keeps the listener alive until its queued messages have been booked.

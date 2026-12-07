@@ -446,9 +446,15 @@ impl Desk {
 
     /// Whether the listener booked every extension message already queued:
     /// 15 seconds, as a send's word is waited for; tests wait 2.
-    pub(in crate::handoff) fn wait_for_listener(&self) -> bool {
+    pub(in crate::handoff) fn wait_for_listener(&self) -> driver::ListenerWait {
         let secs = if cfg!(test) { 2 } else { 15 };
-        self.listener_progress.wait(Duration::from_secs(secs))
+        if self.listener_progress.wait(Duration::from_secs(secs)) {
+            driver::ListenerWait::Ready
+        } else if self.listener_progress.broken() {
+            driver::ListenerWait::Broken
+        } else {
+            driver::ListenerWait::Behind
+        }
     }
     /// Changes and saves only when the result says the book changed.
     fn change_saved_if<R>(
@@ -1015,8 +1021,9 @@ impl Desk {
                 return Err(guard::sent_unknown(&error));
             }
         };
-        if !self.wait_for_listener() {
-            let error = guard::listener_behind();
+        let listener = self.wait_for_listener();
+        if listener != driver::ListenerWait::Ready {
+            let error = guard::listener_wait(listener);
             self.change(|book| {
                 book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
             });
@@ -1064,29 +1071,15 @@ impl Desk {
             let into_named = named.is_some();
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
-                None => lines.open(&sent, project, &title, &request),
+                None => lines
+                    .open(&sent, project, &title, &request)
+                    .map(|(conversation, asked)| (conversation, asked, false)),
             };
             // Earlier word still being booked past the wait (#444): an opened
             // one fails, and its late 「opened」 binds it (`opened_late`); words
             // sent into a named conversation went in all the same, and no late
             // word would bind them (review P1-01): bound, and unsure (P1-03).
-            let behind = opened.is_ok() && !self.wait_for_listener();
-            let opened = match opened {
-                Ok(_) if behind && !into_named => Err(guard::listener_behind()),
-                result => result,
-            };
-            self.change(|book| match &opened {
-                Ok((conversation, asked_id)) => {
-                    let bound = book.opened(id, conversation, now())
-                        | book.asked_as(id, asked_id.as_deref());
-                    bound
-                        | (behind
-                            && book.opened_unsure(id, &request, &sent)
-                            && book.unconfirmed(id, &guard::send_unconfirmed(), true, now()))
-                }
-                Err(error) => book.failed(id, error, now()),
-            });
-            opened.map(|(conversation, _)| conversation)
+            self.finish_open(id, &request, &sent, into_named, opened, now)
         };
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);

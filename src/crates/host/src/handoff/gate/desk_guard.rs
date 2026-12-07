@@ -103,6 +103,19 @@ pub(super) fn listener_behind() -> String {
         "Timed out waiting for earlier extension messages to be recorded",
     )
 }
+/// Listener bookkeeping panicked; sending stays stopped until PostPane restarts.
+pub(super) fn listener_broken() -> String {
+    l10n::text(
+        "驿窗记录 ChatGPT 消息时出错，已停止送话：请重启驿窗后再送。",
+        "PostPane failed while recording ChatGPT messages and stopped sending. Restart PostPane before sending again.",
+    )
+}
+pub(super) fn listener_wait(why: crate::handoff::driver::ListenerWait) -> String {
+    match why {
+        crate::handoff::driver::ListenerWait::Broken => listener_broken(),
+        _ => listener_behind(),
+    }
+}
 /// A review sent and not known to have gone in (L3 P1-10).
 pub(super) fn unconfirmed() -> String {
     l10n::text(

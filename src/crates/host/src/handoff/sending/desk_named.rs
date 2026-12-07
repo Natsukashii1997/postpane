@@ -51,6 +51,42 @@ pub(crate) fn went_named(app: &tauri::AppHandle, answer: &Value) -> bool {
 }
 
 impl Desk {
+    pub(super) fn finish_open(
+        &self,
+        id: &str,
+        request: &str,
+        sent: &str,
+        into_named: bool,
+        opened: Result<(String, Option<String>, bool), String>,
+        now: impl Fn() -> i64,
+    ) -> Result<String, String> {
+        let listener = opened
+            .as_ref()
+            .map(|_| self.wait_for_listener())
+            .unwrap_or(crate::handoff::driver::ListenerWait::Ready);
+        let behind = listener != crate::handoff::driver::ListenerWait::Ready;
+        let unsure = opened.as_ref().is_ok_and(|(_, _, unsure)| *unsure);
+        let opened = match opened {
+            Ok(_) if behind && !into_named => Err(super::guard::listener_wait(listener)),
+            result => result,
+        };
+        self.change(|book| match &opened {
+            Ok((conversation, asked_id, _)) => {
+                let bound =
+                    book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref());
+                if behind {
+                    book.trouble(id, &super::guard::listener_wait(listener), now());
+                }
+                bound
+                    | ((behind || unsure)
+                        && book.opened_unsure(id, request, sent)
+                        && book.unconfirmed(id, &super::guard::send_unconfirmed(), true, now()))
+            }
+            Err(error) => book.failed(id, error, now()),
+        });
+        opened.map(|(conversation, _, _)| conversation)
+    }
+
     /// The conversation a new handoff goes into: the one named now; else
     /// the one the review it goes on from went into at the person's word
     /// (#600): the review chain's or pull request's last handoff
@@ -147,7 +183,7 @@ impl Desk {
         title: &str,
         request: &str,
         now: i64,
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Option<String>, bool), String> {
         {
             let mut early = self.early.lock().unwrap_or_else(|p| p.into_inner());
             let (before, rest) = std::mem::take(&mut *early)
@@ -160,9 +196,9 @@ impl Desk {
         }
         lines.watch(conversation, title)?;
         match lines.send(conversation, text, request) {
-            Ok(asked) => Ok((conversation.to_owned(), asked)),
+            Ok(asked) => Ok((conversation.to_owned(), asked, false)),
             Err(SendFailed::NotPressed(error)) => Err(error),
-            Err(SendFailed::Unsure(_)) => Ok((conversation.to_owned(), None)),
+            Err(SendFailed::Unsure(_)) => Ok((conversation.to_owned(), None, true)),
         }
     }
 }

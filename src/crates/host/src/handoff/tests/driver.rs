@@ -392,10 +392,11 @@ fn listener_progress_waits_for_the_queued_bookkeeping() {
     drop(hear);
 }
 
-/// A listener panic is logged and counted; later messages can still pass
-/// the sender's fence.
+/// A listener panic is logged and fails the fence closed (#444 review round
+/// 5, P1-04): a message half booked cannot be trusted, so no later one
+/// reopens it; restarting PostPane does.
 #[test]
-fn listener_progress_recovers_after_observe_panics() {
+fn listener_progress_fails_closed_after_observe_panics() {
     let progress = Arc::new(ListenerProgress::default());
     let (continued, continues) = channel();
     let hear = hearing(
@@ -415,7 +416,10 @@ fn listener_progress_recovers_after_observe_panics() {
     continues
         .recv_timeout(Duration::from_secs(2))
         .expect("the listener continues after the panic");
-    assert!(progress.wait(Duration::from_secs(2)));
+    assert!(
+        !progress.wait(Duration::from_secs(2)),
+        "a later successful message cannot clear the listener failure"
+    );
     drop(hear);
 }
 

@@ -610,9 +610,9 @@ fn a_new_connection_has_no_version_until_it_says_hello() {
 }
 
 /// A reconnect starts a new reader before the old one is done (#444 review
-/// P1-02): a message the old reader already took is told before the new
-/// connection's word that words went in wakes their sender, so a sender's
-/// wait for what came before cannot miss it.
+/// P1-02, round 5): the new connection is not attached until a message the
+/// old reader already took is told, so the new one's word that words went
+/// in cannot wake their sender before it.
 #[test]
 fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
     let temp = tempfile::tempdir().unwrap();
@@ -641,23 +641,30 @@ fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
     enters
         .recv_timeout(Duration::from_secs(2))
         .expect("the old reader is telling its message");
-    let new = shared.attach(Box::new(Sink));
+    // The new connection waits for the old reader's message to be told.
+    let (attached, attaches) = mpsc::channel();
+    let reconnecting = shared.clone();
+    let attach = std::thread::spawn(move || {
+        attached.send(reconnecting.attach(Box::new(Sink))).unwrap();
+    });
+    assert!(
+        attaches.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the new connection waits for the old message to finish"
+    );
+    go.send(()).unwrap();
+    old_reader.join().unwrap();
+    let new = attaches.recv_timeout(Duration::from_secs(2)).unwrap();
+    attach.join().unwrap();
     let (sender, answers) = mpsc::channel();
     shared.lock().pending.insert("r1".into(), sender);
     let reading = shared.clone();
     let new_reader = std::thread::spawn(move || {
         reading.inbound(new, json!({"type":"sent","requestId":"r1","ok":true}));
     });
-    assert!(
-        answers.recv_timeout(Duration::from_millis(300)).is_err(),
-        "the sender is not woken while the old reader's message is still being told"
-    );
-    go.send(()).unwrap();
     assert_eq!(
         answers.recv_timeout(Duration::from_secs(2)).unwrap()["requestId"],
         "r1"
     );
-    old_reader.join().unwrap();
     new_reader.join().unwrap();
     // The old turn went through `record_event` before it was told.
     let inbox = temp.path().join("data/hooks/inbox");
@@ -666,6 +673,25 @@ fn a_new_connections_word_does_not_overtake_one_the_old_reader_took() {
         told.lock().unwrap().as_slice(),
         [json!("turn"), json!("sent")]
     );
+}
+
+/// Replacing the connection takes the same order as hearing (#444 review
+/// round 5, P1-02): taken without it, a reader past the order but not yet
+/// past its connection check could have its message dropped by the swap.
+#[test]
+fn attach_waits_for_the_shared_message_order_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::new(temp.path().join("data")));
+    let held = shared.order.lock().unwrap();
+    let (returned, returns) = mpsc::channel();
+    let reconnecting = shared.clone();
+    let attach = std::thread::spawn(move || {
+        returned.send(reconnecting.attach(Box::new(Sink))).unwrap();
+    });
+    assert!(returns.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(held);
+    assert!(returns.recv_timeout(Duration::from_secs(2)).is_ok());
+    attach.join().unwrap();
 }
 
 /// The order is held from the moment a message is heard (#444 review round
