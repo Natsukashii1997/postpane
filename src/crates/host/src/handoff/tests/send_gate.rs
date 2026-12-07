@@ -313,3 +313,50 @@ fn words_never_known_to_have_gone_in_are_bound_and_cannot_pass_on_every_way() {
         }
     }
 }
+
+/// #444 review round 8, P1-08: PostPane books writing by conversation,
+/// whichever tab of it reports: a beginning told by any tab (here 7, not
+/// the one words would go into) holds a review's next round and the ask to
+/// mend alike, before the extension picks a tab at all.
+#[test]
+fn writing_told_by_any_tab_holds_a_bound_conversations_words() {
+    for path in [Path::S1, Path::S4] {
+        let (_temp, desk, lines, id, project) = prepared(path);
+        let before = outbound(&lines);
+        desk.observe(
+            &json!({"type":"turn","phase":"start","conversation":"c-new","tab":7}),
+            4,
+        );
+        let result = send(path, &desk, &lines, &id, project.as_deref());
+        let why = guard::writing_other();
+        assert_eq!(outbound(&lines), before, "{path:?}: nothing went");
+        match path {
+            Path::S1 => assert_eq!(result, Err(why), "{path:?}"),
+            _ => assert!(
+                desk.lock()
+                    .get(&id)
+                    .unwrap()
+                    .steps
+                    .iter()
+                    .any(|s| s.text.as_deref() == Some(why.as_str())),
+                "{path:?}"
+            ),
+        }
+    }
+}
+
+/// The gap left to #662 (since #598, not this change's): the first brief
+/// into a conversation the person named is not bound to it yet, so a
+/// beginning told there is only kept early (`Desk::early`), and the words
+/// go. When #662 holds them, this turns round.
+#[test]
+fn a_named_conversations_writing_before_its_first_brief_is_not_seen_yet() {
+    let (_temp, desk, lines, id, project) = prepared(Path::S3);
+    let before = outbound(&lines);
+    desk.observe(
+        &json!({"type":"turn","phase":"start","conversation":"c-named","tab":7}),
+        3,
+    );
+    let _ = send(Path::S3, &desk, &lines, &id, project.as_deref());
+    assert_eq!(outbound(&lines), before + 1, "the first brief went (#662)");
+}
