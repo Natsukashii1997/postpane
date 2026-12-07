@@ -184,6 +184,43 @@ fn a_broken_or_busy_listener_keeps_all_four_ways_from_sending() {
     }
 }
 
+/// S4 skips its own answered review but still refuses another answer being
+/// written in the same conversation; changing it to `None` lets this send
+/// through and makes this test fail.
+#[test]
+fn format_mend_waits_for_other_writing_in_its_conversation() {
+    let (_temp, desk, lines, id, _) = prepared(Path::S4);
+    let before = outbound(&lines);
+    desk.observe(
+        &json!({"type":"turn","phase":"start","conversation":"c-new","tab":1}),
+        4,
+    );
+
+    desk.drive(&lines, 4);
+
+    assert_eq!(outbound(&lines), before, "format mend was not sent");
+    let handoff = desk.lock().get(&id).cloned().unwrap();
+    let why = guard::writing_other();
+    assert!(
+        handoff
+            .steps
+            .iter()
+            .any(|step| { step.text.as_deref() == Some(why.as_str()) }),
+        "stopped for another answer: {:#?}",
+        handoff.steps
+    );
+    assert_eq!(
+        lines
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(kind, ..)| kind == "reread")
+            .count(),
+        1,
+        "the held conversation was reread"
+    );
+}
+
 /// Before words go, what the extension is telling now is let finish
 /// (`settle`), on every way.
 #[test]

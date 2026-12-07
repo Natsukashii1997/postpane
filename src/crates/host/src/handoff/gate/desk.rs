@@ -6,7 +6,7 @@ use super::guard::Held;
 use super::texts::Sent;
 use super::{Desk, Lines};
 use crate::handoff::book::{self, Handoff};
-use crate::handoff::send_gate::{Delivery, Sent as Gone};
+use crate::handoff::send_gate::{Check, Delivery, Sent as Gone};
 use agent_hud_runtime::{chatgpt::SendFailed, l10n};
 
 #[path = "desk_pr_head.rs"]
@@ -85,9 +85,18 @@ impl Desk {
         // this one's (round 4 P1-11).
         let text = book::tagged(&request, &format_ask(&handoff));
         // Through the one gate before anything is kept (#444 review round
-        // 7): refused, nothing went and nothing is unsure. Not held to the
-        // handoff's own in-flight answer: the ask mends that very answer.
-        if let Err(error) = self.send_gate(lines, None, now) {
+        // 7): refused, nothing went and nothing is unsure. Skip in-flight:
+        // the ask mends this handoff's just-returned answer. Still check
+        // writing in the conversation: another answer there must finish
+        // first (#444 review round 7 P1-07).
+        if let Err(error) = self.send_gate(
+            lines,
+            Some(Check::Mend {
+                id,
+                conversation: &conversation,
+            }),
+            now,
+        ) {
             return self.change(|book| book.stop(id, &error, true, now));
         }
         // On the card and kept apart from the review as one change, before

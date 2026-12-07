@@ -938,7 +938,14 @@ impl Desk {
             });
         }
         // Its review with ChatGPT still, or another answer being written.
-        self.send_gate(lines, Some((&handoff.id, conversation)), now)?;
+        self.send_gate(
+            lines,
+            Some(send_gate::Check::Next {
+                id: &handoff.id,
+                conversation,
+            }),
+            now,
+        )?;
         // Evidence a 思维评审 paused for (#209): it goes on by itself again.
         let evidence = self
             .lock()

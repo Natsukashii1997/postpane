@@ -19,19 +19,29 @@ pub(super) enum Delivery {
     Unsure(String),
 }
 
+/// Which held-conversation checks apply before sending.
+pub(super) enum Check<'a> {
+    /// A next review round must wait for its own answer and other writing.
+    Next { id: &'a str, conversation: &'a str },
+    /// A format mend answers this handoff's just-returned answer, so only
+    /// other writing must hold it back.
+    Mend { id: &'a str, conversation: &'a str },
+}
+
 impl Desk {
     /// Whether words may go now, else why not. First what the extension is
     /// telling now is told (`settle`, never held while sending), then all it
     /// told is booked: a listener behind refuses for now, one broken until
-    /// PostPane restarts. With `held` (a review's next round): its review
-    /// with ChatGPT still, and other words would take its answer; or another
-    /// answer is being written there (#507 review P1-04), and the
-    /// conversation is read again, so a beginning heard with no end does not
-    /// hold the same words the next time.
+    /// PostPane restarts. `Next` checks both its pending review and another
+    /// answer being written (#507 review P1-04). `Mend` skips the pending
+    /// review because it is mending that review's returned answer, but must
+    /// still check other writing (#444 review round 7 P1-07). On a writing
+    /// refusal, reread the conversation so a beginning heard with no end
+    /// does not hold the same words the next time. `None` checks neither.
     pub(super) fn send_gate(
         &self,
         lines: &dyn Lines,
-        held: Option<(&str, &str)>,
+        check: Option<Check<'_>>,
         now: i64,
     ) -> Result<(), String> {
         lines.settle();
@@ -40,14 +50,18 @@ impl Desk {
             ListenerWait::Behind => return Err(guard::listener_busy()),
             ListenerWait::Broken => return Err(guard::listener_broken()),
         }
-        let Some((id, conversation)) = held else {
+        let Some(check) = check else {
             return Ok(());
+        };
+        let (id, conversation, check_in_flight) = match check {
+            Check::Next { id, conversation } => (id, conversation, true),
+            Check::Mend { id, conversation } => (id, conversation, false),
         };
         let handoff = self.lock().get(id).cloned();
         let Some(handoff) = handoff else {
             return Ok(());
         };
-        if handoff.in_flight() {
+        if check_in_flight && handoff.in_flight() {
             return Err(guard::still_waiting());
         }
         if handoff.writing(now) {
