@@ -144,6 +144,7 @@
       "title": "合并与清理",
       "signals": [
         "gh pr merge",
+        "merge_act\\.py auto",
         "git worktree remove",
         "cargo clean",
         "worktree_sweep\\.py",

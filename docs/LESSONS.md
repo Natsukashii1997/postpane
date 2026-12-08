@@ -15,7 +15,7 @@
 - 换个项目也成立的（不依赖本项目的业务、页面、发布脚本）：提议提升到全局坑 `/Users/nat/Documents/ChatGPT/个人/work/agent-kit/LESSONS.md`，写成 G-xx；原条目保留，末尾加一行「提升：已提升为全局 G-xx（日期）」。只出提案，用户批准才写。
 - 条目超过约 30 条时整理一次：已升级、且之后没再犯的，归档到 `docs/history/`。
 - 「升级」一行每条都要有，开头写层级词〔结构〕〔机检〕〔体检〕〔文字〕〔提醒〕之一，再写状态（未升级 / 不升级 / 部分升级 / 已升级 / 关闭）、日期、编号和去处；还没升级的写「〔提醒〕未升级。」。层级变了就改标签，原来的记录保留。层级的含义和怎么选，以全局 LESSONS「怎么升级」为准。agent-kit 共用 `check-rules` 的 `lessons` 规则会查。
-- 本项目没有 CI（GitHub Actions 已停用）；提交、推送前钩子 2026-11-20 起有了（`scripts/hooks/`，每个克隆要自己 `git config core.hooksPath scripts/hooks` 装一次；2026-11-30 起只转发到 agent-kit 共用实现，#551），只查修复类提交有没有「同类：」一行，推送前跑 `check-rules` 和根目录 `tests/`，不跑 `pnpm run check` 和 `pnpm test`；`tauri build` 的 `beforeBuildCommand` 只生成资源、构建前端，不跑测试（2026-11-19 核实）：只写成测试的条目标〔提醒〕部分升级，不算〔机检〕。算〔机检〕的只有每次都必经、自动报错的检查：装机脚本 `install.sh` 里的步骤（装机锁、归属检查、接力检查、装后冒烟），以及本机 Claude Code 的 Bash 预检钩子（agent-kit `hooks/bash-precheck.mjs`）。
+- 本项目 2026-12-08 起有 CI（#663）：GitHub 检查 `check` 每个 PR 必跑规则检查、根目录 `tests/`、`pnpm run check`、`pnpm test`，main 分支保护要求它通过，合并执行器只合检查通过的版本，所以写进这几样里的测试算〔机检〕。在这之前没有 CI，下面 11-19 到 12-07 写的「驿窗没有 CI，只算〔提醒〕」是当时的判断。提交、推送前钩子 2026-11-20 起有了（`scripts/hooks/`，每个克隆要自己 `git config core.hooksPath scripts/hooks` 装一次；2026-11-30 起只转发到 agent-kit 共用实现，#551），只查修复类提交有没有「同类：」一行，推送前跑 `check-rules` 和根目录 `tests/`，不跑 `pnpm run check` 和 `pnpm test`；`tauri build` 的 `beforeBuildCommand` 只生成资源、构建前端，不跑测试（2026-11-19 核实）。算〔机检〕的是每次都必经、自动报错的检查：上面的 GitHub 检查，装机脚本 `install.sh` 里的步骤（装机锁、归属检查、接力检查、装后冒烟），以及本机 Claude Code 的 Bash 预检钩子（agent-kit `hooks/bash-precheck.mjs`）。
 - 坑本身已被代码消除、不再需要升级的，状态写「关闭」：「〔层级〕关闭（日期，依据）：证据」，层级写现在靠什么守住，不和其他状态叠写（不写「已升级，关闭」）；靠测试守住、测试未接进必经检查的标〔提醒〕，写明测试名和「未接进必经检查」（2026-11-19 统一写法，同全局 LESSONS「怎么升级」，agent-kit#84）。确认不升级的写「〔提醒〕不升级（理由）」。（2026-11-19，积压清单组 15、16）
 
 ---
@@ -107,7 +107,7 @@
 - 根因：`format:check` 跑的是 `prettier --check "src/**/*.{ts,tsx,mjs,css}"`，按路径扫，不管文件是否被 git 跟踪；自查时临时改了自查页又没格式化，就把整条 check 拦下。E-07 的「先格式化」只格式化了改动文件，覆盖不到未跟踪的。
 - 正确做法（2026-11-19 改，E-18）：自查、预览不在 `src/` 下另搭页面，一律用常设场景预览台（`pnpm --filter @agent-hud/hud run scenes`，缺场景在 `src/packages/hud/test/scenes/scenes.ts` 补）；一次性的自查页、截图脚本放 `src/` 外（证据目录）。`pnpm run check` 第一步会查 `src/` 下没提交的文件，有就停下并说这些。原来写的「对自查页也 `prettier --write`」作废：它让自查页留在 `src/` 里，L-43 的包边界检查照样会拦。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-07-relay-toss/check-2.log`（删页后重跑的那次覆盖了失败那次，失败输出见本条现象）；自查页备份在同目录 `relay-real-page/`。
-- 升级：〔提醒〕部分升级（2026-11-19，积压清单组 12，#417；`pnpm run check` 本身靠约定去跑，驿窗没有 CI 和提交前钩子，按「怎么升级」不算〔机检〕，常浩 11-19 定）：`pnpm run check` 第一步 `pnpm run check:untracked`（`src/tooling/check-untracked.mjs`）查 `src/` 下没提交、也没被忽略的文件，有就列出来、写明正确做法并退出 1，后面的格式、类型、构建、边界检查都不跑；测试 `tests/check-untracked.test.mjs` 用这次的 `src/apps/desktop/relay-real/` 当样本，旧代码上红、新代码报错（`~/Library/Application Support/postpane/evidence/2026-11-19-b2-batch/`）。与 L-43 合并。不覆盖：单独跑 `pnpm run format:check`、`check:packages` 等子步骤。上一版：〔提醒〕未升级（待批：积压清单组 12）。
+- 升级：〔机检〕已升级（2026-12-08，#663：GitHub 检查 `check` 每个 PR 必跑 `pnpm run check` 和 `pnpm test`，main 分支保护要求通过，合并执行器只合检查通过的版本；本机单独跑子步骤仍不经过它）。上一版：〔提醒〕部分升级（2026-11-19，积压清单组 12，#417；`pnpm run check` 本身靠约定去跑，驿窗没有 CI 和提交前钩子，按「怎么升级」不算〔机检〕，常浩 11-19 定）：`pnpm run check` 第一步 `pnpm run check:untracked`（`src/tooling/check-untracked.mjs`）查 `src/` 下没提交、也没被忽略的文件，有就列出来、写明正确做法并退出 1，后面的格式、类型、构建、边界检查都不跑；测试 `tests/check-untracked.test.mjs` 用这次的 `src/apps/desktop/relay-real/` 当样本，旧代码上红、新代码报错（`~/Library/Application Support/postpane/evidence/2026-11-19-b2-batch/`）。与 L-43 合并。不覆盖：单独跑 `pnpm run format:check`、`check:packages` 等子步骤。上一版：〔提醒〕未升级（待批：积压清单组 12）。
 
 ## L-14 自动转回 Claude 时，会话一轮做完就被桌面版结束了，直接送话必败（2026-11-07）
 
@@ -348,7 +348,7 @@
 - 根因：预览脚手架为了直接引组件源码，必须跨包相对引用；它不提交，但只要还在工作区里就会被边界检查扫到。
 - 正确做法（2026-11-19 改，E-18）：不再搭预览脚手架，预览只用常设场景预览台（`pnpm --filter @agent-hud/hud run scenes`，127.0.0.1:1480）；它在包里面，不跨包引用。原来写的「截完图挪到证据目录再跑 check」作废。报告里如实写第一次失败的原因，日志另存。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-14-328-newest-open/check-1-preview-in-tree.log`。
-- 升级：〔提醒〕部分升级（2026-11-19，积压清单组 12，#417；`pnpm run check` 本身靠约定去跑，驿窗没有 CI 和提交前钩子，按「怎么升级」不算〔机检〕，常浩 11-19 定）：同 L-13，`pnpm run check` 第一步 `src/tooling/check-untracked.mjs` 拦 `src/` 下没提交的文件；测试 `tests/check-untracked.test.mjs` 用这次的 `src/apps/desktop/preview-328/` 当样本，旧代码上红、新代码报错（`~/Library/Application Support/postpane/evidence/2026-11-19-b2-batch/`）。预览统一用常设场景预览台（E-18，〔结构〕）。不覆盖：单独跑 `check:packages` 等子步骤。上一版：〔提醒〕未升级（待批：积压清单组 12，与 L-13 合并做成〔机检〕）。
+- 升级：〔机检〕已升级（2026-12-08，#663：GitHub 检查 `check` 每个 PR 必跑 `pnpm run check` 和 `pnpm test`，main 分支保护要求通过，合并执行器只合检查通过的版本）。上一版：〔提醒〕部分升级（2026-11-19，积压清单组 12，#417；`pnpm run check` 本身靠约定去跑，驿窗没有 CI 和提交前钩子，按「怎么升级」不算〔机检〕，常浩 11-19 定）：同 L-13，`pnpm run check` 第一步 `src/tooling/check-untracked.mjs` 拦 `src/` 下没提交的文件；测试 `tests/check-untracked.test.mjs` 用这次的 `src/apps/desktop/preview-328/` 当样本，旧代码上红、新代码报错（`~/Library/Application Support/postpane/evidence/2026-11-19-b2-batch/`）。预览统一用常设场景预览台（E-18，〔结构〕）。不覆盖：单独跑 `check:packages` 等子步骤。上一版：〔提醒〕未升级（待批：积压清单组 12，与 L-13 合并做成〔机检〕）。
 
 ## L-47 本机负载高时 MCP 测试偶发约 45 秒超时，每次挂的不是同一条（2026-11-14）
 
@@ -375,7 +375,7 @@
 - 根因：小人导演和票根派生是从 TS 移植到 Rust 的，两边并存；`bots.rs` 的对拍测试 `directs_as_the_typescript_director_did` 只回放 `director-cases.json` 里录好的步骤，TS 改了行为不会让它变红。
 - 正确做法：改小人行为、票根 working、vendor 派生时，Rust 那份一起改，两边各补测试：`mark-director.ts` ↔ `src/crates/hud/src/bots.rs`（会话事实在 `bots/facts.rs`），`model.ts` 的 `vendorsFromSnapshot` ↔ `vendors.rs`，`stale.ts` ↔ `stale.rs`。预览台只能证明 TS 那份。
 - 证据：#354 后续补漏 PR 的 `bots.rs` 测试 `a_stale_session_rests_its_bot_unless_a_card_stands`、`stale.rs` 测试。
-- 升级：〔提醒〕部分升级（2026-11-19，#415：加了 TS 回放测试 `src/packages/hud/test/director-cases.test.ts`，和 Rust 的 `directs_as_the_typescript_director_did` 回放同一份 `director-cases.json`，只改一边、不改用例，那一边就红；把 TS 的 failed 提示改成 limit-hit，原有前端 462 条全绿、新测试变红，证据 `~/Library/Application Support/postpane/evidence/2026-11-19-b-batch/red/`。积压清单组 2 的目标是〔机检〕，但驿窗没有 CI 和提交前钩子，测试只能手动跑，所以只算〔提醒〕部分升级。不覆盖：`model.ts` ↔ `vendors.rs`、`stale.ts` ↔ `stale.rs` 两对）。原记录：未升级。
+- 升级：〔机检〕部分升级（2026-12-08，#663：GitHub 检查 `check` 每个 PR 必跑 `pnpm run check` 和 `pnpm test`，main 分支保护要求通过，合并执行器只合检查通过的版本；下面「不覆盖」的两对照旧）。上一版：〔提醒〕部分升级（2026-11-19，#415：加了 TS 回放测试 `src/packages/hud/test/director-cases.test.ts`，和 Rust 的 `directs_as_the_typescript_director_did` 回放同一份 `director-cases.json`，只改一边、不改用例，那一边就红；把 TS 的 failed 提示改成 limit-hit，原有前端 462 条全绿、新测试变红，证据 `~/Library/Application Support/postpane/evidence/2026-11-19-b-batch/red/`。积压清单组 2 的目标是〔机检〕，但驿窗没有 CI 和提交前钩子，测试只能手动跑，所以只算〔提醒〕部分升级。不覆盖：`model.ts` ↔ `vendors.rs`、`stale.ts` ↔ `stale.rs` 两对）。原记录：未升级。
 - 提升：并入全局 G-31（2026-11-19，agent-kit#82），是「同一组取值或规则在几处各写一份」的第二例。
 
 ## L-50 ChatGPT 的标记名经 `vendorKey` 换算成 `openai`，按它筛接力会筛空（2026-11-14）
