@@ -124,8 +124,8 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 - 图形界面应用找的是 `/usr/local/bin/claude`，不是 nvm 里那份。
 - Clawd 小人素材版权归 Anthropic，不可对外发布。
 - agent-hud 插件转进会话的消息可能与实际状态不符，据此改动前先核实。
-- GitHub 检查 `check`（`.github/workflows/ci.yml`：macOS 机器上跑规则检查、根目录 `tests/`、`pnpm run check`、`pnpm test`）每个 PR 必跑，main 分支保护要求它通过；只允许 squash 合并（2026-12-08 常浩定开 CI、并入合并执行器，改 11-07 的「不开 Actions」，#663）。
-- 合并与装机（2026-12-02 改，施工方案第 4 节改动确认，常浩回「开工并放开例外」）：测试全过、另一家 AI 审查通过，会话交合并执行器合并（`~/.hermes/scripts/merge_act.py auto Natsukashii1997/postpane#<号>@<完整提交号>`，2026-12-08 起），再拉齐主目录、装机，不再等常浩回话；执行器返回 3（例外、不在覆盖范围、策略没生效）的才请常浩回「合并」；只有碰到硬清单（删数据、停服、花钱、对外发消息、新建或轮换密钥、把不公开的改成公开、写真实业务数据）、已定内容要改、新的视觉方向才先问。执行器只合 GitHub 检查通过、审查证据齐的版本；来自 fork 或来源不明的 PR 不在本机跑测试、直接交常浩（agent-kit《工程流程》第 5 节）。
+- GitHub 检查 `check`（`.github/workflows/ci.yml`）每个 PR 必跑、main 要求通过；只允许 squash 合并（12-08 起，#663）。
+- 合并与装机（2026-12-02 改，施工方案第 4 节改动确认，常浩回「开工并放开例外」）：测试全过、另一家 AI 审查通过，会话交合并执行器合并（12-08 起），再拉齐主目录、装机，不再等常浩回话；只有碰到全局「先问清单」、已定内容要改、新的视觉方向才先问。来自 fork 或来源不明的 PR 不在本机跑测试、直接交常浩（agent-kit《工程流程》第 5 节）。
 - PR 合并后，马上在那个 worktree 里跑 `cargo clean`（或直接 `git worktree remove` 删掉整个 worktree），不把 6–9 GB 的 `target/` 留着；还要接着用这个 worktree 的除外。漏了的由磁盘瘦身兜底：PR 已合并、静置 2 小时、没在用的会被它清掉。
 
 ## AI 接入
