@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          package-manager-cache: false # v5 见到 packageManager 会自动开 pnpm 缓存，那时 pnpm 还没装（corepack 在后面）
       # 规则检查的实现在 agent-kit（各仓库共用一份），本仓库的差异写在 scripts/hooks.json。
       # 钉在完整提交号上（标签和分支会动）：那边改了规则，这里改这个提交号才会生效。
       - uses: actions/checkout@v5
