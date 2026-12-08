@@ -1,0 +1,48 @@
+# 合并执行器只合 GitHub 检查非空、没有失败或还在跑的版本（agent-kit《工程流程》第 5 节），
+# 所以 check 不加 paths 过滤、不加跳过条件。
+# main 的分支保护要求的检查名是下面的 job 名 `check`，改名要同步改分支保护。
+# 驿窗只在 macOS 上跑（AppKit、刘海、launchd），所以用 macOS 机器；公开仓库不计费。
+# 第三方 action 一律钉完整提交号（标签会被改指向），注释里写对应的标签。
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read # 只读：PR 里的代码在这里跑，不给写权限
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          package-manager-cache: false # v5 见到 packageManager 会自动开 pnpm 缓存，那时 pnpm 还没装（corepack 在后面）
+      # 规则检查的实现在 agent-kit（各仓库共用一份），本仓库的差异写在 scripts/hooks.json。
+      # 钉在完整提交号上（标签和分支会动）：那边改了规则，这里改这个提交号才会生效。
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: Natsukashii1997/agent-kit
+          ref: b98e386c9d4976747c4fb1cdacea594a571774d4
+          path: .agent-kit
+          persist-credentials: false
+      - run: echo .agent-kit/ >> .git/info/exclude && node .agent-kit/git-hooks/check-rules.mjs . && rm -rf .agent-kit
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2；打包资源里的 MCP 程序用 bun 编译，版本跟本机一致
+        with:
+          bun-version: 1.2.17
+      - run: corepack enable && rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # 和本机新 worktree 一样备环境：装依赖、生成打包资源（L-01：不生成资源目录，cargo 一项都跑不起来）
+      - run: bash scripts/setup-worktree.sh
+      - run: pnpm exec playwright install chromium
+      - run: node --test tests/*.test.mjs
+      - run: pnpm run check
+      - run: pnpm test
