@@ -33,7 +33,9 @@ jobs:
           path: .agent-kit
           persist-credentials: false
       - run: echo .agent-kit/ >> .git/info/exclude && node .agent-kit/git-hooks/check-rules.mjs . && rm -rf .agent-kit
-      - uses: oven-sh/setup-bun@v2 # 打包资源里的 MCP 程序用 bun 编译
+      - uses: oven-sh/setup-bun@v2 # 打包资源里的 MCP 程序用 bun 编译，版本跟本机一致
+        with:
+          bun-version: 1.2.17
       - run: corepack enable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2
       # 和本机新 worktree 一样备环境：装依赖、生成打包资源（L-01：不生成资源目录，cargo 一项都跑不起来）
