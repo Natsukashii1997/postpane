@@ -17,25 +17,27 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
       # 规则检查的实现在 agent-kit（各仓库共用一份），本仓库的差异写在 scripts/hooks.json。
       # 钉在完整提交号上（标签和分支会动）：那边改了规则，这里改这个提交号才会生效。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: Natsukashii1997/agent-kit
           ref: b98e386c9d4976747c4fb1cdacea594a571774d4
           path: .agent-kit
           persist-credentials: false
       - run: echo .agent-kit/ >> .git/info/exclude && node .agent-kit/git-hooks/check-rules.mjs . && rm -rf .agent-kit
-      - run: corepack enable && pnpm install --frozen-lockfile
-      - run: rustup component add rustfmt clippy
+      - uses: oven-sh/setup-bun@v2 # 打包资源里的 MCP 程序用 bun 编译
+      - run: corepack enable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2
+      # 和本机新 worktree 一样备环境：装依赖、生成打包资源（L-01：不生成资源目录，cargo 一项都跑不起来）
+      - run: bash scripts/setup-worktree.sh
       - run: pnpm exec playwright install chromium
       - run: node --test tests/*.test.mjs
       - run: pnpm run check
