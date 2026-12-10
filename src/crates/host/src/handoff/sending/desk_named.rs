@@ -137,8 +137,9 @@ impl Desk {
     /// The first words of a handoff into the person's own `conversation`:
     /// put on the extension's watched list, then sent. Turns heard there
     /// before are the person's own and are let go. Never known to have
-    /// gone in, it is bound all the same, so an answer if one comes is
-    /// taken; send never pressed, it failed.
+    /// gone in (the last of what it gives), it is bound all the same, so
+    /// they are looked for there and an answer if one comes is taken
+    /// (`Book::opened_unsure`); send never pressed, it failed.
     pub(super) fn send_named(
         &self,
         lines: &dyn Lines,
@@ -147,7 +148,7 @@ impl Desk {
         title: &str,
         request: &str,
         now: i64,
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Option<String>, bool), String> {
         {
             let mut early = self.early.lock().unwrap_or_else(|p| p.into_inner());
             let (before, rest) = std::mem::take(&mut *early)
@@ -160,9 +161,9 @@ impl Desk {
         }
         lines.watch(conversation, title)?;
         match lines.send(conversation, text, request) {
-            Ok(asked) => Ok((conversation.to_owned(), asked)),
+            Ok(asked) => Ok((conversation.to_owned(), asked, false)),
             Err(SendFailed::NotPressed(error)) => Err(error),
-            Err(SendFailed::Unsure(_)) => Ok((conversation.to_owned(), None)),
+            Err(SendFailed::Unsure(_)) => Ok((conversation.to_owned(), None, true)),
         }
     }
 }

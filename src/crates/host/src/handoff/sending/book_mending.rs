@@ -46,7 +46,7 @@ impl Handoff {
     /// have gone in made (`unconfirmed`), and nothing stopped it or turned
     /// it on since (review of #446, P2-01): a stop made after, for an
     /// answer that did not come, is not this one.
-    fn stopped_as_unconfirmed(&self) -> bool {
+    pub(in crate::handoff) fn stopped_as_unconfirmed(&self) -> bool {
         self.steps
             .iter()
             .rev()
