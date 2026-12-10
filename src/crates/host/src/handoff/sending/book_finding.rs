@@ -172,15 +172,16 @@ impl Book {
     pub fn opened_unsure(&mut self, id: &str, halt: &str, now: i64) -> bool {
         self.get(id).is_some_and(Handoff::unsure) && self.unconfirmed(id, halt, true, now)
     }
-    /// The app quit while those words went: bound to the conversation the
-    /// person named, as when word of them never came; `pending_at_restart`
-    /// stops on them. Whether `id` was such an opening.
-    pub fn opening_cut_off(&mut self, id: &str, now: i64) -> bool {
-        let named = self
-            .get(id)
-            .filter(|handoff| handoff.unsure())
-            .and_then(|handoff| handoff.named.clone());
-        named.is_some_and(|conversation| self.opened(id, &conversation, now))
+    /// The app quit while `id` was opening: failed, as `error` says. But
+    /// while those words went, it is bound to the conversation the person
+    /// named, as when word of them never came; `pending_at_restart` stops
+    /// on them.
+    pub fn opening_cut_off(&mut self, id: &str, error: &str, now: i64) {
+        let went = self.get(id).filter(|handoff| handoff.unsure());
+        match went.and_then(|handoff| handoff.named.clone()) {
+            Some(conversation) => self.opened(id, &conversation, now),
+            None => self.failed(id, error, now),
+        };
     }
     /// Those words did go in, as prompt `asked_id` when it was told: found
     /// there, or said late by the extension. The round trip that stopped on

@@ -799,8 +799,7 @@ impl Book {
         }
         !late.is_empty()
     }
-    /// Openings no one waits for any more (the app was restarted) count as failed,
-    /// but for words that may be in the person's conversation (`opening_cut_off`).
+    /// Openings no one waits for any more (the app was restarted) count as failed.
     pub fn interrupted(&mut self, now: i64, error: &str) -> bool {
         let opening = self
             .list
@@ -809,9 +808,7 @@ impl Book {
             .map(|h| h.id.clone())
             .collect::<Vec<_>>();
         for id in &opening {
-            if !self.opening_cut_off(id, now) {
-                self.failed(id, error, now);
-            }
+            self.opening_cut_off(id, error, now);
         }
         !opening.is_empty()
     }
