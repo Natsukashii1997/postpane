@@ -650,6 +650,17 @@ mod unsure {
         assert!(lost.gate.pending.as_ref().unwrap().lost);
     }
 
+    /// What is kept in `data` now, put in `copy`: what a quit now leaves.
+    fn kept_then(data: &std::path::Path, copy: &std::path::Path) {
+        let (from, to) = (data.join("chatgpt"), copy.join("chatgpt"));
+        std::fs::create_dir_all(&to).unwrap();
+        for file in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+            }
+        }
+    }
+
     /// Review of #667, P1-02: the app quits while the first words go. What
     /// is on disk then says they were going, so the next run looks for them
     /// and does not take the opening as failed, to be sent again.
@@ -658,17 +669,8 @@ mod unsure {
         let (temp, desk) = desk();
         let (data, copy) = (temp.path().join("data"), temp.path().join("then"));
         let mut lines = Fake::default();
-        let from = data.clone();
-        let to = copy.clone();
-        lines.on_send = Some(Box::new(move || {
-            std::fs::create_dir_all(to.join("chatgpt")).unwrap();
-            for file in std::fs::read_dir(from.join("chatgpt")).unwrap() {
-                let file = file.unwrap();
-                if file.file_type().unwrap().is_file() {
-                    std::fs::copy(file.path(), to.join("chatgpt").join(file.file_name())).unwrap();
-                }
-            }
-        }));
+        let (from, to) = (data, copy.clone());
+        lines.on_send = Some(Box::new(move || kept_then(&from, &to)));
         let handoff = begun(&desk, &lines);
         lines.on_send = None;
         let again = Desk::new(Some(copy));
@@ -677,12 +679,57 @@ mod unsure {
         assert_eq!(then.chatgpt_conversation.as_deref(), Some("c-mine"));
         assert!(then.unsure() && !then.auto);
         assert_eq!(asks(&then), 1, "on the card once");
-        again.find_unsure(&lines, then.phase_at + FIND_AFTER_MS);
+        // Out since before the quit, not since the restart (P2-02).
+        again.find_unsure(&lines, then.phase_at);
         assert_eq!(sent_as(&lines, "find").len(), 1);
         let there = json!({"type":"found","conversation":"c-mine","request":handoff.request(),"outcome":"there","promptId":"p1"});
         assert!(again.observe(&there, then.phase_at + FIND_AFTER_MS + 1));
         let found = at(&again, &handoff.id);
         assert!(found.auto && !found.unsure(), "{:?}", found.halt);
+    }
+
+    /// Round 2 P1-02: the extension's word they went in comes before
+    /// sending returns. The handoff is bound as that is kept, so a quit
+    /// right then does not leave a failed opening to send them again.
+    #[test]
+    fn word_before_it_is_bound_binds_it() {
+        let (temp, desk) = desk();
+        let (data, copy) = (temp.path().join("data"), temp.path().join("then"));
+        let desk = std::rc::Rc::new(desk);
+        let mut lines = Fake::default();
+        let (hears, to) = (desk.clone(), copy.clone());
+        lines.on_send = Some(Box::new(move || {
+            let request = hears.lock().list.last().unwrap().request();
+            let word = json!({"type":"sent","ok":true,"requestId":request,"promptId":"p1"});
+            assert!(hears.observe(&word, 2));
+            kept_then(&data, &to);
+        }));
+        // Its send gives up all the same: nothing is unsure, nothing stops.
+        let handoff = begun(&desk, &lines);
+        for desk in [&*desk, &Desk::new(Some(copy))] {
+            let then = at(desk, &handoff.id);
+            assert_eq!(then.status, Status::Open, "{:?}", then.error);
+            assert_eq!(then.chatgpt_conversation.as_deref(), Some("c-mine"));
+            assert!(then.auto && !then.unsure(), "{:?}", then.halt);
+            assert_eq!(then.last_asked().unwrap().asked_id.as_deref(), Some("p1"));
+            assert_eq!(asks(&then), 1, "on the card once");
+        }
+    }
+
+    /// Found long after they went, their answer is waited for from then, as
+    /// a review's: the round trip turned on again does not stop at once.
+    #[test]
+    fn found_late_their_answer_is_waited_for_from_then() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        let late = 45 * 60_000;
+        desk.find_unsure(&lines, late);
+        let there = json!({"type":"found","conversation":"c-mine","request":handoff.request(),"outcome":"there","promptId":"p1"});
+        assert!(desk.observe(&there, late));
+        desk.change(|book| book.overdue(late + 1, "没回信", "没领"));
+        let found = at(&desk, &handoff.id);
+        assert!(found.auto, "{:?}", found.halt);
     }
 
     /// Known to have gone in, or send never pressed: nothing stays unsure.
