@@ -4639,7 +4639,11 @@ test("words alike prove a prompt the extension's only once, in a relay's convers
   const clock = { now: 2_000_000_000 };
   const stored = {
     heads: [
-      { head: "【驿窗送审h7~old】旧", at: clock.now - 8 * 24 * 3600 * 1000 },
+      {
+        head: "【驿窗送审h7~old】旧",
+        conversation: ENDED,
+        at: clock.now - 8 * 24 * 3600 * 1000,
+      },
     ],
   };
   const removed = [];
@@ -4693,10 +4697,29 @@ test("words sent are looked for in their own conversation, and by more than the 
   const own = await kept(ENDED, SENT);
   assert.deepEqual(own.asks[ENDED], [P(90)]);
   assert.equal(own.heads.length, 0);
+  let kept0;
   const other = await kept(LIVE, SENT);
   assert.equal(other.asks?.[LIVE], undefined);
   assert.ok(P(90) in other.taken[LIVE], "his");
   assert.equal(other.heads.length, 1, "still looked for");
+  // Kept by a version that did not say where they went: for no conversation
+  // (round 2).
+  const older = load([endedTab(2)], {
+    now: true,
+    clock: { now: 2_000_000_000 },
+    stored: (kept0 = {
+      heads: [{ head: "【驿窗送审h7~send1】补格式", at: 1_999_999_000 }],
+    }),
+  });
+  await older.listeners.port({
+    type: "watch",
+    conversations: [ENDED],
+    live: [ENDED],
+  });
+  start(older.listeners, ENDED, P(91), SENT);
+  await settleLong();
+  assert.equal(kept0.asks?.[ENDED], undefined);
+  assert.ok(P(91) in kept0.taken[ENDED]);
   const quoted = await kept(ENDED, "【驿窗送审 h7~send1】\n我想问这一轮");
   assert.equal(quoted.asks?.[ENDED], undefined);
   assert.ok(P(90) in quoted.taken[ENDED], "his");

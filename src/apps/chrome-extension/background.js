@@ -1026,13 +1026,17 @@ let heads = [];
 const HEAD = 100;
 const HEADS_MOST = 50;
 const HEADS_FOR = 7 * 24 * 60 * 60 * 1000;
-// Those past their week are let go as they are read, too (round 6).
+// Those past their week are let go as they are read, too (round 6), and
+// those of before 0.2.22, which do not say where they went: they could be
+// taken for another conversation's (#665 round 2, P1-02).
 const headsRead = chrome.storage.local
   .get("heads")
   .then(
     (kept) =>
       (heads = [
-        ...(kept?.heads ?? []).filter((h) => Date.now() - h.at < HEADS_FOR),
+        ...(kept?.heads ?? []).filter(
+          (h) => "conversation" in h && Date.now() - h.at < HEADS_FOR,
+        ),
         ...heads,
       ]),
   )
@@ -1076,7 +1080,7 @@ function outOf(entry) {
 }
 /** What of `heads` a prompt showing `words` in `conversation` is: the one
  * it begins as; none when two or more do, which of them is not known
- * (round 6). Those kept by an older version do not say where they went. */
+ * (round 6). */
 function headOf(words, conversation) {
   const shown = drawn(words);
   if (!shown) return undefined;
@@ -1084,7 +1088,7 @@ function headOf(words, conversation) {
   const there = (h) =>
     h.conversation === null
       ? !asks[conversation]?.length
-      : (h.conversation ?? conversation) === conversation;
+      : h.conversation === conversation;
   const like = heads.filter(
     (h) =>
       there(h) &&

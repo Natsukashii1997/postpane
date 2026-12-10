@@ -639,39 +639,62 @@ test("words sent are known by the prompt that names them, not by an old one draw
   assert.deepEqual(await sent([["t0", "p0", null]], null), { ok: true });
 });
 
+/** What a new chat's page says of `text` sent: `first` is drawn as send is
+ * pressed, `then` in its place 300 ms later, and the page has its address
+ * 300 ms after that. Each `{bubble}`, or `{file}`: a pasted file's name. */
+async function fresh(text, first, then = null) {
+  const page = await at(
+    "/",
+    ([first, then]) => {
+      const main = document.querySelector("main");
+      main.innerHTML = "";
+      const draw = (id, { bubble, file }) => {
+        const words = bubble
+          ? `<div data-user-message-bubble="true">${bubble}</div>`
+          : `<span>${file}</span>`;
+        main.innerHTML = `<div data-chatgpt-search-unit-key="${id}:0:user" data-chatgpt-search-message-ids="${id}">${words}</div>`;
+      };
+      document.getElementById("slot").addEventListener("click", () => {
+        draw("first", first);
+        if (then) setTimeout(() => draw("then", then), 300);
+        setTimeout(() => {
+          history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-cd83363c9025");
+          main.append(document.createElement("i"));
+        }, 600);
+      });
+    },
+    [first, then],
+  );
+  const said = await command(page, { op: "submit", text, conversation: null });
+  await page.close();
+  return said;
+}
+
+// #665 round 2, P2-01: a long paste made a file has nothing to know it by on
+// a new chat's page: the last shown alone there, not the first.
+test("a file made of the words on a new chat's page is the last one shown there", async () => {
+  const TEXT = "【驿窗送审 h7~0】\n" + "长".repeat(7000);
+  const FILE = { file: "粘贴的文本 (1).txt文档" };
+  assert.deepEqual(await fresh(TEXT, FILE, FILE), {
+    ok: true,
+    promptId: "then",
+  });
+  assert.deepEqual(await fresh(TEXT, FILE), { ok: true, promptId: "first" });
+  // Other words drawn after it: not known.
+  const HIS = { bubble: "我自己的问题" };
+  assert.deepEqual(await fresh(TEXT, FILE, HIS), { ok: true });
+});
+
 // #665 round 1, P1-01: the daily self-check's words name no request: on a new
 // chat's page, too, its prompt is known by just them, not by being there.
 test("words naming no request are known on a new chat's page by just them", async () => {
   const CHECK = "自检 2026-12-09，只回 OK";
-  const sent = async (words) => {
-    const page = await at(
-      "/",
-      ([words, check]) => {
-        const main = document.querySelector("main");
-        main.innerHTML = "";
-        const turn = (id, words) =>
-          `<div data-chatgpt-search-unit-key="${id}:0:user" data-chatgpt-search-message-ids="${id}"><div data-user-message-bubble="true">${words}</div></div>`;
-        document.getElementById("slot").addEventListener("click", () => {
-          main.innerHTML = turn("pHis", words);
-          if (check)
-            setTimeout(() => (main.innerHTML = turn("pCheck", check)), 300);
-        });
-      },
-      words,
-    );
-    const said = await command(page, {
-      op: "submit",
-      text: CHECK,
-      conversation: null,
-    });
-    await page.close();
-    return said;
-  };
-  assert.deepEqual(await sent(["我自己的问题", CHECK]), {
+  const HIS = { bubble: "我自己的问题" };
+  assert.deepEqual(await fresh(CHECK, HIS, { bubble: CHECK }), {
     ok: true,
-    promptId: "pCheck",
+    promptId: "then",
   });
-  assert.deepEqual(await sent(["我自己的问题", null]), { ok: true });
+  assert.deepEqual(await fresh(CHECK, HIS), { ok: true });
 });
 
 test("asked whether it shows the words it was opened with, a page answers by its prompts", async () => {

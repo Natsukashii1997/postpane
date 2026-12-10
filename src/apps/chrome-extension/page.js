@@ -653,7 +653,11 @@
     const before = lastPromptId(doc);
     // Away from the conversation's end, a prompt newer than `before` may not
     // be drawn: one drawn after it later is not these words' for that.
-    const anchor = behind(doc) ? null : before;
+    const last = newestPrompt(doc)?.node.closest(`[${UNIT}]`);
+    const anchor =
+      last && !behind(doc)
+        ? { id: before, key: last.getAttribute(UNIT) }
+        : null;
     const fresh = !conversationId(doc.location.href);
     timely();
     button.click();
@@ -667,17 +671,22 @@
     // did as send was pressed (#542 review round 5, P1-06). Moved on since,
     // the newest prompt is another conversation's, not these words'.
     const moved = {};
-    const promptId = await waitFor(
+    // On a new chat's page, a file ChatGPT made of the words has nothing on
+    // it to know it by: the last one shown there alone, until the page moves
+    // on or the time is out, not the first (#665 round 2, P2-01). `opened`
+    // holds it to the newest prompt of the conversation it came to.
+    let file = null;
+    const known = await waitFor(
       () => {
         if (!shows()) return moved;
-        return became(doc, text, before, { anchor, fresh });
+        if (fresh) file = loneFile(doc, before);
+        return became(doc, text, before, anchor);
       },
       3000,
       doc,
     );
-    return promptId && promptId !== moved
-      ? { ok: true, promptId }
-      : { ok: true };
+    const promptId = known && known !== moved ? known : file;
+    return promptId ? { ok: true, promptId } : { ok: true };
   }
 
   /** ChatGPT's id of the prompt `text` became, send pressed while `before`
@@ -686,20 +695,34 @@
    * the words', and their answer was never taken. So the newest prompt shows
    * the words: as `begins` tells them, or whole when they name no request
    * (the daily self-check's). A long paste ChatGPT made a file (#410) shows
-   * its name only: on a new chat's page (`fresh`) it is these, else it stands
-   * after `anchor`, still drawn. A prompt with no words yet is asked again. */
-  function became(doc, text, before, { anchor, fresh }) {
+   * its name only: it stands after `anchor`, still drawn. A prompt with no
+   * words yet is asked again. */
+  function became(doc, text, before, anchor) {
     const found = newestPrompt(doc);
     const id = lastPromptId(doc);
     if (!id || id === before) return null;
     if (pasted(found.node)) {
-      const last = anchor && idPlace(doc, anchor);
-      const after = Number.isInteger(last) && found.place > last;
-      return fresh || after ? id : null;
+      const last = anchor && placeOf(doc, anchor);
+      return Number.isInteger(last) && found.place > last ? id : null;
     }
     const words = promptWords(found.node);
     const ours = named(text) ? begins(words, text) : just(words, text);
     return ours ? id : null;
+  }
+
+  /** The id of the only prompt on the page when it shows a pasted file only,
+   * and is not `before`. */
+  function loneFile(doc, before) {
+    const id = lastPromptId(doc);
+    const alone = promptCount(doc) === 1 && pasted(newestPrompt(doc).node);
+    return alone && id !== before ? id : null;
+  }
+
+  /** How many prompts the page holds, copies of one counted once. */
+  function promptCount(doc) {
+    const keyOf = (node) =>
+      node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
+    return new Set([...doc.querySelectorAll(SEL.prompt)].map(keyOf)).size;
   }
 
   /** The words a prompt's node shows: its bubble's, else its own; "" with
@@ -727,11 +750,13 @@
     );
   }
 
-  /** Where the message `id` stands in the conversation's order; null when
-   * it is not in the page. */
-  function idPlace(doc, id) {
+  /** Where the prompt that was `{id, key}` (its message id, else its unit's
+   * key) stands in the conversation's order; null when it is not drawn. */
+  function placeOf(doc, { id, key }) {
     const has = (node) =>
-      (node.getAttribute(IDS) || "").split(/\s+/).includes(id);
+      id
+        ? (node.getAttribute(IDS) || "").split(/\s+/).includes(id)
+        : node.getAttribute(UNIT) === key;
     return newest(doc, `[${UNIT}]`, has)?.place ?? null;
   }
 
@@ -746,12 +771,7 @@
    * just these, whole (#544). */
   function opened(doc, text, promptId, whole = false) {
     if (promptId) return lastPromptId(doc) === promptId;
-    const keyOf = (node) =>
-      node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
-    const turns = new Set(
-      [...doc.querySelectorAll(SEL.prompt)].map((node) => keyOf(node)),
-    );
-    if (turns.size !== 1) return false;
+    if (promptCount(doc) !== 1) return false;
     const words = promptWords(newestPrompt(doc).node);
     return whole ? just(words, text) : begins(words, text);
   }
