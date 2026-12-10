@@ -578,6 +578,125 @@ test("words sent from a page moved on as they went name no prompt of the page it
   await stay.close();
 });
 
+// #544 (2026-12-02, twice): after send, the page drew an old prompt before
+// the words' own; another id than the newest's was taken for theirs, and
+// the answer to them never was.
+test("words sent are known by the prompt that names them, not by an old one drawn again", async () => {
+  const TEXT = "【驿窗送审 h7~send2】\n第 2 轮，先看 `a.rs`";
+  const PLAIN = "【驿窗送审 h7~send2】<br>第 2 轮，先看 <code>a.rs</code>";
+  // After send: `first` drawn at once in place of every turn, `then` after it.
+  const sent = async (first, then) => {
+    const page = await at(
+      `/c/${OPENED}`,
+      ([first, then]) => {
+        const main = document.querySelector("main");
+        const turn = (key, id, words) =>
+          `<div data-chatgpt-search-unit-key="${key}:0:user" data-chatgpt-search-message-ids="${id}">${
+            words === null
+              ? "<span>粘贴的文本.txt</span>"
+              : `<div data-user-message-bubble="true">${words}</div>`
+          }</div>`;
+        main.innerHTML = turn("t1", "p1", "第 1 轮") + turn("t2", "p2", "插话");
+        document.getElementById("slot").addEventListener("click", () => {
+          main.innerHTML = first.map((one) => turn(...one)).join("");
+          if (then)
+            setTimeout(
+              () => main.insertAdjacentHTML("beforeend", turn(...then)),
+              300,
+            );
+        });
+      },
+      [first, then],
+    );
+    const said = await command(page, {
+      op: "submit",
+      text: TEXT,
+      conversation: OPENED,
+    });
+    await page.close();
+    return said;
+  };
+  const old = ["t1", "p1", "第 1 轮"];
+  const last = ["t2", "p2", "插话"];
+  assert.deepEqual(await sent([old], ["t3", "p3", PLAIN]), {
+    ok: true,
+    promptId: "p3",
+  });
+  // Never drawn: no id told, not the old one's.
+  assert.deepEqual(await sent([old], null), { ok: true });
+  // #665 round 1, P2-01: a bubble with no words in it yet is no file, and
+  // no proof, wherever it stands.
+  assert.deepEqual(await sent([old, last], ["t3", "p3", ""]), { ok: true });
+  // Nor is the request's line quoted before other words (P1-02).
+  const quoted = `【驿窗送审 h7~send2】<br>这条是我自己问的：刚才那轮审到哪了？`;
+  assert.deepEqual(await sent([old, last], ["t3", "p3", quoted]), { ok: true });
+  // A long paste made a file shows its name only: known as the one after the
+  // newest before send; with that one not drawn, not known.
+  assert.deepEqual(await sent([old, last], ["t3", "p3", null]), {
+    ok: true,
+    promptId: "p3",
+  });
+  assert.deepEqual(await sent([["t0", "p0", null]], null), { ok: true });
+});
+
+/** What a new chat's page says of `text` sent: `first` is drawn as send is
+ * pressed, `then` in its place 300 ms later, and the page has its address
+ * 300 ms after that. Each `{bubble}`, or `{file}`: a pasted file's name. */
+async function fresh(text, first, then = null) {
+  const page = await at(
+    "/",
+    ([first, then]) => {
+      const main = document.querySelector("main");
+      main.innerHTML = "";
+      const draw = (id, { bubble, file }) => {
+        const words = bubble
+          ? `<div data-user-message-bubble="true">${bubble}</div>`
+          : `<span>${file}</span>`;
+        main.innerHTML = `<div data-chatgpt-search-unit-key="${id}:0:user" data-chatgpt-search-message-ids="${id}">${words}</div>`;
+      };
+      document.getElementById("slot").addEventListener("click", () => {
+        draw("first", first);
+        if (then) setTimeout(() => draw("then", then), 300);
+        setTimeout(() => {
+          history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-cd83363c9025");
+          main.append(document.createElement("i"));
+        }, 600);
+      });
+    },
+    [first, then],
+  );
+  const said = await command(page, { op: "submit", text, conversation: null });
+  await page.close();
+  return said;
+}
+
+// #665 round 2, P2-01: a long paste made a file has nothing to know it by on
+// a new chat's page: the last shown alone there, not the first.
+test("a file made of the words on a new chat's page is the last one shown there", async () => {
+  const TEXT = "【驿窗送审 h7~0】\n" + "长".repeat(7000);
+  const FILE = { file: "粘贴的文本 (1).txt文档" };
+  assert.deepEqual(await fresh(TEXT, FILE, FILE), {
+    ok: true,
+    promptId: "then",
+  });
+  assert.deepEqual(await fresh(TEXT, FILE), { ok: true, promptId: "first" });
+  // Other words drawn after it: not known.
+  const HIS = { bubble: "我自己的问题" };
+  assert.deepEqual(await fresh(TEXT, FILE, HIS), { ok: true });
+});
+
+// #665 round 1, P1-01: the daily self-check's words name no request: on a new
+// chat's page, too, its prompt is known by just them, not by being there.
+test("words naming no request are known on a new chat's page by just them", async () => {
+  const CHECK = "自检 2026-12-09，只回 OK";
+  const HIS = { bubble: "我自己的问题" };
+  assert.deepEqual(await fresh(CHECK, HIS, { bubble: CHECK }), {
+    ok: true,
+    promptId: "then",
+  });
+  assert.deepEqual(await fresh(CHECK, HIS), { ok: true });
+});
+
 test("asked whether it shows the words it was opened with, a page answers by its prompts", async () => {
   const LONG = "长".repeat(7000);
   // The page holding one prompt only: `words`, or none of its own (null).
@@ -627,6 +746,23 @@ test("asked whether it shows the words it was opened with, a page answers by its
     await opened(one("【驿窗送审 h8~0】\n第 1 轮 请审核"), NAMED),
     false,
   );
+  // #544 (2026-12-05): inline code near the beginning, drawn without its
+  // marks: told by the line naming the request alone.
+  assert.equal(
+    await opened(
+      one("【驿窗送审 h7~0】\n先 <code>git worktree</code> 再审"),
+      "【驿窗送审 h7~0】\n先 `git worktree` 再审",
+    ),
+    true,
+  );
+  // #544 (2026-12-03, 12-09): the daily self-check's words name no request;
+  // said to be one of a kind, its only prompt is just them, whole.
+  const CHECK = "自检 2026-12-09，只回 OK";
+  const whole = { whole: true };
+  assert.equal(await opened(one(CHECK), CHECK, whole), true);
+  assert.equal(await opened(one(CHECK), CHECK), false);
+  assert.equal(await opened(one(`${CHECK}，谢谢`), CHECK, whole), false);
+  assert.equal(await opened(one(null), CHECK, whole), false);
   // Another's words, or more than one prompt: one of his own.
   assert.equal(await opened(one("我自己的问题"), "第 1 轮"), false);
   assert.equal(await opened([() => {}], "请审核这次改动"), false);

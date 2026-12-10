@@ -374,7 +374,12 @@
         promptId: page.lastPromptId(document),
         ours:
           shown === command.conversation &&
-          page.opened(document, command.text, command.promptId),
+          page.opened(
+            document,
+            command.text,
+            command.promptId,
+            command.whole === true,
+          ),
       });
       return false;
     }

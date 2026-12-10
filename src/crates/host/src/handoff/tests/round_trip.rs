@@ -496,6 +496,10 @@ fn the_rounds_count_from_one_once_the_person_spoke_up_in_claude() {
     // It goes back as the end, left to the person (#316).
     assert_eq!(replies(&lines), 2);
     assert!(last_sent(&lines).2.contains("到顶"));
+    // So with a trouble notice of PostPane's (#544, gap 45).
+    let notice = |_: &str| Opener::Plugin("驿窗接力「修登录」出错：ChatGPT 30 分钟没回信".into());
+    let (_temp, desk, _lines) = round_two(notice);
+    assert_eq!(desk.projection(9)[0]["halt"], at_limit(2, Sent::Back));
     // The person's own words began it: round one again, back it goes.
     let (_temp, desk, lines) = round_two(|_| Opener::Person);
     let shown = desk.projection(9);

@@ -23,6 +23,10 @@ pub(super) fn refused(reason: &str) -> String {
             "等待 ChatGPT 页面超时。请打开对应标签页，先核对这段话是否已发出，再按接力卡提示处理。",
             "Waiting for the ChatGPT page timed out. Please open its tab, check whether these words were sent, then follow the handoff card.",
         ),
+        "unconfirmed" => (
+            "这段话已经发出，但驿窗没能确认它进了哪个新会话。请到 ChatGPT 的会话列表里找到它核对，再按接力卡提示处理。",
+            "These words were sent, but PostPane could not tell which new conversation they went into. Please find it in ChatGPT's list, then follow the handoff card.",
+        ),
         "tab-closed" => (
             "ChatGPT 标签页已关闭或无法访问。请打开对应会话，核对这段话是否已发出，再按接力卡提示处理。",
             "The ChatGPT tab is closed or unreachable. Please open the conversation, check whether these words were sent, then follow the handoff card.",
