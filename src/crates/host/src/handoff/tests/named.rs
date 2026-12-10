@@ -548,3 +548,105 @@ fn a_thinking_review_from_a_subfolder_goes_into_the_conversation_named() {
     assert_eq!((last.0.as_str(), last.1.as_str()), ("send", "c-mine"));
     assert_eq!(opens(), before, "nothing opened");
 }
+
+/// #544 gap 44: the first words into the person's conversation never known
+/// to have gone in were taken as gone in: nothing looked for them, and an
+/// answer could pass. As a review's now: stopped, told, looked for.
+mod unsure {
+    use super::*;
+    use crate::handoff::book::{FIND_AFTER_MS, FIND_EVERY_MS, FIND_MOST};
+
+    const PASS: &str = "看过了\n评审出口：收敛\n结论：通过";
+
+    /// A handoff bound to `c-mine` at 2, its words not known to be there.
+    fn begun(desk: &Desk, lines: &Fake) -> Handoff {
+        let Started::Opening { handoff, project } =
+            into(desk, lines, "s1", "c-mine", "规划全文", 1).unwrap()
+        else {
+            panic!()
+        };
+        lines.send_fails.set(true);
+        desk.open(lines, &handoff.id, "规划全文", project.as_deref(), || 2)
+            .unwrap();
+        lines.send_fails.set(false);
+        desk.lock().get(&handoff.id).cloned().unwrap()
+    }
+    fn at(desk: &Desk, id: &str) -> Handoff {
+        desk.lock().get(id).cloned().unwrap()
+    }
+    fn asks(handoff: &Handoff) -> usize {
+        let asks = handoff.steps.iter();
+        asks.filter(|s| s.kind == StepKind::Ask).count()
+    }
+
+    #[test]
+    fn they_stop_the_round_trip_are_told_of_and_found_there() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        assert_eq!(handoff.chatgpt_conversation.as_deref(), Some("c-mine"));
+        assert!(!handoff.auto && handoff.unsure());
+        assert_eq!(asks(&handoff), 1, "on the card once");
+        assert!(desk.tell(&lines, 3));
+        // Looked for as a review's, and found: it went in after all.
+        let request = handoff.request();
+        desk.find_unsure(&lines, 2 + FIND_AFTER_MS - 1);
+        assert!(sent_as(&lines, "find").is_empty(), "not yet");
+        desk.find_unsure(&lines, 2 + FIND_AFTER_MS);
+        assert_eq!(sent_as(&lines, "find").len(), 1);
+        let there = json!({"type":"found","conversation":"c-mine","request":request,"outcome":"there","promptId":"p1"});
+        assert!(desk.observe(&there, 50_000));
+        let found = at(&desk, &handoff.id);
+        assert!(found.auto && !found.unsure(), "{:?}", found.halt);
+        assert_eq!(found.last_asked().unwrap().asked_id.as_deref(), Some("p1"));
+        assert_eq!(asks(&found), 1, "on the card once");
+        assert!(desk.tell(&lines, 50_001), "set right");
+        // Its answer may pass now.
+        let mut answer = answered("c-mine", PASS);
+        answer["promptId"] = json!("p1");
+        desk.observe(&answer, 60_000);
+        assert!(!at(&desk, &handoff.id).unsure());
+    }
+
+    #[test]
+    fn an_answer_before_they_are_found_counts_and_cannot_pass() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        desk.observe(&answered("c-mine", PASS), 10);
+        desk.drive(&lines, 11);
+        let after = at(&desk, &handoff.id);
+        assert!(after.last_reply().is_some(), "taken");
+        assert!(after.unsure() && after.live(), "not ended as passed");
+        assert_eq!(asks(&after), 1, "on the card once");
+    }
+
+    #[test]
+    fn word_of_them_come_late_sets_it_right() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        let late = json!({"type":"sent","ok":true,"requestId":handoff.request(),"promptId":"p1"});
+        assert!(desk.observe(&late, 40));
+        let known = at(&desk, &handoff.id);
+        assert!(known.auto && !known.unsure());
+        assert_eq!(known.last_asked().unwrap().asked_id.as_deref(), Some("p1"));
+        assert!(!desk.observe(&late, 41), "once");
+    }
+
+    #[test]
+    fn never_found_they_go_to_the_person() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        let mut now = 2 + FIND_AFTER_MS;
+        for _ in 0..FIND_MOST {
+            desk.find_unsure(&lines, now);
+            now += FIND_EVERY_MS;
+        }
+        desk.lose_unfound(now);
+        let lost = at(&desk, &handoff.id);
+        assert!(lost.unsure() && !lost.auto);
+        assert!(lost.gate.pending.as_ref().unwrap().lost);
+    }
+}

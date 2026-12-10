@@ -50,9 +50,11 @@ impl Book {
         let due = |handoff: &mut Handoff| {
             let conversation = handoff.chatgpt_conversation.clone()?;
             let after = handoff.steps.iter().rev().find_map(|s| s.asked_id.clone());
+            let bound = handoff.phase_at;
             let pending = handoff.gate.pending.as_mut().filter(|p| !p.answered)?;
             let (at, times) = pending.looked;
-            let waited = now - asked_at(&pending.request)? >= FIND_AFTER_MS;
+            let out = asked_at(&pending.request).or(pending.booked.then_some(bound))?;
+            let waited = now - out >= FIND_AFTER_MS;
             let again = at == 0 || now - at >= FIND_EVERY_MS;
             (waited && again && times < FIND_MOST && !pending.lost).then(|| {
                 pending.looked.0 = now;
@@ -128,6 +130,9 @@ impl Book {
         else {
             return false;
         };
+        if pending.booked {
+            return self.opening_known(id, request, asked_id, now);
+        }
         let said = self.said_unknown(id, request);
         self.confirm_pending(id, request);
         self.set_limit(id, pending.limit);
@@ -141,6 +146,56 @@ impl Book {
             self.corrected(id, now);
         }
         asked
+    }
+    /// The first words of `id` into a conversation the person named, asked
+    /// as `request` and on the card as it was bound, were never known to
+    /// have gone in (#544, gap 44, owner 2026-12-11 「都按推荐」): as a
+    /// review's (`unconfirmed`), the round trip stops and the session is
+    /// told; they are looked for there, and their answer cannot pass till
+    /// they are found. Without a prompt of PostPane's known there before
+    /// them they are never told absent: not found, the person has them.
+    pub fn opened_unsure(
+        &mut self,
+        id: &str,
+        request: &str,
+        words: &str,
+        halt: &str,
+        now: i64,
+    ) -> bool {
+        let pending = Pending {
+            request: request.to_owned(),
+            words: Some(words.to_owned()),
+            booked: true,
+            ..Pending::default()
+        };
+        self.ask_pending(id, pending) && self.unconfirmed(id, halt, true, now)
+    }
+    /// Those words did go in, as prompt `asked_id` when it was told: found
+    /// there, or said late by the extension. The round trip that stopped on
+    /// them goes on, and the session hears so. Whether they were waited for.
+    pub fn opening_known(
+        &mut self,
+        id: &str,
+        request: &str,
+        asked_id: Option<&str>,
+        now: i64,
+    ) -> bool {
+        let waited = self
+            .get(id)
+            .is_some_and(|h| h.live() && h.unsure_of(request).is_some_and(|p| p.booked));
+        if !waited {
+            return false;
+        }
+        let said = self.said_unknown(id, request);
+        self.confirm_pending(id, request);
+        self.asked_as(id, asked_id);
+        if let Some(handoff) = self.live_mut(id).filter(|h| h.stopped_as_unconfirmed()) {
+            handoff.resume_for_ask(now);
+        }
+        if said {
+            self.corrected(id, now);
+        }
+        true
     }
     /// Whether the session heard the words asked as `request` were never
     /// known to have gone in (#544): a stop for them, or a look given up.
