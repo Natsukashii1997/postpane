@@ -33,7 +33,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 use tauri::Manager;
 
@@ -72,6 +73,8 @@ mod notice;
 mod prompt;
 #[path = "handoff/answers/desk_reread.rs"]
 mod reread;
+#[path = "handoff/sending/desk_gate.rs"]
+mod send_gate;
 pub mod settings;
 #[path = "handoff/back/desk_texts.rs"]
 mod texts;
@@ -108,6 +111,8 @@ const FAILED_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) trait Lines {
     /// Whether the ChatGPT extension is connected.
     fn connected(&self) -> bool;
+    /// Lets inbound bookkeeping already in progress finish before sending.
+    fn settle(&self) {}
     /// Opens a conversation (in `project`) with `text`, listed under
     /// `title` and asked as `request`: its id, and ChatGPT's id of the
     /// prompt the words went in as when the page showed it (#410).
@@ -302,6 +307,9 @@ pub(crate) struct Desk {
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
+    /// Orders outgoing state changes after messages already reported by the
+    /// extension, which the listener books on its own thread (#444).
+    listener_progress: Arc<driver::ListenerProgress>,
     /// How many sessions are being told of trouble now (#318): the book's
     /// other changes wait till they are (`quiet`), so what a notice checked
     /// still holds when it arrives (review P2-03).
@@ -382,6 +390,7 @@ impl Desk {
             asking: Mutex::new(HashMap::new()),
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
+            listener_progress: Arc::new(driver::ListenerProgress::default()),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -433,6 +442,22 @@ impl Desk {
         match self.change_inner(change, changed, false, false, |_| unreachable!()) {
             Ok(result) => result,
             Err(_) => unreachable!("change without save errors cannot fail"),
+        }
+    }
+    fn listener_progress(&self) -> Arc<driver::ListenerProgress> {
+        Arc::clone(&self.listener_progress)
+    }
+
+    /// Whether the listener booked every extension message already queued:
+    /// 15 seconds, as a send's word is waited for; tests wait 2.
+    pub(in crate::handoff) fn wait_for_listener(&self) -> driver::ListenerWait {
+        let secs = if cfg!(test) { 2 } else { 15 };
+        if self.listener_progress.wait(Duration::from_secs(secs)) {
+            driver::ListenerWait::Ready
+        } else if self.listener_progress.broken() {
+            driver::ListenerWait::Broken
+        } else {
+            driver::ListenerWait::Behind
         }
     }
     /// Changes and saves only when the result says the book changed.
@@ -912,7 +937,14 @@ impl Desk {
             });
         }
         // Its review with ChatGPT still, or another answer being written.
-        self.unheld(lines, &handoff.id, conversation, now)?;
+        self.send_gate(
+            lines,
+            Some(send_gate::Check::Next {
+                id: &handoff.id,
+                conversation,
+            }),
+            now,
+        )?;
         // Evidence a 思维评审 paused for (#209): it goes on by itself again.
         let evidence = self
             .lock()
@@ -983,8 +1015,8 @@ impl Desk {
                 anchor: anchor.clone(),
             },
         );
-        let asked_id = match lines.send(conversation, sent, &request) {
-            Ok(asked_id) => asked_id,
+        let sent_result = match lines.send(conversation, sent, &request) {
+            Ok(asked_id) => send_gate::Sent::Sure(asked_id),
             // Send never pressed (#466): they are not there, and may go again.
             Err(SendFailed::NotPressed(error)) => {
                 return Err(self.not_sent(&handoff.id, &request, &error, now));
@@ -992,14 +1024,19 @@ impl Desk {
             // Never known to have gone in: the round trip stops on it, and
             // its answer, if one comes, cannot pass (L3 P1-10). The caller
             // hears it now, so no notice besides.
-            Err(SendFailed::Unsure(error)) => {
+            Err(SendFailed::Unsure(error)) => send_gate::Sent::Unsure(error),
+        };
+        match self.delivery(sent_result) {
+            send_gate::Delivery::Sure(asked_id) => {
+                self.went_in(&request, now, asked_id.as_deref());
+            }
+            send_gate::Delivery::Unsure(error) => {
                 self.change(|book| {
                     book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
                 });
                 return Err(guard::sent_unknown(&error));
             }
-        };
-        self.went_in(&request, now, asked_id.as_deref());
+        }
         let sent = self.lock().get(&handoff.id).cloned().unwrap_or(handoff);
         Ok(Started::Sent {
             handoff: sent,
@@ -1038,17 +1075,17 @@ impl Desk {
             let sent = book::tagged(&request, brief);
             // Taken out first: the book is not held while words go (#598).
             let named = self.lock().get(id).and_then(|h| h.named.clone());
+            if let Err(error) = self.send_gate(lines, None, now()) {
+                self.change(|book| book.failed(id, &error, now()));
+                return Err(error);
+            }
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
-                None => lines.open(&sent, project, &title, &request),
+                None => lines
+                    .open(&sent, project, &title, &request)
+                    .map(|(conversation, asked)| (conversation, send_gate::Sent::Sure(asked))),
             };
-            self.change(|book| match &opened {
-                Ok((conversation, asked_id)) => {
-                    book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref())
-                }
-                Err(error) => book.failed(id, error, now()),
-            });
-            opened.map(|(conversation, _)| conversation)
+            self.finish_open(id, &request, &sent, opened, now)
         };
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);
@@ -1763,14 +1800,19 @@ fn open_away(
 
 /// Hears what the ChatGPT extension reports, for the handoffs.
 pub(crate) fn listen(app: &tauri::AppHandle) {
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
     let Some(chatgpt) = app.try_state::<super::chatgpt::ChatGpt>() else {
         return;
     };
     let Ok(channel) = chatgpt.channel() else {
         return;
     };
+    let progress = desk.listener_progress();
     let (heard, driven, shown) = (app.clone(), app.clone(), app.clone());
     channel.listen(std::sync::Arc::new(driver::hearing(
+        progress,
         move |message| {
             let desk = heard.try_state::<Desk>();
             desk.is_some_and(|desk| desk.observe(message, now_ms()))

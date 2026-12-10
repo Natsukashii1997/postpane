@@ -17,6 +17,7 @@ use std::{
 
 mod commands;
 mod listening;
+mod ordering;
 pub(crate) use commands::focus;
 pub mod files;
 mod manifest;
@@ -167,6 +168,8 @@ pub(crate) struct Shared {
     data: PathBuf,
     state: Mutex<State>,
     listening: listening::Listening,
+    /// Held through each message heard across reconnects (#444 review P1-02).
+    order: Mutex<()>,
 }
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -181,6 +184,7 @@ impl Shared {
                 ..State::default()
             }),
             listening: listening::Listening::default(),
+            order: Mutex::default(),
         }
     }
     fn tell(&self, message: &Value) {
@@ -189,25 +193,25 @@ impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
-    /// A new extension connection replaces the one before: the newest wins.
-    /// It is told the whole watched list first.
+    /// A new connection replaces the old (the newest wins), told the watched list first.
     pub(crate) fn attach(&self, peer: Box<dyn Peer>) -> u64 {
+        let _order = self.ordered();
         let mut state = self.lock();
         state.next += 1;
         let id = state.next;
         if let Some(old) = state.connection.take() {
             old.peer.close();
         }
-        // Requests asked of the old connection are not answered by this one.
+        // The old one's requests and what it said of itself (#493) are not this one's.
         state.pending.clear();
         state.connection = Some(Connection { id, peer });
-        // What the one before said of itself is not this one's (#493).
         state.hello = Value::Null;
         state.last_seen = Some(now_ms());
         tell_watch(&mut state, &self.data);
         id
     }
     pub(crate) fn detach(&self, id: u64) {
+        let _order = self.ordered();
         let mut state = self.lock();
         if state.connection.as_ref().is_some_and(|c| c.id == id) {
             if let Some(old) = state.connection.take() {
@@ -217,6 +221,7 @@ impl Shared {
         }
     }
     fn close(&self) {
+        let _order = self.ordered();
         let mut state = self.lock();
         if let Some(old) = state.connection.take() {
             old.peer.close();
@@ -224,6 +229,7 @@ impl Shared {
         state.pending.clear();
     }
     pub(crate) fn inbound(&self, id: u64, message: Value) {
+        let _order = self.ordered();
         let mut state = self.lock();
         if !state.connection.as_ref().is_some_and(|c| c.id == id) {
             return;
@@ -232,23 +238,17 @@ impl Shared {
         match message["type"].as_str() {
             Some("hello") => state.hello = version::hello(&message),
             Some("tabs") => state.tabs = message["conversations"].clone(),
-            Some("turn") if message["phase"] == "start" => {
+            Some("turn") if message["phase"] == "start" || message["phase"] == "complete" => {
                 let watched = watched_entry(&state.watched, &message);
                 drop(state);
-                if let Some(event) = started(&message, watched.as_ref(), now_ms()) {
-                    if let Err(error) = crate::hooks::record_event(&self.data, &event) {
-                        agent_hud_core::note!("ChatGPT turn start could not be recorded: {error}");
-                    }
-                }
-                self.tell(&message);
-            }
-            Some("turn") if message["phase"] == "complete" => {
-                let watched = watched_entry(&state.watched, &message);
-                drop(state);
-                if let Some(event) = completion(&message, watched.as_ref(), now_ms()) {
-                    if let Err(error) = crate::hooks::record_event(&self.data, &event) {
-                        agent_hud_core::note!("ChatGPT reply could not be recorded: {error}");
-                    }
+                let (event, what) = if message["phase"] == "start" {
+                    (started(&message, watched.as_ref(), now_ms()), "turn start")
+                } else {
+                    (completion(&message, watched.as_ref(), now_ms()), "reply")
+                };
+                if let Some(Err(error)) = event.map(|e| crate::hooks::record_event(&self.data, &e))
+                {
+                    agent_hud_core::note!("ChatGPT {what} could not be recorded: {error}");
                 }
                 self.tell(&message);
             }

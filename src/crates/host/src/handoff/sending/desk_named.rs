@@ -4,6 +4,7 @@
 //! 对话是常浩的，接力结束不关它的标签页（`desk_ended.rs`）。
 use super::{Desk, Lines};
 use crate::handoff::book::{Book, Handoff};
+use crate::handoff::send_gate::{Delivery, Sent};
 use agent_hud_runtime::chatgpt::SendFailed;
 use agent_hud_runtime::l10n;
 use serde_json::Value;
@@ -51,6 +52,40 @@ pub(crate) fn went_named(app: &tauri::AppHandle, answer: &Value) -> bool {
 }
 
 impl Desk {
+    /// Books what became of a first brief, opened or sent into a named
+    /// conversation, as `delivery` reads it (#444 review round 7): in, it is
+    /// bound and known by its prompt; never known to have gone in (the send
+    /// unsure, or the extension's earlier word not booked), it is bound all
+    /// the same to the conversation already named or opened, since no late
+    /// word would bind it, and kept unsure, so no answer passes it (L3
+    /// P1-10); not opened at all, it failed and its brief stays for a retry.
+    pub(super) fn finish_open(
+        &self,
+        id: &str,
+        request: &str,
+        sent: &str,
+        opened: Result<(String, Sent), String>,
+        now: impl Fn() -> i64,
+    ) -> Result<String, String> {
+        let opened = opened.map(|(conversation, sent)| (conversation, self.delivery(sent)));
+        self.change(|book| match &opened {
+            Ok((conversation, Delivery::Sure(asked_id))) => {
+                book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref())
+            }
+            Ok((conversation, Delivery::Unsure(reason))) => {
+                let bound = book.opened(id, conversation, now());
+                if bound {
+                    book.trouble(id, reason, now());
+                    book.opened_unsure(id, request, sent);
+                    book.unconfirmed(id, &super::guard::send_unconfirmed(), true, now());
+                }
+                bound
+            }
+            Err(error) => book.failed(id, error, now()),
+        });
+        opened.map(|(conversation, _)| conversation)
+    }
+
     /// The conversation a new handoff goes into: the one named now; else
     /// the one the review it goes on from went into at the person's word
     /// (#600): the review chain's or pull request's last handoff
@@ -147,7 +182,7 @@ impl Desk {
         title: &str,
         request: &str,
         now: i64,
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Sent), String> {
         {
             let mut early = self.early.lock().unwrap_or_else(|p| p.into_inner());
             let (before, rest) = std::mem::take(&mut *early)
@@ -160,9 +195,9 @@ impl Desk {
         }
         lines.watch(conversation, title)?;
         match lines.send(conversation, text, request) {
-            Ok(asked) => Ok((conversation.to_owned(), asked)),
+            Ok(asked) => Ok((conversation.to_owned(), Sent::Sure(asked))),
             Err(SendFailed::NotPressed(error)) => Err(error),
-            Err(SendFailed::Unsure(_)) => Ok((conversation.to_owned(), None)),
+            Err(SendFailed::Unsure(error)) => Ok((conversation.to_owned(), Sent::Unsure(error))),
         }
     }
 }

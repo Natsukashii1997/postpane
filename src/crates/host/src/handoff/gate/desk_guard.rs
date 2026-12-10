@@ -95,6 +95,28 @@ pub(super) fn back_not_done() -> String {
         "Not sent back: PostPane is sending this answer; check the card shortly, and try again if it has not gone.",
     )
 }
+/// Earlier word from the extension was still being booked, past the wait,
+/// when words went (#444): what they found is not known to be current.
+pub(super) fn listener_behind() -> String {
+    l10n::text(
+        "等待较早的插件消息记账超时",
+        "Timed out waiting for earlier extension messages to be recorded",
+    )
+}
+/// The listener has not finished recording earlier inbound messages.
+pub(super) fn listener_busy() -> String {
+    l10n::text(
+        "驿窗仍在记录较早的 ChatGPT 消息，这次没有发送，请稍后重试。",
+        "PostPane is still recording earlier ChatGPT messages. Nothing was sent; try again shortly.",
+    )
+}
+/// Listener bookkeeping panicked; sending stays stopped until PostPane restarts.
+pub(super) fn listener_broken() -> String {
+    l10n::text(
+        "驿窗记录 ChatGPT 消息时出错，已停止送话：请重启驿窗后再送。",
+        "PostPane failed while recording ChatGPT messages and stopped sending. Restart PostPane before sending again.",
+    )
+}
 /// A review sent and not known to have gone in (L3 P1-10).
 pub(super) fn unconfirmed() -> String {
     l10n::text(
