@@ -13,7 +13,7 @@
 //! Found absent, the session is told to send them again; looked for
 //! `FIND_MOST` times and still not known, the person has them and the
 //! session is told so (#524). A look counts once the extension was asked.
-use super::{Book, Cause, Handoff, Pending, Step, StepKind};
+use super::{Book, Cause, Handoff, Pending, Phase, Step, StepKind};
 
 /// How long after words went out they are first looked for: past the wait
 /// for word of them (`SEND_TIME`, 30 s), and the extension's own time to
@@ -50,9 +50,13 @@ impl Book {
         let due = |handoff: &mut Handoff| {
             let conversation = handoff.chatgpt_conversation.clone()?;
             let after = handoff.steps.iter().rev().find_map(|s| s.asked_id.clone());
+            // The first words' request names no time: their step does.
+            let (opening, mut steps) = (handoff.request(), handoff.steps.iter());
+            let bound = steps.rfind(|s| s.kind == StepKind::Ask).map(|s| s.at);
             let pending = handoff.gate.pending.as_mut().filter(|p| !p.answered)?;
             let (at, times) = pending.looked;
-            let waited = now - asked_at(&pending.request)? >= FIND_AFTER_MS;
+            let out = asked_at(&pending.request).or(bound.filter(|_| pending.request == opening))?;
+            let waited = now - out >= FIND_AFTER_MS;
             let again = at == 0 || now - at >= FIND_EVERY_MS;
             (waited && again && times < FIND_MOST && !pending.lost).then(|| {
                 pending.looked.0 = now;
@@ -128,6 +132,9 @@ impl Book {
         else {
             return false;
         };
+        if pending.booked {
+            return self.opening_known(id, request, asked_id, now);
+        }
         let said = self.said_unknown(id, request);
         self.confirm_pending(id, request);
         self.set_limit(id, pending.limit);
@@ -141,6 +148,82 @@ impl Book {
             self.corrected(id, now);
         }
         asked
+    }
+    /// The first words of `id` are about to go, asked as `request`, into
+    /// the conversation the person named: kept on disk first, as a review's
+    /// are, so a quit before word of them is not taken as a failed opening
+    /// and they are not sent again unlooked for (#667 P1-02).
+    pub fn opening_out(&mut self, id: &str, request: &str, words: &str) -> bool {
+        let pending = Pending {
+            request: request.to_owned(),
+            words: Some(words.to_owned()),
+            booked: true,
+            ..Pending::default()
+        };
+        self.ask_pending(id, pending)
+    }
+    /// Those words, on the card as the handoff was bound, were never known
+    /// to have gone in (#544, gap 44, owner 2026-12-11 「都按推荐」): as a
+    /// review's (`unconfirmed`), the round trip stops and the session is
+    /// told; they are looked for there, and their answer cannot pass till
+    /// they are found. Without a prompt of PostPane's known there before
+    /// them they are never told absent: not found, the person has them.
+    /// Known meanwhile, by late word, nothing stops.
+    pub fn opened_unsure(&mut self, id: &str, halt: &str, now: i64) -> bool {
+        self.get(id).is_some_and(Handoff::unsure) && self.unconfirmed(id, halt, true, now)
+    }
+    /// The app quit while `id` was opening: failed, as `error` says. But
+    /// while those words went, it is bound to the conversation the person
+    /// named, its step as old as the try, as when word of them never came;
+    /// `pending_at_restart` stops on them.
+    pub fn opening_cut_off(&mut self, id: &str, error: &str, now: i64) {
+        let went = self.get(id).filter(|handoff| handoff.unsure());
+        let went = went.and_then(|h| Some((h.named.clone()?, h.phase_at)));
+        let Some((conversation, tried)) = went else {
+            self.failed(id, error, now);
+            return;
+        };
+        self.opened(id, &conversation, now);
+        if let Some(step) = self.live_mut(id).and_then(|h| h.steps.last_mut()) {
+            step.at = tried;
+        }
+    }
+    /// Those words did go in, as prompt `asked_id` when it was told: found
+    /// there, or said by the extension; before their send returned too,
+    /// and then the handoff is bound in the same save, so no quit finds it
+    /// neither bound nor unsure (#667 round 2 P1-02). The round trip that
+    /// stopped on them goes on, their answer waited for from now, and the
+    /// session hears so. Whether they were waited for.
+    pub fn opening_known(
+        &mut self,
+        id: &str,
+        request: &str,
+        asked_id: Option<&str>,
+        now: i64,
+    ) -> bool {
+        let Some(named) = self
+            .get(id)
+            .filter(|h| h.live() && h.unsure_of(request).is_some_and(|p| p.booked))
+            .map(|h| h.named.clone())
+        else {
+            return false;
+        };
+        if let Some(named) = named {
+            self.opened(id, &named, now); // Nothing when it is bound already.
+        }
+        let said = self.said_unknown(id, request);
+        self.confirm_pending(id, request);
+        self.asked_as(id, asked_id);
+        if let Some(handoff) = self.live_mut(id) {
+            handoff.enter(Phase::Delivered, now);
+            if handoff.stopped_as_unconfirmed() {
+                handoff.resume_for_ask(now);
+            }
+        }
+        if said {
+            self.corrected(id, now);
+        }
+        true
     }
     /// Whether the session heard the words asked as `request` were never
     /// known to have gone in (#544): a stop for them, or a look given up.

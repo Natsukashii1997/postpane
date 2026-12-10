@@ -1040,15 +1040,25 @@ impl Desk {
             let named = self.lock().get(id).and_then(|h| h.named.clone());
             let opened = match named {
                 Some(c) => self.send_named(lines, &c, &sent, &title, &request, now()),
-                None => lines.open(&sent, project, &title, &request),
+                None => lines
+                    .open(&sent, project, &title, &request)
+                    .map(|(conversation, asked_id)| (conversation, asked_id, false)),
             };
             self.change(|book| match &opened {
-                Ok((conversation, asked_id)) => {
-                    book.opened(id, conversation, now()) | book.asked_as(id, asked_id.as_deref())
+                Ok((conversation, asked_id, unsure)) => {
+                    let at = now();
+                    let bound = book.opened(id, conversation, at);
+                    let kept = book.asked_as(id, asked_id.as_deref());
+                    let settled = if *unsure {
+                        book.opened_unsure(id, &guard::send_unconfirmed(), at)
+                    } else {
+                        book.confirm_pending(id, &request)
+                    };
+                    settled | bound | kept
                 }
                 Err(error) => book.failed(id, error, now()),
             });
-            opened.map(|(conversation, _)| conversation)
+            opened.map(|(conversation, ..)| conversation)
         };
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);

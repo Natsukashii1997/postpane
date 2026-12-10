@@ -69,7 +69,7 @@ pub struct Pending {
     /// words again are not sent twice.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
-    /// Kept from before review round 4: an ask to mend kept here.
+    /// Their step is on the card: `opening_out`'s, and old kept mendings'.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub booked: bool,
     /// Their answer came: booked once, and kept so it cannot pass (P1-12).

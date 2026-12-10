@@ -39,7 +39,10 @@ impl Desk {
                 let mended = super::guard::mending_confirmed_late();
                 return self.change(|book| match book.mending_heard(id, request, &mended, now) {
                     Some(changed) => book.asked_as(id, asked_id) || changed,
-                    None => book.confirmed_late(id, request, &super::guard::confirmed_late(), now),
+                    None => {
+                        book.confirmed_late(id, request, &super::guard::confirmed_late(), now)
+                            || book.opening_known(id, request, asked_id, now)
+                    }
                 });
             }
             asking.remove(id)

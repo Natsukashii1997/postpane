@@ -808,7 +808,7 @@ impl Book {
             .map(|h| h.id.clone())
             .collect::<Vec<_>>();
         for id in &opening {
-            self.failed(id, error, now);
+            self.opening_cut_off(id, error, now);
         }
         !opening.is_empty()
     }
