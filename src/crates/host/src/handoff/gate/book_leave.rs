@@ -9,19 +9,28 @@ impl Book {
     /// when) began after handoff `id` last went back to it, with words from
     /// outside: the person's own, or words Agent HUD's plugin brought in —
     /// the person's sidebar reply, another agent's message, in their name
-    /// or not — yet not words any handoff sent back. Not when it cannot be
-    /// told; the agent's own `extra` alone is no leave.
+    /// or not — yet not PostPane's own to a session (`said`). Not when it
+    /// cannot be told; the agent's own `extra` alone is no leave.
     pub fn leave_spoken(&self, id: &str, turn: Option<&(Opener, i64)>) -> bool {
         let Some(handoff) = self.get(id) else {
             return false;
         };
         handoff.spoke_up(turn)
             && match turn {
-                Some((Opener::Plugin(text), _)) => {
-                    !self.list.iter().any(|other| other.sent_back(text))
-                }
+                Some((Opener::Plugin(text), _)) => !self.said(text),
                 _ => true,
             }
+    }
+    /// Whether `text` is PostPane's own to a session, of any handoff: words
+    /// sent back, a trouble notice, a correction (#544, gap 45: a notice
+    /// began the rounds anew, and stood for leave past the cap).
+    fn said(&self, text: &str) -> bool {
+        let words = unlabelled(text).trim_start();
+        self.list.iter().any(|other| {
+            other.sent_back(text)
+                || words.starts_with(&notice_head(other))
+                || words.starts_with(&correction_head(other))
+        })
     }
 }
 
@@ -52,12 +61,7 @@ impl Book {
             Some((Opener::Plugin(text), _)) => {
                 unlabelled(text).len() == text.trim_start().len()
                     && !text.contains(SWIPE_SAID)
-                    && !self.list.iter().any(|other| {
-                        let said = text.trim_start();
-                        other.sent_back(text)
-                            || said.starts_with(&notice_head(other))
-                            || said.starts_with(&correction_head(other))
-                    })
+                    && !self.said(text)
             }
             None => false,
         }
@@ -98,6 +102,16 @@ mod tests {
         // Words PostPane sent back, in this handoff or another, are no leave.
         assert!(!book.leave_spoken(&s2, Some(&(Opener::Plugin("第二单的意见".into()), 13))));
         assert!(!book.leave_spoken(&s2, Some(&(Opener::Plugin("第一单的意见".into()), 13))));
+        // Nor a trouble notice or a correction of PostPane's, of this handoff
+        // or another, labelled or not (#544, gap 45).
+        for notice in [
+            "驿窗接力「修登录」出错：ChatGPT 30 分钟没回信，驿窗的自动往返已经停下",
+            "驿窗接力「修登录」更正：驿窗随后确认上一段话其实已经送到了 ChatGPT",
+            "[Agent HUD · 来自驿窗]\n\n驿窗接力「修登录」出错：到顶",
+        ] {
+            let turn = (Opener::Plugin(notice.into()), 13);
+            assert!(!book.leave_spoken(&s2, Some(&turn)), "{notice}");
+        }
         assert!(!book.leave_spoken("none", Some(&(Opener::Person, 13))));
         assert!(book.leave_spoken(&s1, Some(&(Opener::Person, 4))));
     }

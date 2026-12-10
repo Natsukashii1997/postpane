@@ -736,11 +736,10 @@ impl Desk {
                     // The person spoke up in the session since words went
                     // back to it (#258): its rounds count from one again.
                     // Not told who began Claude's turn: they count on.
-                    if handoff.spoke_up(
-                        lines
-                            .opener(handoff.doer.as_deref().unwrap_or(CLAUDE), session)
-                            .as_ref(),
-                    ) {
+                    let doer = handoff.doer.as_deref().unwrap_or(CLAUDE);
+                    let turn = lines.opener(doer, session);
+                    let spoke = self.lock().leave_spoken(&handoff.id, turn.as_ref());
+                    if spoke {
                         self.change(|book| book.restart_rounds(&handoff.id));
                     }
                     let sent = {

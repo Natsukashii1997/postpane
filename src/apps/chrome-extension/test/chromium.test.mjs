@@ -48,6 +48,16 @@ const fixture = readFileSync(
           at("6af7ec47-c0f4-83ee-9b9e-0000000000a1");
           document.querySelector("main").append(document.createElement("i"));
         }, 300);
+      // #544: the address comes before the words' prompt shows.
+      if (location.pathname === "/g/g-p-early/project") {
+        // A new chat's page holds no other prompt.
+        for (const node of document.querySelectorAll(
+          '[data-chatgpt-search-unit-key$=":user"]',
+        ))
+          node.remove();
+        at("6af7ec47-c0f4-83ee-9b9e-0000000000a3");
+        setTimeout(() => document.querySelector("main").append(turn), 300);
+      }
       if (location.pathname === "/g/g-p-his/project") {
         at("6af7ec47-c0f4-83ee-9b9e-0000000000a2");
         for (const node of document.querySelectorAll(
@@ -675,6 +685,19 @@ test("an opening is confirmed by the prompt its words became, not by where the t
   // very same: no proof either (round 6).
   const bare = await opened("/g/g-p-his/project", "h9c3~1", false);
   assert.deepEqual(bare, { ok: false, reason: "unconfirmed", pressed: true });
+  // #544 (2026-12-03, 12-09): the daily self-check's words name no request
+  // and its page got its address first: known by its only prompt, just them.
+  const check = await worker.evaluate(() =>
+    open(
+      "自检 2026-12-09，只回 OK",
+      "https://chatgpt.com/g/g-p-early/project",
+      "check-2026-12-09-1",
+    ),
+  );
+  assert.deepEqual(
+    [check.ok, check.conversation, check.promptId, check.reason],
+    [true, "6af7ec47-c0f4-83ee-9b9e-0000000000a3", "p9", undefined],
+  );
   const kept = await worker.evaluate(() =>
     chrome.storage.local.get(["strays", "watched", "asks"]),
   );

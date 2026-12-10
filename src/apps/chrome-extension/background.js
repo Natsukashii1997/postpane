@@ -6,6 +6,9 @@ const HOME = "https://chatgpt.com/";
 const GROUP = "驿窗接力";
 
 let port = null;
+// Whether PostPane was heard on this port: there is one at once, whether or
+// not PostPane runs behind it (#544).
+let reached = false;
 let retry = 5000;
 let watched = new Set();
 const pages = new Map(); // tabId -> {conversation, hidden}
@@ -20,7 +23,11 @@ function connect() {
   } catch {
     return reconnect();
   }
-  port.onMessage.addListener(onHost);
+  reached = false;
+  port.onMessage.addListener((message) => {
+    hear();
+    return onHost(message);
+  });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     port = null;
@@ -32,11 +39,19 @@ function connect() {
     extensionId: chrome.runtime.id,
   });
   retry = 5000;
-  // Told while it was away, in order (#544, gap 13).
-  for (const message of held.splice(0)) post(message);
   // PostPane (started again) knows of no tab yet, nor of any answer being
   // written: each says again.
   resync();
+}
+
+/** PostPane is there: it says which conversations it watches as soon as it
+ * is connected to (`attach`). Told while it was away, in order (#544, gap
+ * 13): not before, a port to a PostPane not running takes every word and
+ * closes, and they were lost (gap 39). */
+function hear() {
+  if (reached) return;
+  reached = true;
+  for (const message of held.splice(0)) post(message);
 }
 
 function reconnect() {
@@ -46,8 +61,8 @@ function reconnect() {
 
 // What a page or a late answer told while PostPane was away (#544, gap
 // 13): an answer done, words gone in, a chat opened. Kept in order, at most
-// HELD_MOST, the oldest going first, and told once PostPane is back, after
-// it is said hello to. A worker stopped meanwhile keeps none of it: reads
+// HELD_MOST, the oldest going first, and told once PostPane is back, heard
+// on the new port (`hear`). A worker stopped meanwhile keeps none of it: reads
 // again find those answers (#433).
 const HELD_MOST = 20;
 const held = [];
@@ -58,7 +73,7 @@ const holds = (message) =>
 
 function post(message) {
   try {
-    if (!port) throw new Error("not connected");
+    if (!port || (!reached && holds(message))) throw new Error("not connected");
     port.postMessage(message);
   } catch {
     // Reconnect handles the port; what is worth telling waits for it.
@@ -309,7 +324,7 @@ async function open(text, project, request) {
   await group(tab.id);
   let result = { ok: false };
   try {
-    return (result = await openIn(tab, text));
+    return (result = await openIn(tab, text, CHECK.test(request ?? "")));
   } finally {
     opening.delete(tab.id);
     // Whose it is: a handoff whose opening failed knows no conversation, and
@@ -323,16 +338,21 @@ async function open(text, project, request) {
   }
 }
 
+/** The daily self-check's openings (the host's `self_check/checks.rs`): its
+ * words name no request (what it says was settled with the owner,
+ * 2026-11-30) but hold the day, and nothing else says just them. */
+const CHECK = /^check-/;
+
 /** Puts `text` into the new chat in `tab` and waits for its conversation:
  * the page a new chat's still, and the conversation it comes to one that
  * shows the words (#542 review round 4, P1-06), not one Changhao moved the
  * tab on to meanwhile. */
-async function openIn(tab, text) {
+async function openIn(tab, text, whole = false) {
   const first = await ready(tab.id, 30000);
   if (!first) return { ok: false, reason: "timeout" };
   if (first.conversation)
     return { ok: false, reason: "other-conversation", pressed: false };
-  const entry = await goingOut(text);
+  const entry = await goingOut(text, null);
   const result = await submit(tab.id, text, undefined, null);
   if (result.pressed === false) outOf(entry);
   if (!result.ok) return result;
@@ -340,7 +360,13 @@ async function openIn(tab, text) {
   // same, so a retry is not to send them blind (#544, gap 3).
   const page = await ready(tab.id, 60000, (p) => !!p.conversation);
   if (!page) return { ok: false, reason: "timeout", pressed: true };
-  const state = await proven(tab.id, page.conversation, text, result.promptId);
+  const state = await proven(
+    tab.id,
+    page.conversation,
+    text,
+    result.promptId,
+    whole,
+  );
   if (!state) return { ok: false, reason: "unconfirmed", pressed: true };
   // Its prompt, as the page that sent it, or the one prompt showing the
   // words, has it (round 4 and 5, P1-05).
@@ -367,13 +393,15 @@ const PROVE_TRIES = 10;
 const PROVE_PAUSE = 500;
 
 /** What `tabId`'s page says as it shows `conversation` holding `text` as
- * its prompt (`promptId` when known): its title and the prompt's id; null
+ * its prompt (`promptId` when known; `whole`, see `PostPanePage.opened`):
+ * its title and the prompt's id; null
  * when it says otherwise, or nothing, `tries` times asked. */
 async function proven(
   tabId,
   conversation,
   text,
   promptId,
+  whole = false,
   tries = PROVE_TRIES,
 ) {
   const ask = {
@@ -381,6 +409,7 @@ async function proven(
     conversation,
     text,
     ...(promptId && { promptId }),
+    ...(whole && { whole }),
   };
   for (let n = 0; n < tries; n++) {
     if (n) await new Promise((resolve) => setTimeout(resolve, PROVE_PAUSE));
@@ -622,7 +651,7 @@ async function send(conversation, text) {
   if (tabId === undefined)
     return { ok: false, reason: "timeout", pressed: false };
   // A prompt of these words is the extension's (round 4, P1-05).
-  const entry = await goingOut(text);
+  const entry = await goingOut(text, conversation);
   const result = await submit(tabId, text, until, conversation);
   if (result.promptId || result.pressed === false) outOf(entry);
   await ownPrompt(conversation, result.promptId, entry.at);
@@ -987,9 +1016,11 @@ const asksRead = chrome.storage.local
   .then((kept) => (asks = { ...kept?.asks, ...asks }))
   .catch(() => {});
 /** What the extension sent, whose prompt is not known yet (round 5): the
- * words' first `HEAD` characters, spaces aside, and when they began to go.
- * A prompt beginning so is the extension's, in whichever conversation; no
- * other is, however it came or when (not the next one heard of, nor one in
+ * words' first `HEAD` characters as the page draws them (`plain`), with and
+ * without fence lines, the conversation they went into (null: one opened
+ * with them), and when they began to go. A prompt beginning so there is the
+ * extension's: an opening's only where none of the extension's is known yet
+ * (#665 round 1, P1-02); no other is, however it came or when (not the next one heard of, nor one in
  * a tab being opened). The newest `HEADS_MOST`, a week at most. */
 let heads = [];
 const HEAD = 100;
@@ -1006,18 +1037,27 @@ const headsRead = chrome.storage.local
       ]),
   )
   .catch(() => {});
-const bare = (text) => (text ?? "").replace(/\s/g, "");
+/** Words without what the page draws its own way: `page.js` `plain`. */
+const drawn = (text, fences = true) =>
+  (text ?? "")
+    .split("\n")
+    .filter((line) => fences || !line.trimStart().startsWith("```"))
+    .join("")
+    .replace(/[\s`]/g, "");
 
-/** Notes that `text` begins to go; what it was noted as. Only words whose
+/** Notes that `text` begins to go, into `conversation` (null: a new one);
+ * what it was noted as. Only words whose
  * first line names their request (「【驿窗送审 <request>】」, PostPane's
  * `book::tagged`) are noted: others alike are no proof (round 6, owner
  * 2026-11-27 「甲」). */
-async function goingOut(text) {
+async function goingOut(text, conversation) {
   await headsRead;
   const first = (text ?? "").split("\n", 1)[0];
   const named = /^【驿窗送审 [^】\n]+】$/.test(first);
   const entry = {
-    head: named ? bare(text).slice(0, HEAD) : "",
+    head: named ? drawn(text).slice(0, HEAD) : "",
+    unfenced: named ? drawn(text, false).slice(0, HEAD) : "",
+    conversation,
     at: Date.now(),
   };
   if (!entry.head) return entry;
@@ -1034,12 +1074,22 @@ function outOf(entry) {
   heads = heads.filter((h) => h !== entry);
   chrome.storage.local.set({ heads }).catch(() => {});
 }
-/** What of `heads` a prompt showing `words` is: the one it begins as; none
- * when two or more do, which of them is not known (round 6). */
-function headOf(words) {
-  const shown = bare(words);
+/** What of `heads` a prompt showing `words` in `conversation` is: the one
+ * it begins as; none when two or more do, which of them is not known
+ * (round 6). Those kept by an older version do not say where they went. */
+function headOf(words, conversation) {
+  const shown = drawn(words);
   if (!shown) return undefined;
-  const like = heads.filter((h) => shown.slice(0, h.head.length) === h.head);
+  const open = drawn(words, false);
+  const there = (h) =>
+    h.conversation === null
+      ? !asks[conversation]?.length
+      : (h.conversation ?? conversation) === conversation;
+  const like = heads.filter(
+    (h) =>
+      there(h) &&
+      (shown.startsWith(h.head) || (h.unfenced && open.startsWith(h.unfenced))),
+  );
   return like.length === 1 ? like[0] : undefined;
 }
 
@@ -1147,7 +1197,7 @@ async function goneOn(message) {
   // Only a relay's conversation is looked at: words alike elsewhere take no
   // head away (round 6).
   if (!relays(conversation)) return;
-  const head = headOf(message.prompt);
+  const head = headOf(message.prompt, conversation);
   if (head) {
     outOf(head);
     return ownPrompt(conversation, promptId, head.at);
@@ -1220,7 +1270,7 @@ async function noteOwner(tabId, request, proof) {
     const shown =
       conversation === proof.conversation ||
       (!!proof.text &&
-        !!(await proven(tabId, conversation, proof.text, null, 1)));
+        !!(await proven(tabId, conversation, proof.text, null, false, 1)));
     if (shown) keepStray(conversation, relay);
   } else if (chatgptPath(tab) !== null) {
     blank[tabId] = { relay, path: chatgptPath(tab) };

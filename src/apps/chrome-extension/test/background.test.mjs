@@ -4670,6 +4670,38 @@ test("words alike prove a prompt the extension's only once, in a relay's convers
   assert.deepEqual(removed, [], "a week old");
 });
 
+// #665 round 1, P1-02: words going into one conversation are looked for
+// there only; and their request's line quoted before words of his own is
+// his. Copied whole there they count, as settled 2026-11-27.
+test("words sent are looked for in their own conversation, and by more than the line naming them", async () => {
+  const start = (listeners, conversation, promptId, prompt) =>
+    listeners.message(
+      { type: "turn", phase: "start", conversation, promptId, prompt },
+      { tab: { id: 2 } },
+    );
+  const kept = async (conversation, prompt) => {
+    const sent = await sentOnce({ ok: true });
+    await sent.listeners.port({
+      type: "watch",
+      conversations: [ENDED, LIVE],
+      live: [ENDED, LIVE],
+    });
+    start(sent.listeners, conversation, P(90), prompt);
+    await settleLong();
+    return sent.stored;
+  };
+  const own = await kept(ENDED, SENT);
+  assert.deepEqual(own.asks[ENDED], [P(90)]);
+  assert.equal(own.heads.length, 0);
+  const other = await kept(LIVE, SENT);
+  assert.equal(other.asks?.[LIVE], undefined);
+  assert.ok(P(90) in other.taken[LIVE], "his");
+  assert.equal(other.heads.length, 1, "still looked for");
+  const quoted = await kept(ENDED, "【驿窗送审 h7~send1】\n我想问这一轮");
+  assert.equal(quoted.asks?.[ENDED], undefined);
+  assert.ok(P(90) in quoted.taken[ENDED], "his");
+});
+
 // Round 7, P2-11: his prompts are kept each by when it began; one told late
 // stands in for no other. P1 began before PostPane's words Q, P2 after;
 // P1's start is heard only after P2's, and Q's prompt known only after
@@ -4792,7 +4824,9 @@ test("an end of a prompt of his counts from when its turn began, as told", async
 });
 
 // #544 gap 13: what a page told while PostPane was away is not dropped: an
-// answer done waits, and is told once the port is back, after hello.
+// answer done waits, and is told once PostPane is heard on the new port. A
+// port is there at once whether or not PostPane runs (gap 39): one that
+// closes with nothing heard on it has told nothing.
 test("an answer done while PostPane is away is told once it is back", async () => {
   const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
   const tabs = [
@@ -4825,19 +4859,25 @@ test("an answer done while PostPane is away is told once it is back", async () =
   for (let ticks = 0; ticks < 10; ticks++) await tick();
   assert.deepEqual(posted, [], "away: nothing goes");
   assert.equal(held.length, 1, "the reconnect is due");
+  const completes = () => posted.filter((m) => m.phase === "complete").length;
   held.shift()();
   for (let ticks = 0; ticks < 10; ticks++) await tick();
-  const types = posted.map((m) => [m.type, m.phase ?? null]);
+  assert.equal(posted[0].type, "hello");
+  assert.equal(completes(), 0, "nothing heard on this port yet");
+  listeners.gone();
+  posted.length = 0;
+  held.shift()();
+  await listeners.port({ type: "watch", conversations: [conversation] });
+  for (let ticks = 0; ticks < 10; ticks++) await tick();
+  const types = posted
+    .filter((m) => m.type === "hello" || m.phase === "complete")
+    .map((m) => [m.type, m.phase ?? null]);
   assert.deepEqual(types.slice(0, 2), [
     ["hello", null],
     ["turn", "complete"],
   ]);
-  assert.equal(posted[1].messageId, "m1");
-  assert.equal(
-    posted.filter((m) => m.type === "turn" && m.phase === "complete").length,
-    1,
-    "told once",
-  );
+  assert.equal(posted.find((m) => m.phase === "complete").messageId, "m1");
+  assert.equal(completes(), 1, "told once");
 });
 
 // #544-6: the daily self-check asks the tab showing its conversation for the

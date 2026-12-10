@@ -651,6 +651,10 @@
     // page just loaded may not have drawn yet that one is being written.
     if (streaming(doc)) return unsent("busy");
     const before = lastPromptId(doc);
+    // Away from the conversation's end, a prompt newer than `before` may not
+    // be drawn: one drawn after it later is not these words' for that.
+    const anchor = behind(doc) ? null : before;
+    const fresh = !conversationId(doc.location.href);
     timely();
     button.click();
     const started = await waitFor(
@@ -666,8 +670,7 @@
     const promptId = await waitFor(
       () => {
         if (!shows()) return moved;
-        const id = lastPromptId(doc);
-        return id && id !== before ? id : null;
+        return became(doc, text, before, { anchor, fresh });
       },
       3000,
       doc,
@@ -677,14 +680,71 @@
       : { ok: true };
   }
 
+  /** ChatGPT's id of the prompt `text` became, send pressed while `before`
+   * was the newest drawn; null while the page does not show it. Another id than `before` is not enough (#544, 2026-12-02): drawn again
+   * after send, a page showed an old prompt for a moment, its id was kept as
+   * the words', and their answer was never taken. So the newest prompt shows
+   * the words: as `begins` tells them, or whole when they name no request
+   * (the daily self-check's). A long paste ChatGPT made a file (#410) shows
+   * its name only: on a new chat's page (`fresh`) it is these, else it stands
+   * after `anchor`, still drawn. A prompt with no words yet is asked again. */
+  function became(doc, text, before, { anchor, fresh }) {
+    const found = newestPrompt(doc);
+    const id = lastPromptId(doc);
+    if (!id || id === before) return null;
+    if (pasted(found.node)) {
+      const last = anchor && idPlace(doc, anchor);
+      const after = Number.isInteger(last) && found.place > last;
+      return fresh || after ? id : null;
+    }
+    const words = promptWords(found.node);
+    const ours = named(text) ? begins(words, text) : just(words, text);
+    return ours ? id : null;
+  }
+
+  /** The words a prompt's node shows: its bubble's, else its own; "" with
+   * none drawn (yet). */
+  function promptWords(node) {
+    const bubble = node.matches(SEL.user) ? node : node.querySelector(SEL.user);
+    return shownText(bubble ?? node);
+  }
+
+  /** Whether a prompt shows only the file ChatGPT made of a long paste:
+   * 「粘贴的文本 (1).txt文档」 or "Pasted text.txt Document" (the host's
+   * `desk_belongs.rs` `attached`). */
+  function pasted(node) {
+    const turn = node.closest(`[${UNIT}]`) ?? node;
+    const reader = [...turn.querySelectorAll(".sr-only")];
+    const said = reader.reduce(
+      (text, one) => text.replace(one.textContent, ""),
+      turn.textContent,
+    );
+    const name = bare(said);
+    return (
+      /^(粘贴的文本|pastedtext)/i.test(name) &&
+      name.includes(".txt") &&
+      name.length <= 60
+    );
+  }
+
+  /** Where the message `id` stands in the conversation's order; null when
+   * it is not in the page. */
+  function idPlace(doc, id) {
+    const has = (node) =>
+      (node.getAttribute(IDS) || "").split(/\s+/).includes(id);
+    return newest(doc, `[${UNIT}]`, has)?.place ?? null;
+  }
+
   /** Whether `text`, sent on a new chat's page, is the prompt of the
    * conversation this page shows (#542 review round 4, P1-06): Changhao may
    * have moved the tab on to one of his own meanwhile. Its newest prompt is
    * `promptId`, the one the words became as the page that sent them showed
    * it; with that known, nothing else counts (round 5). Not known: it holds
-   * one prompt only, whose words begin as these do. One with no words of
-   * its own (ChatGPT made a long paste an attachment, #410) is no proof. */
-  function opened(doc, text, promptId) {
+   * one prompt only, whose words begin as these do. One with no words of its own (ChatGPT made a long paste an
+   * attachment, #410) is no proof. `whole`: the words name no request but
+   * are one of a kind (the daily self-check's, dated): the one prompt is
+   * just these, whole (#544). */
+  function opened(doc, text, promptId, whole = false) {
     if (promptId) return lastPromptId(doc) === promptId;
     const keyOf = (node) =>
       node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
@@ -692,24 +752,39 @@
       [...doc.querySelectorAll(SEL.prompt)].map((node) => keyOf(node)),
     );
     if (turns.size !== 1) return false;
-    const node = newestPrompt(doc).node;
-    const bubble = node.matches(SEL.user) ? node : node.querySelector(SEL.user);
-    return begins(bubble ? shownText(bubble) : "", text);
+    const words = promptWords(newestPrompt(doc).node);
+    return whole ? just(words, text) : begins(words, text);
   }
 
   /** Whether the words a prompt shows, `shown`, begin as `text` does: its
-   * first `HEAD` characters, spaces aside (#542 review round 5). Only words
-   * whose first line names their request (`named`) can be told so: words
-   * alike are not proof they are these (round 6, owner 2026-11-27 「甲」). No
-   * words is no proof. */
+   * first `HEAD` characters (#542 review round 5), as the page draws them
+   * (`plain`). Only words whose first line names their request (`named`) can
+   * be told so: words alike are not proof they are these (round 6, owner
+   * 2026-11-27 「甲」), nor that line quoted with others after it (#665 round
+   * 1, P1-02). No words is no proof. */
   function begins(shown, text) {
-    const words = bare(shown ?? "");
-    const want = bare(text ?? "");
-    if (!words || !named(text)) return false;
-    const head = Math.min(HEAD, want.length);
-    return words.slice(0, head) === want.slice(0, head);
+    if (!named(text)) return false;
+    return [true, false].some((fences) =>
+      plain(shown, fences).startsWith(plain(text, fences).slice(0, HEAD)),
+    );
   }
   const HEAD = 100;
+
+  /** Whether a prompt shows just `text`, whole. */
+  const just = (shown, text) => !!plain(shown) && plain(shown) === plain(text);
+
+  /** Words without what the page draws its own way (the host's
+   * `desk_belongs.rs` `bare`): spaces; inline code's marks (#544, 2026-12-05:
+   * an opening with one in its first 100 characters was never confirmed);
+   * and, `fences` false, a code block's fence lines. */
+  function plain(text, fences = true) {
+    return (text ?? "")
+      .split("\n")
+      .filter((line) => fences || !line.trimStart().startsWith("```"))
+      .join("")
+      .replace(/[\s`]/g, "");
+  }
+
   /** Whether `text`'s first line names the request it went as:
    * 「【驿窗送审 <request>】」. */
   const named = (text) => {
@@ -768,20 +843,29 @@
     for (const node of root.querySelectorAll(dropped)) node.remove();
     for (const svg of root.querySelectorAll("svg")) svg.replaceChildren();
     const kept = (node, name) =>
-      ["class", "id", "role", "type", "contenteditable", "aria-hidden"].includes(
-        name,
-      ) ||
+      [
+        "class",
+        "id",
+        "role",
+        "type",
+        "contenteditable",
+        "aria-hidden",
+      ].includes(name) ||
       name.startsWith("data-") ||
       (name === "aria-label" && node.tagName === "BUTTON");
     const worded = (name, value) =>
       name === "aria-label" ||
       (name.startsWith("data-") &&
-        (/[^\x20-\x7e]/.test(value) || /label|title|name|preview|tooltip/i.test(name)));
+        (/[^\x20-\x7e]/.test(value) ||
+          /label|title|name|preview|tooltip/i.test(name)));
     for (const node of [root, ...root.querySelectorAll("*")])
       for (const { name, value } of [...node.attributes])
         if (!kept(node, name)) node.removeAttribute(name);
         else if (worded(name, value)) node.setAttribute(name, "字");
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    const walker = doc.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT,
+    );
     const words = [];
     while (walker.nextNode()) words.push(walker.currentNode);
     for (const node of words) {
