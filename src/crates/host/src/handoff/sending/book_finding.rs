@@ -50,10 +50,12 @@ impl Book {
         let due = |handoff: &mut Handoff| {
             let conversation = handoff.chatgpt_conversation.clone()?;
             let after = handoff.steps.iter().rev().find_map(|s| s.asked_id.clone());
-            let bound = handoff.phase_at;
+            // The first words' request names no time: their step does.
+            let (opening, mut steps) = (handoff.request(), handoff.steps.iter());
+            let bound = steps.rfind(|s| s.kind == StepKind::Ask).map(|s| s.at);
             let pending = handoff.gate.pending.as_mut().filter(|p| !p.answered)?;
             let (at, times) = pending.looked;
-            let out = asked_at(&pending.request).or(pending.booked.then_some(bound))?;
+            let out = asked_at(&pending.request).or(bound.filter(|_| pending.request == opening))?;
             let waited = now - out >= FIND_AFTER_MS;
             let again = at == 0 || now - at >= FIND_EVERY_MS;
             (waited && again && times < FIND_MOST && !pending.lost).then(|| {
@@ -147,28 +149,38 @@ impl Book {
         }
         asked
     }
-    /// The first words of `id` into a conversation the person named, asked
-    /// as `request` and on the card as it was bound, were never known to
-    /// have gone in (#544, gap 44, owner 2026-12-11 「都按推荐」): as a
-    /// review's (`unconfirmed`), the round trip stops and the session is
-    /// told; they are looked for there, and their answer cannot pass till
-    /// they are found. Without a prompt of PostPane's known there before
-    /// them they are never told absent: not found, the person has them.
-    pub fn opened_unsure(
-        &mut self,
-        id: &str,
-        request: &str,
-        words: &str,
-        halt: &str,
-        now: i64,
-    ) -> bool {
+    /// The first words of `id` are about to go, asked as `request`, into
+    /// the conversation the person named: kept on disk first, as a review's
+    /// are, so a quit before word of them is not taken as a failed opening
+    /// and they are not sent again unlooked for (#667 P1-02).
+    pub fn opening_out(&mut self, id: &str, request: &str, words: &str) -> bool {
         let pending = Pending {
             request: request.to_owned(),
             words: Some(words.to_owned()),
             booked: true,
             ..Pending::default()
         };
-        self.ask_pending(id, pending) && self.unconfirmed(id, halt, true, now)
+        self.ask_pending(id, pending)
+    }
+    /// Those words, on the card as the handoff was bound, were never known
+    /// to have gone in (#544, gap 44, owner 2026-12-11 「都按推荐」): as a
+    /// review's (`unconfirmed`), the round trip stops and the session is
+    /// told; they are looked for there, and their answer cannot pass till
+    /// they are found. Without a prompt of PostPane's known there before
+    /// them they are never told absent: not found, the person has them.
+    /// Known meanwhile, by late word, nothing stops.
+    pub fn opened_unsure(&mut self, id: &str, halt: &str, now: i64) -> bool {
+        self.get(id).is_some_and(Handoff::unsure) && self.unconfirmed(id, halt, true, now)
+    }
+    /// The app quit while those words went: bound to the conversation the
+    /// person named, as when word of them never came; `pending_at_restart`
+    /// stops on them. Whether `id` was such an opening.
+    pub fn opening_cut_off(&mut self, id: &str, now: i64) -> bool {
+        let named = self
+            .get(id)
+            .filter(|handoff| handoff.unsure())
+            .and_then(|handoff| handoff.named.clone());
+        named.is_some_and(|conversation| self.opened(id, &conversation, now))
     }
     /// Those words did go in, as prompt `asked_id` when it was told: found
     /// there, or said late by the extension. The round trip that stopped on

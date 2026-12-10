@@ -1049,8 +1049,12 @@ impl Desk {
                     let at = now();
                     let bound = book.opened(id, conversation, at);
                     let kept = book.asked_as(id, asked_id.as_deref());
-                    let halt = guard::send_unconfirmed();
-                    (*unsure && book.opened_unsure(id, &request, &sent, &halt, at)) | bound | kept
+                    let settled = if *unsure {
+                        book.opened_unsure(id, &guard::send_unconfirmed(), at)
+                    } else {
+                        book.confirm_pending(id, &request)
+                    };
+                    settled | bound | kept
                 }
                 Err(error) => book.failed(id, error, now()),
             });

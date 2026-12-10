@@ -649,4 +649,110 @@ mod unsure {
         assert!(lost.unsure() && !lost.auto);
         assert!(lost.gate.pending.as_ref().unwrap().lost);
     }
+
+    /// Review of #667, P1-02: the app quits while the first words go. What
+    /// is on disk then says they were going, so the next run looks for them
+    /// and does not take the opening as failed, to be sent again.
+    #[test]
+    fn a_quit_while_they_go_leaves_them_to_be_looked_for() {
+        let (temp, desk) = desk();
+        let (data, copy) = (temp.path().join("data"), temp.path().join("then"));
+        let mut lines = Fake::default();
+        let from = data.clone();
+        let to = copy.clone();
+        lines.on_send = Some(Box::new(move || {
+            std::fs::create_dir_all(to.join("chatgpt")).unwrap();
+            for file in std::fs::read_dir(from.join("chatgpt")).unwrap() {
+                let file = file.unwrap();
+                if file.file_type().unwrap().is_file() {
+                    std::fs::copy(file.path(), to.join("chatgpt").join(file.file_name())).unwrap();
+                }
+            }
+        }));
+        let handoff = begun(&desk, &lines);
+        lines.on_send = None;
+        let again = Desk::new(Some(copy));
+        let then = at(&again, &handoff.id);
+        assert_eq!(then.status, Status::Open, "{:?}", then.error);
+        assert_eq!(then.chatgpt_conversation.as_deref(), Some("c-mine"));
+        assert!(then.unsure() && !then.auto);
+        assert_eq!(asks(&then), 1, "on the card once");
+        again.find_unsure(&lines, then.phase_at + FIND_AFTER_MS);
+        assert_eq!(sent_as(&lines, "find").len(), 1);
+        let there = json!({"type":"found","conversation":"c-mine","request":handoff.request(),"outcome":"there","promptId":"p1"});
+        assert!(again.observe(&there, then.phase_at + FIND_AFTER_MS + 1));
+        let found = at(&again, &handoff.id);
+        assert!(found.auto && !found.unsure(), "{:?}", found.halt);
+    }
+
+    /// Known to have gone in, or send never pressed: nothing stays unsure.
+    #[test]
+    fn they_stay_unsure_only_when_not_known() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        for (session, conversation, unpressed) in [("s1", "c-in", false), ("s2", "c-out", true)] {
+            lines.send_unpressed.set(unpressed);
+            let Started::Opening { handoff, project } =
+                into(&desk, &lines, session, conversation, "规划全文", 1).unwrap()
+            else {
+                panic!()
+            };
+            let opened = desk.open(&lines, &handoff.id, "规划全文", project.as_deref(), || 2);
+            assert_eq!(opened.is_err(), unpressed);
+            assert!(!at(&desk, &handoff.id).unsure());
+        }
+    }
+
+    /// Review of #667, P2-01: ChatGPT beginning to write does not put the
+    /// first look off.
+    #[test]
+    fn the_wait_for_the_first_look_runs_from_when_they_went() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        begun(&desk, &lines);
+        let start = json!({"type":"turn","phase":"start","conversation":"c-mine"});
+        assert!(desk.observe(&start, 30_000));
+        desk.find_unsure(&lines, 2 + FIND_AFTER_MS);
+        assert_eq!(sent_as(&lines, "find").len(), 1);
+    }
+
+    /// Review of #667, P1-01: as a review's (P1-12), an answer before word
+    /// of them never passes; word after it goes on the card. It is not
+    /// stuck so: the next review known to have gone in clears it, and its
+    /// answer may pass.
+    #[test]
+    fn answered_before_they_are_known_the_next_review_goes_on() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        desk.observe(&answered("c-mine", PASS), 10);
+        let late = json!({"type":"sent","ok":true,"requestId":handoff.request(),"promptId":"p1"});
+        desk.observe(&late, 11);
+        let noted = at(&desk, &handoff.id);
+        assert!(noted.unsure() && noted.live(), "still cannot pass");
+        assert_eq!(
+            noted.steps.last().unwrap().text.as_deref(),
+            Some(guard::confirmed_late().as_str())
+        );
+        *lines.asked_as.borrow_mut() = Some("p2".into());
+        let next = into(&desk, &lines, "s1", "c-mine", "再看一遍", 20).unwrap();
+        assert!(matches!(next, Started::Sent { .. }));
+        let after = at(&desk, &handoff.id);
+        assert!(!after.unsure() && after.auto, "{:?}", after.halt);
+    }
+
+    /// An ask to mend kept as old versions did (`booked`, in the review's
+    /// place) is still not looked for.
+    #[test]
+    fn an_old_kept_mending_is_not_looked_for() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let handoff = begun(&desk, &lines);
+        desk.change(|book| {
+            let kept = book.list.iter_mut().find(|h| h.id == handoff.id).unwrap();
+            kept.gate.pending.as_mut().unwrap().request = format!("{}~format3", kept.id);
+        });
+        desk.find_unsure(&lines, 2 + 10 * FIND_AFTER_MS);
+        assert!(sent_as(&lines, "find").is_empty());
+    }
 }
