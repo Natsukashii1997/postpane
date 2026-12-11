@@ -25,6 +25,14 @@ impl Desk {
                 Err(error) => agent_hud_runtime::note!("{error}"),
             }
         }
+        // Known as gone in, and maybe not there after all (#669): once for
+        // each read that says so.
+        let doubted = self.lock().doubted();
+        for (conversation, request, after) in doubted {
+            if let Err(error) = lines.find(&conversation, &request, Some(&after)) {
+                agent_hud_runtime::note!("{error}");
+            }
+        }
     }
     /// The extension looked for the words asked as `request`. There, they
     /// went in, as the prompt it names (round 1 P1-02): as word of them in
@@ -37,6 +45,9 @@ impl Desk {
         let (conversation, request) = (text("conversation"), text("request"));
         let asked_id = message["promptId"].as_str();
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
+        if self.lock().doubt_settled(id, conversation, request) {
+            return text("outcome") == "absent" && self.vanished(id, request, now);
+        }
         if !self.lock().looked_for(id, conversation, request) {
             return false;
         }
@@ -51,5 +62,14 @@ impl Desk {
             }
             _ => false,
         }
+    }
+    /// The words asked as `request`, drawn as a prompt and known as gone in,
+    /// are not in the conversation (#669).
+    fn vanished(&self, id: &str, request: &str, now: i64) -> bool {
+        let why = guard::not_taken();
+        let note = guard::mending_vanished();
+        let twice = guard::mending_never_sent(&why);
+        let words = (note.as_str(), twice.as_str(), why.as_str());
+        self.change(|book| book.vanished(id, request, words, now))
     }
 }

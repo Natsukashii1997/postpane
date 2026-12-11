@@ -30,6 +30,9 @@ impl Desk {
             "fronted": message["fronted"],
             "reloaded": message["reloaded"],
         });
+        if message["anew"] == true {
+            line["anew"] = Value::Bool(true);
+        }
         if !missing.is_empty() {
             line["missing"] = json!(missing);
         }
@@ -42,9 +45,16 @@ impl Desk {
         else {
             return false;
         };
-        let changed = self.change(|book| book.reread_result(&id, message["outcome"].as_str(), now));
-        // The same outcome, read after read: one may be passing.
         let outcome = message["outcome"].as_str().unwrap_or("");
+        let taken_back = message["anew"] == true && self.heard_checked(&id, outcome, now);
+        // A page writing may not have drawn the newest prompt yet.
+        let newest = message["promptId"].as_str();
+        if let Some(newest) = newest.filter(|_| message["outcome"] != "streaming") {
+            self.lock().doubt(&id, newest);
+        }
+        let changed = self.change(|book| book.reread_result(&id, message["outcome"].as_str(), now));
+        let changed = changed || taken_back;
+        // The same outcome, read after read: one may be passing.
         let times = {
             let mut rows = self.undrawn.lock().unwrap_or_else(|p| p.into_inner());
             if !matches!(outcome, "undrawn" | "changed") {

@@ -89,6 +89,8 @@ const PAGE_OUTCOME: &[&str] = &[
     "unopened",
     "changed",
     "closed",
+    "stale",
+    "failed",
 ];
 const LOGIN: &[&str] = &["same", "other"];
 const ASYNC: &[&str] = &["other"];

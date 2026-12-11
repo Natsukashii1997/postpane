@@ -180,6 +180,38 @@ pub(super) fn found_absent() -> String {
         "PostPane read the conversation again and these words are not in it: they did not go; the session may send them again",
     )
 }
+/// An answer taken that was only the half of one (#669): on the card, in its
+/// place.
+pub(super) fn half_taken_back(chars: usize, failed: bool) -> String {
+    if failed {
+        return l10n::text(
+            &format!("收到的 {chars} 字只是前半截：ChatGPT 这一轮出错停下了，没写完，不算回信"),
+            &format!("The {chars} characters taken were the first half only: ChatGPT ran into an error and did not finish; not an answer"),
+        );
+    }
+    l10n::text(
+        &format!("收到的 {chars} 字只是前半截：刷新会话核实，ChatGPT 还在写，不算回信，接着等"),
+        &format!("The {chars} characters taken were the first half only: its page, loaded again, shows ChatGPT still writing; not an answer, waited on"),
+    )
+}
+/// Words ChatGPT drew as a prompt and never had (#669): the conversation,
+/// read again, does not hold them. On the card.
+pub(super) fn not_taken() -> String {
+    l10n::text(
+        "ChatGPT 页面先显示了这一段，实际没收下（电脑睡眠或断网），重新读会话里没有：这一段没送成",
+        "The ChatGPT page showed these words and ChatGPT never had them (the machine slept, or the network went); the conversation, read again, does not hold them: they did not go",
+    )
+}
+/// The same of PostPane's ask to mend the last lines, which goes once more.
+pub(super) fn mending_vanished() -> String {
+    l10n::text(
+        &format!("补格式：{}，驿窗过一会儿再补一次", not_taken()),
+        &format!(
+            "The ask to mend the last lines: {}; PostPane asks once more in a while",
+            not_taken()
+        ),
+    )
+}
 /// PostPane's ask to mend the last lines: send never pressed (#528).
 pub(super) fn mending_not_sent(error: &str) -> String {
     l10n::text(

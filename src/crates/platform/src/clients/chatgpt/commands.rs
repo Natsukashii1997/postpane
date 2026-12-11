@@ -65,6 +65,20 @@ impl Channel {
         self.shared
             .post(&json!({"type":"reread","conversation":conversation}))
     }
+    /// `reread`, of the conversation's page loaded again first (#669): what
+    /// it shows then is what ChatGPT has. What it finds comes with `anew`.
+    pub fn reread_anew(&self, conversation: &str) -> Result<(), String> {
+        if !agent::conversation_id(conversation) {
+            return Err(l10n::text("会话 id 不对", "Invalid conversation id"));
+        }
+        self.shared
+            .post(&json!({"type":"reread","conversation":conversation,"anew":true}))
+    }
+    /// Whether the extension connected knows `reread_anew`.
+    pub fn reads_anew(&self) -> bool {
+        let state = self.shared.lock();
+        super::version::at_least(state.hello["version"].as_str(), "0.2.23")
+    }
 }
 
 /// Brings a conversation's tab forward through the extension; false when no

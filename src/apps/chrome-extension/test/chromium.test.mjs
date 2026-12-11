@@ -88,6 +88,10 @@ const loads = new Map();
 // Words ChatGPT has as an address's newest prompt, which a page loaded
 // before they went in does not show: a load from then on draws them.
 const asked = new Map();
+// An address's page whole, in place of the fixture (#669).
+const served = new Map();
+// ChatGPT cannot be reached: every connection is dropped (#669).
+let offline = false;
 /** The fixture with `words` as its newest prompt, or each of a list as a
  * prompt of its own, in order (ids p8, p9, ...): `null` a turn not drawn
  * yet, with no bubble; "" one with an empty bubble. */
@@ -120,10 +124,12 @@ before(async () => {
   server = createServer(
     { key: readFileSync(key), cert: readFileSync(cert) },
     (request, response) => {
+      if (offline) return request.socket.destroy();
       const url = `https://chatgpt.com${request.url}`;
       loads.set(url, (loads.get(url) ?? 0) + 1);
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(asked.has(url) ? withPrompt(asked.get(url)) : fixture);
+      const page = served.get(url) ?? fixture;
+      response.end(asked.has(url) ? withPrompt(asked.get(url)) : page);
     },
   );
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -777,4 +783,117 @@ test("a stop told late of a prompt PostPane's words let go keeps it let go", asy
   assert.equal(await kept("taken"), undefined);
   await mine.close();
   await his.close();
+});
+
+// #669: 2026-12-11 the machine slept while ChatGPT wrote. The page was left
+// with half the answer, then with none; loaded again, it showed it whole.
+const answer = (words) =>
+  fixture.replace(
+    "</main>",
+    '<div data-chatgpt-search-unit-key="x:8:user" data-chatgpt-search-message-ids="p8"><div data-user-message-bubble="true">下一轮</div></div>' +
+      `<div data-chatgpt-search-unit-key="x:9:assistant" data-chatgpt-search-message-ids="m9"><p data-d-component="text">${words}</p></div></main>`,
+  );
+/** Conversation `n` as the page drew it, ChatGPT having it whole by now;
+ * what the extension tells PostPane from then on is kept (`heard`). */
+async function cutPage(n) {
+  const url = address(conversation(n));
+  served.set(url, answer("写到一半"));
+  const opened = await open(n);
+  served.set(url, answer("写到一半，写完了"));
+  await worker.evaluate((id) => {
+    globalThis.heard ??= [];
+    globalThis.posting ??= post;
+    post = (message) => heard.push(message);
+    reached = true;
+    return id;
+  }, opened.id);
+  return { ...opened, url };
+}
+const heardOf = (id, type) =>
+  worker.evaluate(
+    ([id, type]) =>
+      heard.filter((m) => m.type === type && m.conversation === id),
+    [id, type],
+  );
+const reading = (id) => worker.evaluate((id) => readAgain(id), id);
+
+test("an answer cut off as the network went is not told; its page is loaded again and the whole one is", async () => {
+  const { page, id, url } = await cutPage(40);
+  const before = loads.get(url);
+  // Writing as the network goes: the stop button is there, then is not.
+  await page.evaluate(async () => {
+    const button = document.getElementById("slot");
+    button.type = "button";
+    button.setAttribute("aria-label", "停止");
+    document.querySelector(
+      '[data-chatgpt-search-message-ids="m9"] p',
+    ).textContent += "，还";
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    window.dispatchEvent(new Event("offline"));
+    button.type = "submit";
+    button.setAttribute("aria-label", "发送");
+  });
+  for (let n = 0; n < 100 && !(await heardOf(id, "reread")).length; n++)
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(
+    (await heardOf(id, "turn"))
+      .filter((m) => m.phase === "complete")
+      .map((m) => [m.messageId, m.reply, m.promptId]),
+    [["m9", "写到一半，写完了", "p8"]],
+  );
+  assert.equal(loads.get(url), before + 1, "loaded again, once");
+});
+
+test("a page whose answers are gone is loaded again and read, not told as changed", async () => {
+  const { page, id, url } = await cutPage(41);
+  await page.evaluate(() => {
+    for (const node of document.querySelectorAll(
+      '[data-chatgpt-search-unit-key$=":assistant"]',
+    ))
+      node.remove();
+  });
+  const before = loads.get(url);
+  const read = await reading(id);
+  assert.deepEqual(
+    [read.outcome, read.reloaded, read.missing, read.promptId],
+    ["told", true, undefined, "p8"],
+  );
+  assert.equal(loads.get(url), before + 1);
+  // ChatGPT's page changed: without them loaded again as well.
+  served.set(url, answer("完").replaceAll(':assistant"', ':reply"'));
+  await page.reload();
+  const changed = await reading(id);
+  assert.deepEqual(
+    [changed.outcome, changed.missing],
+    ["changed", ["answers"]],
+  );
+});
+
+test("PostPane's own words left in the box do not keep a page gone bad; Changhao's do, and so does no network", async () => {
+  const { page, id, url } = await cutPage(42);
+  const tear = () =>
+    page.evaluate(() => {
+      for (const node of document.querySelectorAll(
+        '[data-chatgpt-search-unit-key$=":assistant"]',
+      ))
+        node.remove();
+    });
+  const box = (text) =>
+    page.evaluate(
+      (text) => (document.querySelector(".ProseMirror").textContent = text),
+      text,
+    );
+  const own = "【驿窗送审 h1~format5】只重写末尾四行";
+  await worker.evaluate(([id, own]) => keepWords(id, own), [id, own]);
+  await tear();
+  const before = loads.get(url);
+  await box("还没发的问题");
+  assert.equal((await reading(id)).outcome, "stale");
+  await box(own);
+  offline = true;
+  assert.equal((await reading(id)).outcome, "stale", "no network");
+  offline = false;
+  assert.equal(loads.get(url), before);
+  assert.equal((await reading(id)).outcome, "told");
+  assert.equal(loads.get(url), before + 1);
 });

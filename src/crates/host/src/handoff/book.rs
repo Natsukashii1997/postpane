@@ -10,6 +10,8 @@ use agent_hud_runtime::l10n;
 use serde::{Deserialize, Serialize};
 #[path = "answers/book_asked.rs"]
 mod asked;
+#[path = "answers/book_cut.rs"]
+mod cut;
 #[path = "back/book_held.rs"]
 mod held;
 #[path = "back/book_idle.rs"]
@@ -41,10 +43,12 @@ mod notice;
 mod pull_request;
 #[path = "sending/book_unsure.rs"]
 mod unsure;
+#[path = "sending/book_vanished.rs"]
+mod vanished;
 #[cfg(test)]
 pub use chain::chain_id;
 pub use doer::{by_doer, codex_began, codex_turn};
-pub use gate::{Gate, Notice, CHOICES, LIMIT, UNLIMITED};
+pub use gate::{Checked, Gate, Notice, CHOICES, LIMIT, UNLIMITED};
 pub(super) use gate_io::persist;
 pub use gate_io::{
     archive, archived, head_in, review_limit, same_commit, set_review_limit, slim_kept,
@@ -917,11 +921,7 @@ impl Book {
                 }
             }
         }
-        let (points, mut verdict) = review(reply);
-        // A 思维评审 answer's verdict is its last line or none (#209).
-        if handoff.thinking() {
-            verdict = exit(reply).ok().and_then(Exit::verdict);
-        }
+        let (points, verdict) = handoff.read(reply);
         handoff.steps.push(Step {
             at: now,
             kind: StepKind::Reply,

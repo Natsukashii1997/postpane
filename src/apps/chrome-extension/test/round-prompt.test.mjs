@@ -42,11 +42,14 @@ test("#432 a second review clears the first review's real title before sending",
           event.clipboardData.getData("text/plain"),
         );
       });
-    }, words.firstRoundTitle);
+      // As PostPane's words go since #542, naming their request: by that the
+      // page knows them from a draft of the person's, which stays (#669).
+    }, `【驿窗送审 h1~0】${words.firstRoundTitle}`);
     await page.addScriptTag({ path: script });
     const result = await page.evaluate(
-      (text) => PostPanePage.submit(document, text),
-      words.secondRoundTitle,
+      ([text, left]) =>
+        PostPanePage.submit(document, text, Infinity, () => true, [left]),
+      [words.secondRoundTitle, `【驿窗送审 h1~0】${words.firstRoundTitle}`],
     );
     assert.equal(result.ok, true);
     assert.equal(

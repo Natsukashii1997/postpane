@@ -130,6 +130,19 @@ pub(crate) trait Lines {
     /// Asks the extension to tell `conversation`'s newest reply again, once
     /// written (#356); it comes back, if at all, as a turn (`observe`).
     fn reread(&self, conversation: &str) -> Result<(), String>;
+    /// How long the machine has slept since the app started (#669), in ms.
+    fn slept(&self) -> i64 {
+        0
+    }
+    /// Whether the extension can load a page again before it reads it
+    /// (`reread_anew`, #669): one from before 0.2.23 cannot.
+    fn reads_anew(&self) -> bool {
+        false
+    }
+    /// `reread`, of the conversation's page loaded again first.
+    fn reread_anew(&self, conversation: &str) -> Result<(), String> {
+        self.reread(conversation)
+    }
     /// Asks whether the words sent as `request` are in `conversation` (#509).
     fn find(&self, conversation: &str, request: &str, after: Option<&str>) -> Result<(), String>;
     /// Tells the extension what ended, to close their tabs (#542); nothing
@@ -299,6 +312,9 @@ pub(crate) struct Desk {
     logged: Mutex<HashMap<String, usize>>,
     /// Reads in a row that found each handoff's answer undrawn (#457), or its page changed (#548).
     undrawn: Mutex<HashMap<String, (String, u32)>>,
+    /// How long the machine had slept, and whether the extension was
+    /// connected, as `reread` last looked (#669); None: not since the start.
+    passed: Mutex<Option<(i64, bool)>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
@@ -382,6 +398,7 @@ impl Desk {
             asking: Mutex::new(HashMap::new()),
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
+            passed: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -1110,10 +1127,13 @@ impl Desk {
         // cuts it between (L3 P2-10).
         self.change_if(
             |book| {
-                if !belongs::fits(book, conversation, prompt, prompt_id) {
+                // The same answer again, whole (#669): whatever was asked
+                // since, it is the one before that.
+                let whole = book.filled_out(conversation, reply, message_id, at);
+                if !whole && !belongs::fits(book, conversation, prompt, prompt_id) {
                     return false;
                 }
-                let took = book.replied(conversation, reply, message_id, at);
+                let took = whole || book.replied(conversation, reply, message_id, at);
                 if let Some(id) = id.filter(|_| took) {
                     self.keep_answer(book, &id, reply);
                 }
@@ -1239,10 +1259,16 @@ impl Desk {
             .list
             .iter()
             .filter(|h| h.held_answer())
-            .map(|h| h.id.clone())
+            .map(|h| {
+                let open = h.outcome() == Next::Format;
+                let conversation = h.chatgpt_conversation.clone().filter(|_| open);
+                (h.id.clone(), conversation)
+            })
             .collect::<Vec<_>>();
-        for id in held {
-            changed |= self.hand_held(lines, &id, now);
+        for (id, conversation) in held {
+            // The half of one is not handed back either (#669).
+            let half = conversation.is_some_and(|c| self.unfinished(lines, &id, &c, now));
+            changed |= !half && self.hand_held(lines, &id, now);
         }
         changed
     }

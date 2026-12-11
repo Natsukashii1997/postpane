@@ -32,8 +32,8 @@ pub use self::{
 pub use finding::FIND_MOST;
 pub use mending::Word;
 
-const TAG_OPEN: &str = "【驿窗送审 ";
-const TAG_CLOSE: &str = "】";
+pub(super) const TAG_OPEN: &str = "【驿窗送审 ";
+pub(super) const TAG_CLOSE: &str = "】";
 
 /// `text` as sent under `request`: its first line names the request.
 pub fn tagged(request: &str, text: &str) -> String {

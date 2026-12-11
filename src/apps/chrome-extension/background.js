@@ -120,7 +120,9 @@ async function onHost(message) {
       await using(message.conversation, () => focus(message.conversation));
       break;
     case "reread":
-      await using(message.conversation, () => reread(message.conversation));
+      await using(message.conversation, () =>
+        reread(message.conversation, message.anew === true),
+      );
       break;
     case "snapshot": {
       const { conversation, requestId } = message;
@@ -246,7 +248,7 @@ function both(first, second) {
  * ok, `pressed` is what the page says of send (#466): false when it was
  * pressed on neither try, true when on either; left out when it is not
  * known: a try did not say, or went out and the tab went away meanwhile. */
-async function submit(tabId, text, until, conversation) {
+async function submit(tabId, text, until, conversation, own) {
   const closed = { ok: false, reason: "tab-closed" };
   const askUntil = until || Date.now() + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
@@ -258,6 +260,7 @@ async function submit(tabId, text, until, conversation) {
     text,
     ...(until && { until }),
     ...(conversation !== undefined && { conversation }),
+    ...(own && { own }),
   };
   let first;
   try {
@@ -652,10 +655,46 @@ async function send(conversation, text) {
     return { ok: false, reason: "timeout", pressed: false };
   // A prompt of these words is the extension's (round 4, P1-05).
   const entry = await goingOut(text, conversation);
-  const result = await submit(tabId, text, until, conversation);
+  const own = await ownWords(conversation);
+  await keepWords(conversation, text);
+  const result = await submit(tabId, text, until, conversation, own);
+  if (result.promptId) await keepWords(conversation, text, result.promptId);
   if (result.promptId || result.pressed === false) outOf(entry);
   await ownPrompt(conversation, result.promptId, entry.at);
   return result;
+}
+
+// The words put in each conversation's box, till they are answered (#669):
+// still in it, or back in it unsent, they are PostPane's, not a draft of
+// Changhao's. With ChatGPT's id of the prompt they became, when known. For
+// as long as the browser runs, and never on disk: they are whole.
+const WORDS_MOST = 10;
+const wordsKept = async () =>
+  (await chrome.storage.session?.get("words").catch(() => null))?.words ?? [];
+const setWords = (words) =>
+  chrome.storage.session?.set({ words }).catch(() => {});
+async function keepWords(conversation, text, promptId = null) {
+  const others = (await wordsKept()).filter(
+    ([id, kept]) => id !== conversation || kept !== text,
+  );
+  await setWords(
+    [...others, [conversation, text, promptId]].slice(-WORDS_MOST),
+  );
+}
+/** Those `promptId` became were answered; by a turn told as it ended
+ * (`ended`), all of the conversation's are done with. */
+async function dropWords(conversation, promptId, ended) {
+  const words = await wordsKept();
+  const left = words.filter(
+    ([id, , became]) =>
+      id !== conversation || !(ended || (became && became === promptId)),
+  );
+  if (left.length < words.length) await setWords(left);
+}
+async function ownWords(conversation) {
+  return (await wordsKept())
+    .filter(([id]) => id === conversation)
+    .map(([, text]) => text);
 }
 
 /** The tab showing `conversation`: as reported, else by its address. */
@@ -673,10 +712,11 @@ async function tabShowing(conversation) {
 // newest reply again. A tab whose script was cut off (the extension
 // reloaded) gets one first; a closed one stays closed (#433). What the
 // read found, and how the tab stood, goes back to PostPane (#457).
-async function reread(conversation) {
+// `anew`: of its page loaded again first, whatever it shows (#669).
+async function reread(conversation, anew = false) {
   if (!watched.has(conversation)) return;
-  const found = await readAgain(conversation);
-  post({ type: "reread", conversation, ...found });
+  const found = await readAgain(conversation, anew);
+  post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
   shadowRead(conversation, "reread", { pageOutcome: found.outcome });
 }
 
@@ -685,7 +725,7 @@ async function reread(conversation) {
  * script put in one cut off, a discarded one loaded again, one made when
  * none is there), so the read is of this conversation and no other (#507
  * review P2-01). */
-async function readAgain(conversation) {
+async function readAgain(conversation, anew = false) {
   const at = await reach(conversation, Date.now() + REACH_BY, false);
   const reloaded = at.reloaded && { reloaded: true };
   if (at.tabId === undefined) {
@@ -711,27 +751,59 @@ async function readAgain(conversation) {
     by(Date.now() + ASK_BY, () =>
       chrome.tabs.sendMessage(tabId, { op: "reread", conversation }),
     ).then((said) => (said === true || said?.ok === false ? null : said));
-  let answer = await ask();
-  for (
-    let tries = 0;
-    answer?.loaded === false && tries < REREAD_TRIES;
-    tries++
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
-    answer = await ask();
+  const settled = async () => {
+    let answer = await ask();
+    for (
+      let tries = 0;
+      answer?.loaded === false && tries < REREAD_TRIES;
+      tries++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
+      answer = await ask();
+    }
+    return answer;
+  };
+  let answer = anew && !at.reloaded ? null : await settled();
+  // A page gone bad reads the same however often it is asked, and was told
+  // as ChatGPT's page having changed (#669, 2026-12-11): loaded again once,
+  // it shows what ChatGPT has. Not while it writes or holds Changhao's
+  // words, nor without the network: then it is not known what is there.
+  let held = false;
+  if ((anew || doubtful(answer)) && !at.reloaded) {
+    held = !(await loadIdle(tabId, conversation, Date.now() + REACH_BY));
+    // Not loaded again for a read `anew`: whether it writes, it says still.
+    if (!held || anew) answer = await (held ? ask() : settled());
+    if (!held) at.reloaded = true;
   }
-  const fronted = !!answer?.undrawn && !stood.active;
-  const told = answer?.undrawn
-    ? await drawnInFront(tabId, ask)
-    : !!answer?.told;
+  // Loaded again in the background, it may draw nothing (L-96).
+  const blank = !!at.reloaded && doubtful(answer) && !answer.streaming;
+  const hidden = !!answer?.undrawn || blank;
+  const fronted = hidden && !stood.active;
+  if (hidden) answer = (await drawnInFront(tabId, ask)) ?? answer;
   const missing = answer?.missing?.length && { missing: answer.missing };
   return {
-    outcome: outcomeOf(answer, told),
+    outcome: held && answer ? heldOutcome(answer) : outcomeOf(answer),
     ...stood,
     fronted,
-    ...reloaded,
+    ...(at.reloaded && { reloaded: true }),
     ...missing,
+    // The newest prompt there: one of PostPane's before its last says that
+    // one is not (#669).
+    ...(answer?.promptId && { promptId: answer.promptId }),
   };
+}
+
+/** Whether what a page answered a read is not to be gone by until it is
+ * loaded again (#669): it says so itself (`stale`), shows no answer to its
+ * newest prompt, or cannot find something PostPane reads. The composer alone
+ * is not that once the answer is told: a tab in the background may not draw
+ * it (L-96). */
+function doubtful(answer) {
+  if (!answer) return false;
+  const missing = (answer.missing ?? []).filter(
+    (part) => !(answer.told && part === "composer"),
+  );
+  return !!answer.stale || answer.loaded === false || missing.length > 0;
 }
 /** How long a read has to get to a tab that shows the conversation. */
 const REACH_BY = 45000;
@@ -811,25 +883,40 @@ async function find(conversation, request, after) {
  * conversation, by `until`. A page that would not, or says nothing (gone
  * as it loads, or hung), is waited for as one loading. */
 async function loadIdle(tabId, conversation, until) {
+  const listed = pages.get(tabId);
   pages.delete(tabId);
+  const own = await ownWords(conversation);
   const said = await by(until, () =>
-    chrome.tabs.sendMessage(tabId, { op: "reload", conversation }),
+    chrome.tabs.sendMessage(tabId, { op: "reload", conversation, own }),
   );
-  if (said === false) return false;
+  if (said === false) {
+    // As it was: its page is there still.
+    if (listed && !pages.has(tabId)) pages.set(tabId, listed);
+    return false;
+  }
   const loaded = (p) => p.conversation === conversation;
   const page = await ready(tabId, until - Date.now(), loaded);
   return !!page && Date.now() < until;
 }
 
+/** The same of a page that was not to be loaded again: not to be gone by
+ * (`stale`), but that ChatGPT broke its answer off shows as it is (#669). */
+const heldOutcome = (answer) =>
+  answer.streaming ? "streaming" : answer.failed ? "failed" : "stale";
+
 /** What a read's answer comes to: told, or why not. */
-function outcomeOf(answer, told) {
+function outcomeOf(answer) {
   if (!answer) return "unreachable";
-  // The page cannot find what PostPane reads (#548): whatever else it said
-  // rests on reading it.
-  if (answer.missing?.length) return "changed";
-  if (told) return "told";
-  if (answer.undrawn) return "undrawn";
+  // Still writing, it was not loaded again: what it lacks is looked to once
+  // it is done (#669).
   if (answer.streaming) return "streaming";
+  // ChatGPT broke this answer off with an error (#669).
+  if (answer.failed) return "failed";
+  // The page cannot find what PostPane reads (#548), loaded again as well:
+  // whatever else it said rests on reading it.
+  if (answer.missing?.length && doubtful(answer)) return "changed";
+  if (answer.told) return "told";
+  if (answer.undrawn) return "undrawn";
   if (answer.loaded === false) return "unloaded";
   // Not answered yet, or the answer still changing.
   return "waiting";
@@ -862,8 +949,8 @@ const REREAD_PAUSE = 2000;
 // answer stayed undrawn until the tab was shown). One answered but not drawn
 // is put in front of its window for a moment and asked again; the tab that
 // was in front comes back, unless the person moved on meanwhile. The window
-// itself is not raised: one off screen still draws nothing (#457). Whether
-// the answer was told.
+// itself is not raised: one off screen still draws nothing (#457). What the
+// page last answered in front; null when it was not asked there.
 async function drawnInFront(tabId, ask) {
   // Every tab made active from here on, before anything is asked of Chrome
   // (round 7 review P2-05): those of its window but this one are the
@@ -874,7 +961,7 @@ async function drawnInFront(tabId, ask) {
   chrome.tabs.onActivated.addListener(onActivated);
   try {
     const tab = await chromeSays(() => chrome.tabs.get(tabId));
-    if (!tab || tab.active) return false;
+    if (!tab || tab.active) return null;
     const chosen = () =>
       seen.filter((i) => i.windowId === tab.windowId && i.tabId !== tabId);
     const moved = () => chosen().length > 0;
@@ -887,7 +974,7 @@ async function drawnInFront(tabId, ask) {
       chrome.tabs.query({ ...active, windowId: tab.windowId }),
     );
     // The person chose a tab meanwhile: this one is not put over it.
-    if (!Array.isArray(fronts) || moved()) return false;
+    if (!Array.isArray(fronts) || moved()) return null;
     const front = fronts.find((t) => t.active);
     // Not known to be in front in time, it is not read as if it were. The
     // ask is not over for that: Chrome may still put it in front.
@@ -900,19 +987,19 @@ async function drawnInFront(tabId, ask) {
     // read. Who made the last move is not guessed: Chrome does not say, and
     // a guess put tabs over the person's choice (#507 review P2-05). The
     // ChatGPT tab may stay in front; the person moves it.
-    if (moved()) return false;
+    if (moved()) return null;
     // Not in front in time: watched `LATE_PUT` more. Come with the window
     // untouched, the tab that was in front comes back (#518).
     if (!put) {
       const late = await by(Date.now() + LATE_PUT, () => putting);
       if (late && front && !moved())
         await chromeSays(() => chrome.tabs.update(front.id, active));
-      return false;
+      return null;
     }
-    let told = false;
-    for (let tries = 0; put && tries < FRONT_TRIES && !told; tries++) {
+    let answer = null;
+    for (let tries = 0; put && tries < FRONT_TRIES && !answer?.told; tries++) {
       await new Promise((resolve) => setTimeout(resolve, FRONT_PAUSE));
-      told = !!(await ask().catch(() => null))?.told;
+      answer = (await ask().catch(() => null)) ?? answer;
     }
     // Put back only with no other tab of the window made active meanwhile,
     // this tab known to be in front of its window still, and the window's
@@ -927,7 +1014,7 @@ async function drawnInFront(tabId, ask) {
     const still = now?.active && !moved();
     if (front && still && typeof before === "boolean" && after === before)
       await chromeSays(() => chrome.tabs.update(front.id, active));
-    return told;
+    return answer;
   } finally {
     chrome.tabs.onActivated.removeListener(onActivated);
   }
@@ -1428,9 +1515,11 @@ async function closeSome() {
       // A blank tab unloaded cannot say it is still the one opened.
       if (how === "page") return;
     } else {
+      const shown = conversationOf(tab);
       const said = await pageSays(tab.id, {
         op: "closable",
-        conversation: conversationOf(tab),
+        conversation: shown,
+        own: await ownWords(shown),
       });
       if (said !== true) return (left = true);
     }
@@ -2253,6 +2342,17 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   } else if (message.type === "turn") {
     // A new chat's first start, before it has an address, says nothing yet.
     if (!message.conversation) return;
+    // Cut off, the answer may be only its first half (#669): not told of a
+    // conversation PostPane waits on, whose page is loaded again and read,
+    // now, or when PostPane next asks. Nothing reads any other again.
+    if (message.cut && watched.has(message.conversation)) {
+      goneOn(message).catch(() => {});
+      again(message.conversation);
+      return;
+    }
+    // Answered, they are in the conversation: in the box, they would be his.
+    if (message.phase === "complete")
+      dropWords(message.conversation, message.promptId, !message.reread);
     // Which tab told it: a beginning whose prompt is not known yet is ended
     // only by the same tab's end (#507 review round 5, P1-04).
     post({ ...message, tab: tabId });
@@ -2269,8 +2369,24 @@ chrome.runtime.onMessage.addListener((message, sender) => {
         pageMessageId: message.messageId ?? null,
         pageChars: (message.reply ?? "").length,
       });
-  }
+  } else if (message.type === "stale" && watched.has(message.conversation))
+    // Words PostPane sent are back in the box: what the page shows is not
+    // to be gone by (#669).
+    again(message.conversation);
 });
+
+/** Reads `conversation` again, not asked by PostPane to: one read at a
+ * time, however many signs the page gives of having been cut off. */
+const rereading = new Set();
+async function again(conversation) {
+  if (rereading.has(conversation)) return;
+  rereading.add(conversation);
+  try {
+    await using(conversation, () => reread(conversation));
+  } finally {
+    rereading.delete(conversation);
+  }
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   pages.delete(tabId);

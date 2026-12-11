@@ -34,7 +34,47 @@
     : wasStreaming
       ? null
       : (page.lastReply(document)?.messageId ?? null);
+  // How long that reply was as told: the same one written on since, its end
+  // seen again, is told again, whole (#669).
+  let reportedChars = kept ? (kept.reportedChars ?? Infinity) : shownChars();
   let expecting = wasStreaming || !!kept?.expecting;
+  // This page is not to be gone by until it is loaded again (#669): it says
+  // itself that it was cut off; or the machine slept or the network went
+  // while an answer was on its way, and what it shows may be the half it
+  // got; or words it sent came back to the box. 2026-12-11 an answer cut
+  // off by a closed lid was told as done.
+  let stale = !!kept?.stale;
+  let alarmed = false;
+  // The words PostPane last sent here, till they are answered, and whether
+  // the box was seen without them since: only then are they back in it.
+  let sentWords = kept?.sentWords ?? null;
+  let gone = !!kept?.gone;
+  // Words are on their way: going in, or send pressed a moment ago, seen to
+  // begin or not, and not answered. Loaded again then, the page could take
+  // its request with it. Shared with a copy put in as they go: the one that
+  // sends them still says how that came out.
+  const ON_ITS_WAY = 30000;
+  // Over a copy from before that shared nothing: there may be some, and
+  // Changhao may be at the page.
+  const since = kept ? Date.now() : 0;
+  const way = (globalThis.PostPaneWay ??= { going: 0, at: since, used: since });
+  const onTheWay = () =>
+    way.going > 0 || (!stale && Date.now() - way.at < ON_ITS_WAY);
+  // Changhao at the page just now: it is not loaded again under his hands.
+  const IN_USE = 60000;
+  const using = (event) => {
+    if (event.isTrusted) way.used = Date.now();
+  };
+  const HANDS = ["pointerdown", "keydown", "wheel"];
+  for (const name of HANDS)
+    window.addEventListener(name, using, { capture: true, passive: true });
+  const inUse = () =>
+    document.visibilityState !== "hidden" && Date.now() - way.used < IN_USE;
+  // A page in the background runs its timers once a minute at least; a
+  // longer silence is the machine asleep, or the page frozen.
+  const BEAT = 20000;
+  const SLEPT = 90000;
+  let beaten = Date.now();
   // The newest prompt known to be answered here (#507 review round 5,
   // P1-04): an answer begins before its prompt is drawn, and the newest
   // prompt on the page is then the one before, answered already. A
@@ -57,6 +97,21 @@
   let begun = null;
   let begunAt = 0;
   let timer = null;
+
+  function shownChars() {
+    return page.lastReply(document)?.markdown.length ?? 0;
+  }
+
+  /** The way to ChatGPT was lost for a while. */
+  function lost() {
+    if (wasStreaming || expecting || way.going || way.at) stale = true;
+  }
+  function beat() {
+    const now = Date.now();
+    if (now - beaten > SLEPT) lost();
+    beaten = now;
+  }
+  const beating = setInterval(beat, BEAT);
 
   function answeredPrompt() {
     return page.answered(document) ? page.lastPromptId(document) : null;
@@ -95,7 +150,10 @@
   function tellComplete(reply, extra = {}) {
     const prompt = page.lastPrompt(document);
     reported = reply.messageId;
+    reportedChars = reply.markdown.length;
     expecting = false;
+    sentWords = null;
+    way.at = 0;
     done = page.lastPromptId(document) ?? done;
     tell({
       type: "turn",
@@ -109,6 +167,8 @@
       promptId: page.lastPromptId(document),
       reply: reply.markdown,
       messageId: reply.messageId ?? null,
+      // Maybe only the half the page got before it was cut off (#669).
+      ...(stale && { cut: true }),
       // When the turn it ends began, as told here (#542 round 7): its
       // prompt's, not when this is heard.
       ...(begunAt && begun === page.lastPromptId(document) && { begunAt }),
@@ -174,6 +234,7 @@
 
   function settle() {
     if (stopped) return;
+    beat();
     const now = page.conversationId(location.href);
     const streaming = page.streaming(document);
     if (now !== conversation) {
@@ -186,9 +247,26 @@
     }
     if (streaming) expecting = true;
     if (!expecting && !streaming) {
-      reported = page.lastReply(document)?.messageId ?? reported;
+      const id = page.lastReply(document)?.messageId ?? reported;
+      if (id !== reported) reportedChars = shownChars();
+      reported = id;
       done = answeredPrompt() ?? done;
     }
+    // Written from here on as the page sees it.
+    if (streaming && !wasStreaming) stale = false;
+    // Cut off, as the page says; or words drawn as a prompt as send was
+    // pressed are back in the box: ChatGPT never had them, or never said so
+    // (#669). Told once: PostPane's page is loaded again to see.
+    const held = page.holdsOwn(document, sentWords);
+    if (!held) gone = true;
+    const back = !streaming && gone && held;
+    // Broken off as it wrote: no answer either, whatever stands there.
+    const ended = (wasStreaming || expecting) && page.broke(document);
+    const cut = !streaming && (page.cutOff(document) || ended);
+    if (back) sentWords = null;
+    if (back || cut) stale = true;
+    if (back || (cut && !alarmed)) tell({ type: "stale", conversation: now });
+    alarmed = cut;
     if (streaming && !wasStreaming) tellStart();
     // Its prompt drawn after the answer began: the beginning is told again,
     // naming it, so its own end is the one that ends it.
@@ -205,6 +283,7 @@
     if (!streaming && wasStreaming) watchStop(begun);
     if (!streaming && (wasStreaming || fresh)) {
       const seen = page.lastReply(document)?.markdown;
+      const ended = wasStreaming;
       // The last chunk may still be rendering when the stop button goes away.
       setTimeout(() => {
         if (page.streaming(document)) return;
@@ -216,7 +295,10 @@
           return;
         }
         const reply = page.lastReply(document);
-        if (!reply || (reply.messageId && reply.messageId === reported)) return;
+        if (!reply) return;
+        // Told already, unless it was written on since.
+        const again = !!reply.messageId && reply.messageId === reported;
+        if (again && !(ended && reply.markdown.length > reportedChars)) return;
         // An empty reply is ChatGPT's placeholder, and one that changed since
         // is still being written: the answer fills the same message id, so
         // reporting either now would lose it. A later change samples again.
@@ -232,12 +314,13 @@
 
   // Sample at most every 400 ms while the page changes, never postponing: a
   // streaming page changes without pause, and a background tab's timers are slow.
-  const observer = new MutationObserver(() => {
+  const soon = () => {
     timer ??= setTimeout(() => {
       timer = null;
       settle();
     }, 400);
-  });
+  };
+  const observer = new MutationObserver(soon);
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
@@ -260,14 +343,32 @@
   document.addEventListener("visibilitychange", hidden);
   window.addEventListener("pagehide", left);
   window.addEventListener("pageshow", back);
+  window.addEventListener("offline", lost);
 
   /** Whether this page shows `conversation`, writes nothing and holds no
    * words of Changhao's in hand: loading it again or closing it loses
-   * nothing (#509 round 1 P1-03, #542). */
-  const idleFor = (conversation) =>
+   * nothing (#509 round 1 P1-03, #542). `own`: the words PostPane last sent
+   * there, which in the box are not his (#669). */
+  const idleFor = ({ conversation, own }) =>
     page.conversationId(location.href) === conversation &&
     !page.streaming(document) &&
-    !page.drafting(document);
+    !onTheWay() &&
+    !page.drafting(document, own ?? sentWords);
+
+  /** Whether ChatGPT can be reached now: loaded again without it, the page
+   * would be lost to an error page no script runs in (#669). Any answer
+   * will do; nothing of the sign-in goes with the question. */
+  const reachable = () =>
+    fetch(`${location.origin}/`, {
+      method: "HEAD",
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    }).then(
+      () => true,
+      () => false,
+    );
   function onCommand(command, _sender, reply) {
     if (command.op === "submit") {
       // Words for a conversation go into no other (#507 review P1-03): the
@@ -282,13 +383,25 @@
         return false;
       }
       const shows = bound ? () => here() === command.conversation : undefined;
-      page.submit(document, command.text, command.until, shows).then(
+      way.going++;
+      const { text, until, own } = command;
+      page.submit(document, text, until, shows, own).then(
         (result) => {
-          if (result.ok) expecting = true;
+          way.going--;
+          if (result.ok || result.pressed !== false) way.at = Date.now();
+          if (result.ok) {
+            expecting = true;
+            sentWords = command.text;
+            gone = !page.holdsOwn(document, sentWords);
+            soon();
+          }
           reply(result);
         },
-        (error) =>
-          reply({ ok: false, reason: "send-failed", detail: String(error) }),
+        (error) => {
+          way.going--;
+          way.at = Date.now();
+          reply({ ok: false, reason: "send-failed", detail: String(error) });
+        },
       );
       return true;
     }
@@ -313,7 +426,30 @@
       // What of the page PostPane cannot find (#548): read again, the
       // conversation holds its words.
       const shape = page.shape(document, true);
-      const missing = shape.length ? { missing: shape } : {};
+      const shown = shape.length ? { missing: shape } : {};
+      // The newest prompt, when the page is at the conversation's end: an
+      // earlier one of PostPane's says its last words are not there (#669).
+      const newest = page.behind(document) ? null : page.lastPromptId(document);
+      if (newest) shown.promptId = newest;
+      if (page.cutOff(document)) stale = true;
+      if (stale && !page.streaming(document)) {
+        reply({
+          ok: true,
+          streaming: false,
+          told: false,
+          loaded,
+          stale,
+          // Broken off as well: that counts when it cannot be loaded again.
+          ...(page.broke(document) && { failed: true }),
+          ...shown,
+        });
+        return false;
+      }
+      // Loaded so: ChatGPT itself gave this answer up (#669).
+      if (!page.streaming(document) && page.broke(document)) {
+        reply({ ok: true, streaming: false, told: false, failed: true });
+        return false;
+      }
       if (!ready() || !seen?.markdown.trim()) {
         // Answered, but the answer is only in the hidden copy (#410): scroll
         // to it, so it is drawn by the next ask. A tab in the background is
@@ -326,7 +462,7 @@
           told: false,
           loaded,
           ...(undrawn && { undrawn }),
-          ...missing,
+          ...shown,
         });
         return false;
       }
@@ -343,7 +479,7 @@
           told: false,
           loaded: away,
           ...(away && { undrawn: true }),
-          ...missing,
+          ...shown,
         });
         return false;
       }
@@ -359,7 +495,7 @@
           streaming: page.streaming(document),
           told,
           loaded,
-          ...missing,
+          ...shown,
         });
       }, 600);
       return true;
@@ -419,17 +555,24 @@
       return false;
     }
     // Loads this page again to look (#509 round 1 P1-03), only when it is
-    // idle: told and done in one go, so nothing starts between the two.
+    // idle and ChatGPT can be reached: told and done in one go, so nothing
+    // starts between the two.
     if (command.op === "reload") {
-      const idle = idleFor(command.conversation);
-      reply(idle);
-      if (idle) location.reload();
-      return false;
+      if (inUse() || !idleFor(command)) {
+        reply(false);
+        return false;
+      }
+      reachable().then((there) => {
+        const idle = there && !stopped && !inUse() && idleFor(command);
+        reply(idle);
+        if (idle) location.reload();
+      });
+      return true;
     }
     // Whether an ended relay's tab may be closed (#542); the extension
     // closes it, and nothing is done to the page here.
     if (command.op === "closable") {
-      reply(idleFor(command.conversation));
+      reply(idleFor(command));
       return false;
     }
     // The daily self-check (#544-6): what of the page PostPane cannot find,
@@ -463,15 +606,27 @@
     stopped = true;
     observer.disconnect();
     clearTimeout(timer);
+    clearInterval(beating);
     document.removeEventListener("visibilitychange", hidden);
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
+    window.removeEventListener("offline", lost);
+    for (const name of HANDS)
+      window.removeEventListener(name, using, { capture: true });
     try {
       chrome.runtime.onMessage.removeListener(onCommand);
     } catch {
       // Cut off from the extension: nothing left to remove.
     }
-    return { reported, expecting, done };
+    return {
+      reported,
+      reportedChars,
+      expecting,
+      done,
+      stale,
+      sentWords,
+      gone,
+    };
   }
   globalThis.PostPaneContentStop = stop;
 

@@ -14,6 +14,14 @@
     // ChatGPT's own button that brings the conversation's end back (#544).
     toEnd:
       'button[class*="scroll-to-bottom"], button[aria-label="滚动到底部"], button[aria-label="Scroll to bottom"]',
+    // 「连接已中断，正在等待完整答复」, under a turn the page was cut off in
+    // (#669, seen 2026-12-11): it stays till the page is loaded again.
+    cutOff: ".text-chatgpt-recovery",
+    // 「出了点问题，请重试」, in the turn ChatGPT broke off (#669).
+    turn: "[data-content-search-turn-key]",
+    broke: '[role="alert"]',
+    // What is attached beside the words in the composer (#669).
+    files: "[data-composer-attachments] > *",
     skip: ".sr-only, button, svg, [role=status], h4[data-conversation-role]",
     // Each message's ids, the prompt's last (#410).
     ids: "[data-chatgpt-search-message-ids]",
@@ -46,6 +54,17 @@
         button.matches('[data-testid="stop-button"]') ||
         STOP_LABELS.includes(button.getAttribute("aria-label")),
     );
+  }
+
+  /** Whether the page says its connection was cut off: the answer it shows
+   * may be the half it got, and a prompt it shows may never have gone. */
+  const cutOff = (doc) => !!doc.querySelector(SEL.cutOff);
+
+  /** Whether ChatGPT broke off the newest turn with an error: what it wrote
+   * till then is no answer, and nothing more comes of it. */
+  function broke(doc) {
+    const turn = newestPrompt(doc)?.node.closest(SEL.turn);
+    return !!turn?.querySelector(SEL.broke);
   }
 
   function title(doc) {
@@ -200,8 +219,10 @@
    * empty, which is a file or image waiting beside it (as `submit` reads it,
    * #429), whatever ChatGPT draws it as; or a prompt being edited, in a
    * textarea or an editable box of its turn. Loading the page again would
-   * lose it. */
-  function drafting(doc) {
+   * lose it. PostPane's own words, `own`, left in the box just as they were
+   * put there (they came back, unsent, #669) are not his: they light send
+   * as well. Not with a file beside them, which is. */
+  function drafting(doc, own) {
     const box = doc.querySelector(SEL.composer);
     const editing = ["textarea", '[contenteditable="true"]']
       .flatMap((field) => [
@@ -209,10 +230,30 @@
         `[data-message-author-role] ${field}`,
       ])
       .join(", ");
+    const held = !!(box && bare(box.textContent)) || !!sendReady(doc);
+    const ours = holdsOwn(doc, own) && !doc.querySelector(SEL.files);
+    return (held && !ours) || !!doc.querySelector(editing);
+  }
+
+  /** Whether all the composer holds is PostPane's: one of `own`, the words it
+   * put in here, spaces aside; whole, or its beginning with the line naming
+   * its request whole (named to the millisecond). One rule wherever words in
+   * the box are taken for PostPane's (#669): words alike, or beginning as
+   * PostPane's do, are no proof (#507 round 4, P2-03), and are Changhao's. */
+  function holdsOwn(doc, own) {
+    const box = doc.querySelector(SEL.composer);
+    const held = box ? bare(box.textContent) : "";
     return (
-      !!(box && bare(box.textContent)) ||
-      !!sendReady(doc) ||
-      !!doc.querySelector(editing)
+      !!held &&
+      [own ?? []]
+        .flat()
+        .some(
+          (text) =>
+            held === bare(text) ||
+            (named(text) &&
+              held.startsWith(bare(text.split("\n", 1)[0])) &&
+              bare(text).startsWith(held)),
+        )
     );
   }
 
@@ -547,8 +588,16 @@
    * one. What these put in the box by then is taken out again (`takeBack`,
    * review P2-03), so the person does not send it there by hand; `left`
    * when words stay in it that are not known to be these. Out of time in
-   * the conversation they are for, the box stays as it is. */
-  async function submit(doc, text, until = Infinity, shows = () => true) {
+   * the conversation they are for, the box stays as it is. `own`: the words
+   * PostPane put in here before, which may be emptied out; any others in the
+   * box are Changhao's, and then nothing is put in (#669). */
+  async function submit(
+    doc,
+    text,
+    until = Infinity,
+    shows = () => true,
+    own = [],
+  ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
     const timely = () => {
@@ -566,7 +615,7 @@
     };
     try {
       timely();
-      return await press(doc, text, wait, timely, put, shows);
+      return await press(doc, text, wait, timely, put, shows, own);
     } catch (error) {
       if (error !== LATE && error !== ELSEWHERE) throw error;
       // Out of time, the page may show another conversation as well.
@@ -583,37 +632,42 @@
 
   /** Empties the composer of words `submit` put in it for a conversation
    * the page no longer shows (#507 review P2-03): only when all it holds is
-   * `text`, whole or its beginning, and that holds its first line naming
-   * its request whole. Words alike are not proof they are these (round 4
-   * review P2-03): a draft of the other conversation's may begin as they
-   * do, but not with a request of PostPane's, named to the millisecond.
-   * Anything else stays. Whether words stay. */
+   * `text`, as `holdsOwn` tells, and it names its request. Anything else
+   * stays. Whether words stay. */
   function takeBack(doc, text) {
     const box = doc.querySelector(SEL.composer);
     const held = box ? bare(box.textContent) : "";
     if (!held) return false;
-    const named = bare(text.split("\n", 1)[0]);
-    const ours =
-      named.startsWith(bare(OWN)) &&
-      held.startsWith(named) &&
-      bare(text).startsWith(held);
-    if (!ours) return true;
+    if (!named(text) || !holdsOwn(doc, text)) return true;
     box.focus();
     doc.execCommand("selectAll", false);
     doc.execCommand("delete", false);
     return !!bare(box.textContent);
   }
 
-  async function press(doc, text, wait, timely, put = {}, shows = () => true) {
+  async function press(
+    doc,
+    text,
+    wait,
+    timely,
+    put = {},
+    shows = () => true,
+    own = [],
+  ) {
     if (streaming(doc)) return unsent("busy");
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
     if (!box) return unsent("no-composer");
     timely();
     box.focus();
-    // A draft ChatGPT kept (an earlier turn's words) would go out in front of
-    // these (#410): the box is emptied first, and send is waited off, so the
-    // button the draft lit is not taken for these words'.
-    if (bare(box.textContent)) {
+    // PostPane's words of an earlier turn, which ChatGPT kept, would go out in
+    // front of these (#410): the box is emptied first, and send is waited
+    // off, so the button they lit is not taken for these words'. Any other
+    // words there are Changhao's: they stay, and these do not go (#669).
+    const held = bare(box.textContent);
+    const ours = () =>
+      holdsOwn(doc, [own, text].flat()) && !doc.querySelector(SEL.files);
+    if (held && !ours()) return unsent("draft");
+    if (held) {
       timely();
       doc.execCommand("selectAll", false);
       timely();
@@ -627,11 +681,11 @@
     // Pasted, the box holds the words as typed: spaces aside, the very same
     // ones (#435 review P1-01). Typed in when paste is not taken, a few
     // characters either way (`holds`).
-    let held = () => bare(box.textContent) === bare(text);
+    let holding = () => bare(box.textContent) === bare(text);
     put.begun = true;
     const pasted = await paste(doc, box, text, wait, timely);
     let button = pasted
-      ? await wait(() => held() && sendReady(doc), 3000)
+      ? await wait(() => holding() && sendReady(doc), 3000)
       : null;
     if (!button) {
       // Send lit with the words not in the box: something else is in the
@@ -642,11 +696,11 @@
       doc.execCommand("selectAll", false);
       timely();
       doc.execCommand("insertText", false, text);
-      held = () => holds(box, text);
+      holding = () => holds(box, text);
       button = await wait(() => sendReady(doc), 5000);
     }
     if (!button) return unsent("send-failed");
-    if (!held()) return unsent("composer-mismatch");
+    if (!holding()) return unsent("composer-mismatch");
     // An answer begun since the words started going in (review P1-04): a
     // page just loaded may not have drawn yet that one is being written.
     if (streaming(doc)) return unsent("busy");
@@ -903,6 +957,8 @@
     snapshot,
     conversationId,
     streaming,
+    cutOff,
+    broke,
     title,
     lastReply,
     lastPrompt,
@@ -913,6 +969,7 @@
     opened,
     begins,
     drafting,
+    holdsOwn,
     reveal,
     behind,
     markdown,

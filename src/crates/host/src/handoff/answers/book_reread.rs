@@ -5,6 +5,9 @@ use super::super::{Book, Handoff, Phase, Step, StepKind, REPLY_WAIT_MS};
 use agent_hud_runtime::l10n;
 use serde::{Deserialize, Serialize};
 
+#[path = "book_waited.rs"]
+mod waited;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reading {
@@ -18,6 +21,15 @@ pub struct Reading {
     /// 这一阶段最近一次读到什么：等到头时按它说为什么读不到（#544）。
     #[serde(default)]
     pub seen: Seen,
+    /// 读到页面断过线、没能重新加载（#669）。单独一项不进 `seen`：旧版读不出新取值。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    /// ChatGPT 这一轮自己出错停下了（`failed`，#669）：不等满时限就停，也不再读。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// 读到页面还没打开，或这一轮还没有回答也没在写（`unopened`、`unloaded`，PP670-P1-08）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unready: bool,
 }
 
 /// 最近一次读的结果里，说得出「读不到」原因的几种；其余都是 `Other`。
@@ -32,6 +44,11 @@ pub enum Seen {
     Unreachable,
     /// Chrome 插件没连上，读不了（驿窗自己记）。
     Disconnected,
+    /// 页面断过线、没能重新加载（`Reading::stale`）：只用来说，不落盘。
+    #[serde(skip)]
+    Stale,
+    #[serde(skip)]
+    Unready,
 }
 
 impl Seen {
@@ -58,6 +75,8 @@ pub enum Waited {
     Unread(Seen),
     Quiet,
     TooLong,
+    /// 这一轮 ChatGPT 自己出错、没写完（#669）。
+    Failed,
 }
 
 impl Handoff {
@@ -71,6 +90,13 @@ impl Handoff {
     /// 写了 54 分钟，30 分钟时被当成没回信）。通知在停下的同一拍里按停下时刻再判一次
     /// （`Desk::tell` 先 `late` 后 `untold`），说法和停因一致。
     pub fn wait_over(&self, now: i64) -> Option<Waited> {
+        let read = &self.gate.rereading;
+        if read.failed && read.epoch == self.phase_at {
+            return Some(Waited::Failed);
+        }
+        if let Some(over) = self.since_back(now) {
+            return over;
+        }
         let waited = now - self.phase_at;
         if waited <= REPLY_WAIT_MS {
             return None;
@@ -79,14 +105,12 @@ impl Handoff {
             return Some(Waited::TooLong);
         }
         match self.writing_at() {
-            None => Some(match self.gate.rereading {
-                read if read.epoch == self.phase_at && read.seen != Seen::Other => {
-                    Waited::Unread(read.seen)
-                }
-                _ => Waited::Silent,
-            }),
+            None => {
+                let unread = read.unread().filter(|_| read.epoch == self.phase_at);
+                Some(unread.map_or(Waited::Silent, Waited::Unread))
+            }
             Some(at) if now - at <= WRITING_FRESH_MS => None,
-            Some(_) => Some(Waited::Quiet),
+            Some(_) => Some(read.unread().map_or(Waited::Quiet, Waited::Unread)),
         }
     }
     /// 等到头了的停下说法（`no_answer`：一直没写的那种）。
@@ -98,6 +122,8 @@ impl Handoff {
                 match seen {
                     Seen::Closed => "The ChatGPT tab of this conversation was closed; left to you",
                     Seen::Disconnected => "The Chrome extension is not connected; left to you",
+                    Seen::Stale => "The ChatGPT tab lost its connection midway and could not be loaded again; left to you",
+                    Seen::Unready => "PostPane cannot read this answer in the ChatGPT tab (not open yet, or no answer there and none being written); left to you",
                     _ => "The ChatGPT tab does not answer (signed out or an error page?); left to you",
                 },
             ),
@@ -109,6 +135,7 @@ impl Handoff {
                 &format!("{}，自动往返停下，交还常浩", Waited::TooLong.why()),
                 "ChatGPT has been writing for 2 hours and has not finished; left to you",
             ),
+            Waited::Failed => waited::failed_out(),
         })
     }
 }
@@ -117,6 +144,9 @@ impl Waited {
     /// 读不到时，常浩怎样能把回信收回来（发给会话的通知里说）。
     pub fn hint(self) -> &'static str {
         match self {
+            Waited::Unread(Seen::Stale) => waited::STALE_HINT,
+            Waited::Unread(Seen::Unready) => waited::UNREADY_HINT,
+            Waited::Failed => waited::FAILED_HINT,
             Waited::Unread(Seen::Closed) => "常浩重新打开那个 ChatGPT 对话，驿窗就能读到。",
             Waited::Unread(Seen::Disconnected) => {
                 "要先让 Chrome 插件重新连上驿窗（在 Chrome 扩展程序页重新加载驿窗插件）。"
@@ -129,6 +159,9 @@ impl Waited {
     /// 发给会话的那句开头（会话里只说中文）。
     pub fn why(self) -> String {
         match self {
+            Waited::Unread(Seen::Stale) => waited::STALE.to_owned(),
+            Waited::Unread(Seen::Unready) => waited::UNREADY.to_owned(),
+            Waited::Failed => waited::FAILED.to_owned(),
             Waited::Silent => format!("ChatGPT {} 分钟没回信", REPLY_WAIT_MS / 60_000),
             Waited::Unread(Seen::Closed) => {
                 "ChatGPT 那个会话的标签页已经关了，驿窗读不到回信".to_owned()
@@ -169,7 +202,7 @@ impl Book {
                 ..Default::default()
             };
         }
-        if read.stopped {
+        if read.stopped || read.failed {
             return (false, false);
         }
         let wait = AGAIN_MS << read.attempts.min(MISSES_MOST);
@@ -210,8 +243,8 @@ impl Book {
                     ..Default::default()
                 };
             }
-            changed |= read.seen != Seen::Disconnected;
-            read.seen = Seen::Disconnected;
+            changed |= read.seen != Seen::Disconnected || read.stale || read.unready;
+            (read.seen, read.stale, read.unready) = (Seen::Disconnected, false, false);
         }
         changed
     }
@@ -227,7 +260,10 @@ impl Book {
         if read.epoch != h.phase_at || read.stopped {
             return false;
         }
-        read.seen = Seen::of(outcome);
+        h.resumed_read(outcome, now);
+        let read = &mut h.gate.rereading;
+        read.saw(outcome);
+        let failed = std::mem::replace(&mut read.failed, outcome == Some("failed"));
         // An answer told and taken moved the phase on (checked above); one
         // told but not taken is an older round's and brings nothing (#539
         // round 4, 2026-11-26: read for twelve hours past the limit).
@@ -236,7 +272,10 @@ impl Book {
             read.attempts = 0;
             return true;
         }
-        if read.attempts >= READ_MOST {
+        if let Some(changed) = h.failed_read(failed, now) {
+            return changed;
+        }
+        if h.gate.rereading.attempts >= READ_MOST {
             return stop_reading(h, now);
         }
         false
@@ -303,6 +342,22 @@ mod tests {
         assert_eq!(untold[0].2, Trouble::NoAnswer(Waited::Quiet));
     }
 
+    // #669, 2026-12-12 00:29: Chrome was closed while ChatGPT wrote; the stop
+    // said it had gone quiet midway.
+    #[test]
+    fn quiet_for_a_reason_known_says_the_reason() {
+        let (mut book, id) = asked();
+        writing(&mut book, &id, 2 + 5 * MIN);
+        assert!(book.unread_while_off());
+        let late = 2 + 31 * MIN;
+        assert!(book.overdue(late, SILENT, "没人领"));
+        assert!(halt(&book).contains("not connected"), "{}", halt(&book));
+        assert_eq!(
+            book.untold(0)[0].2,
+            Trouble::NoAnswer(Waited::Unread(Seen::Disconnected))
+        );
+    }
+
     #[test]
     fn writing_on_and_on_stops_at_two_hours() {
         let (mut book, id) = asked();
@@ -351,6 +406,17 @@ mod tests {
         assert_eq!(read.seen, Seen::Closed);
         assert_eq!(Seen::of(Some("unreachable")), Seen::Unreachable);
         assert_eq!(Seen::of(Some("waiting")), Seen::Other);
+        // 旧版只认得这几种取值：断过线的另记一项，旧版读到时忽略（#669）。
+        let stale = Reading {
+            stale: true,
+            ..Reading::default()
+        };
+        let kept = serde_json::to_value(stale).unwrap();
+        assert_eq!(
+            (&kept["seen"], &kept["stale"]),
+            (&"other".into(), &true.into())
+        );
+        assert_eq!(stale.unread(), Some(Seen::Stale));
     }
 
     // A file written before the time was kept still reads.

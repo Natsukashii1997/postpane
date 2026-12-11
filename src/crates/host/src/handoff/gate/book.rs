@@ -8,10 +8,15 @@ use super::gate_io::{open_blockers, reviewed_commit, same_commit};
 use super::{exit, review_exit, Exit, Flaw, Handoff, Next, Review, Step, StepKind};
 use serde::{Deserialize, Serialize};
 
+#[path = "../answers/book_checked.rs"]
+mod checked;
 #[path = "../answers/book_reread.rs"]
 mod reading;
+#[path = "../answers/book_resumed.rs"]
+mod resumed;
 #[path = "book_writing.rs"]
 mod writing;
+pub use checked::Checked;
 pub use reading::{Reading, Waited};
 
 /// Reviews one leave of the person's gives, unless set otherwise.
@@ -60,6 +65,19 @@ pub struct Gate {
     /// and the last prompt whose end was heard (`book_writing.rs`). Of this run only.
     #[serde(skip)]
     pub writing: writing::Pen,
+    /// Its last words may not have gone in after all (`book_vanished.rs`,
+    /// #669). Of this run only: a read raises it again.
+    #[serde(skip)]
+    pub doubted: Option<super::vanished::Doubt>,
+    /// The check of the newest answer before it is mended (#669,
+    /// `book_checked.rs`). Of this run only: checked again after a restart.
+    #[serde(skip)]
+    pub check: Option<checked::Check>,
+    /// When it was last come back to after a while away (#669,
+    /// `book_resumed.rs`). Kept, so a start of the app does not begin its
+    /// three minutes again (review PP670-P1-06).
+    #[serde(default, skip_serializing_if = "resumed::Resumed::never")]
+    pub resumed: resumed::Resumed,
     /// 自动重读的进度：重启后保留次数、间隔和停读状态（#433）。
     #[serde(default)]
     pub rereading: Reading,
