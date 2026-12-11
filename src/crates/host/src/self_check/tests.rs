@@ -195,6 +195,30 @@ fn the_stops_of_the_past_day_are_gathered_from_the_log() {
 }
 
 #[test]
+fn the_stops_moved_aside_with_the_log_are_gathered_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path().join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    for (name, line) in [
+        (
+            "postpane.1.log",
+            "2026-11-29 23:00:00.000 +0800 PostPane stopped handoff h1a: 前一份里的",
+        ),
+        (
+            "postpane.log",
+            "2026-11-30 02:00:00.000 +0800 PostPane stopped handoff h1b: 现在这份里的",
+        ),
+    ] {
+        std::fs::write(logs.join(name), line).unwrap();
+    }
+    let found = super::checks::stops(temp.path(), at(30, 9, 0)).text;
+    assert!(
+        found.contains("2 处") && found.contains("前一份里的") && found.contains("现在这份里的"),
+        "{found}"
+    );
+}
+
+#[test]
 fn a_worktree_is_read_as_its_checkout() {
     let checkout = std::env::temp_dir().join("w").join("postpane");
     let worktree = checkout.join(".claude").join("worktrees").join("544-x");

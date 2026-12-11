@@ -3,7 +3,10 @@
 //! structure), and what PostPane stopped on its own in the past day
 //! (docs/接力规范.md 第 5 节). The versions are in `versions.rs`.
 use super::report::{self, Finding, STOPS};
-use agent_hud_runtime::chatgpt::{self as channel, Channel};
+use agent_hud_runtime::{
+    app_log,
+    chatgpt::{self as channel, Channel},
+};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde_json::Value;
 use std::{
@@ -139,10 +142,10 @@ fn keep_copy(data: &Path, date: &str, html: &str) -> Result<(), String> {
 }
 
 /// What PostPane stopped or gave up on by itself in the past day, from
-/// `postpane.log` (and the file it moved aside): listed, not judged.
+/// `postpane.log` (and the file it last moved aside): listed, not judged.
 pub(super) fn stops(data: &Path, now: DateTime<Local>) -> Finding {
-    let logs = data.join("logs");
-    let text: String = ["postpane.log.1", "postpane.log"]
+    let logs = data.join(app_log::FOLDER);
+    let text: String = [app_log::aside(1), app_log::FILE.to_owned()]
         .iter()
         .filter_map(|name| fs::read_to_string(logs.join(name)).ok())
         .collect::<Vec<_>>()

@@ -20,6 +20,7 @@ mod listening;
 pub(crate) use commands::focus;
 pub mod files;
 mod manifest;
+mod presence;
 mod self_check;
 mod sending;
 pub mod shadow;
@@ -31,6 +32,7 @@ pub use manifest::{
     install_manifest, manifest, manifest_directory, manifest_path, manifest_state, remove_manifest,
     transient,
 };
+use presence::{gone, hang_up};
 pub use sending::SendFailed;
 use sending::Unasked;
 use texts::refused;
@@ -149,6 +151,7 @@ struct Connection {
 #[derive(Default)]
 struct State {
     connection: Option<Connection>,
+    presence: presence::Presence,
     next: u64,
     hello: Value,
     last_seen: Option<i64>,
@@ -195,11 +198,13 @@ impl Shared {
         let mut state = self.lock();
         state.next += 1;
         let id = state.next;
-        if let Some(old) = state.connection.take() {
-            old.peer.close();
+        if state.presence.quitting {
+            peer.close(); // Let in just before the listener stopped.
+            return id;
         }
         // Requests asked of the old connection are not answered by this one.
-        state.pending.clear();
+        let replaced = hang_up(&mut state);
+        state.presence.came(now_ms(), replaced);
         state.connection = Some(Connection { id, peer });
         // What the one before said of itself is not this one's (#493).
         state.hello = Value::Null;
@@ -210,18 +215,11 @@ impl Shared {
     pub(crate) fn detach(&self, id: u64) {
         let mut state = self.lock();
         if state.connection.as_ref().is_some_and(|c| c.id == id) {
-            if let Some(old) = state.connection.take() {
-                old.peer.close();
-            }
-            state.pending.clear();
+            gone(&mut state);
         }
     }
     fn close(&self) {
-        let mut state = self.lock();
-        if let Some(old) = state.connection.take() {
-            old.peer.close();
-        }
-        state.pending.clear();
+        presence::quit(&mut self.lock());
     }
     pub(crate) fn inbound(&self, id: u64, message: Value) {
         let mut state = self.lock();
@@ -360,10 +358,7 @@ fn post_locked(state: &mut State, message: &Value) -> bool {
     if write_frame(&mut connection.peer, message, OUTBOUND_LIMIT).is_ok() {
         return true;
     }
-    if let Some(old) = state.connection.take() {
-        old.peer.close();
-    }
-    state.pending.clear();
+    gone(state);
     false
 }
 fn answer(state: &mut State, message: Value) {
