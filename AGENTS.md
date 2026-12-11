@@ -50,35 +50,6 @@ git config core.hooksPath scripts/hooks   # 装提交、推送前的必经检查
 
 安装：先退出正在运行的应用，再用 `ditto` 把打出的 `.app` 复制到 `/Applications`。
 
-## 结构
-
-```
-AGENTS.md            入口（本文件）
-.agents/skills/       项目内 skill（postpane-round）；.claude/skills/ 软链接到同一份
-CURRENT.md           当前状态与唯一下一步；每轮交接写在顶部
-NOTICE               来源与许可说明
-src/
-  apps/desktop/      React 工作区 + Tauri 外壳（src-tauri/）
-  apps/mcp/          给助手用的 MCP 服务
-  apps/chrome-extension/  接 chatgpt.com 的 Chrome 插件（ChatGPT 通道）
-  crates/            Rust：agents（每个客户端一个目录）、core、runtime、platform、host、hud、messaging（智能体互发消息）、l10n、engine（桥接程序 agent-hud-engine）
-  packages/          前端：app（设置、统计、会话窗口）、hud（侧栏）、ui、protocol、engine-client、vite-config
-  fixtures/          对照用测试数据
-  tooling/           构建入口与仓库检查脚本
-docs/
-  ROADMAP.md         需求与分阶段路线
-  agents/            Matt Pocock 技能读的约定：issue 看板、分流标签、领域文档
-  LESSONS.md         本项目的坑（排障、改脚本前先搜）
-  OPERATIONS.md      操作手册：交接写法、报告与验收
-  templates/handoff.md  交接一节的骨架
-  其余               上游技术文档（开发、接入约定、钩子、会话数据、平台构建等）
-scripts/
-  hooks/             提交、推送前钩子：只转发到 agent-kit 共用实现（git-hooks/）
-  hooks.json         本仓库的钩子设置：推送前跑哪些测试、规则检查扫哪些目录、依赖白名单
-  setup-worktree.sh  新 worktree 备环境（见「运行」）
-tests/               node:test 测试（协作骨架；project-rules 是只驿窗用的两条规则检查）
-```
-
 ## Agent skills
 
 开发流程用 Matt Pocock skills（`~/.agents/skills/`）：大活走 `to-spec` → `to-tickets` → `implement` / `tdd` → `code-review` → PR；小改（一张 issue、一天内做完）跳过 `to-spec`。Claude 用 `/技能名`，Codex 用 `$技能名`；这几个技能只在点名时加载，不会自动触发。
