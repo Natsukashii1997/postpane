@@ -10,10 +10,10 @@
 //!   a start it becomes `postpane.1.log`; `KEPT` older ones are kept.
 //! - A panic on any thread writes when, where, on which thread and the stack.
 use crate::os;
-use agent_hud_core::app_log::{stamp, stamp_of};
+use agent_hud_core::app_log::{line, stamp, stamp_of};
 use std::{
     fs,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::Path,
 };
 
@@ -116,12 +116,12 @@ pub fn start(demo: bool) {
                 .trim_end(),
         );
         // Not `eprintln!`: a write that fails must not panic inside a panic.
-        let _ = writeln!(io::stderr(), "{report}");
+        line(format_args!("{report}"));
     }));
     // On a terminal the lines stay on the terminal.
     if !io::stderr().is_terminal() {
         if let Err(error) = capture() {
-            eprintln!("The log file is unavailable: {error}");
+            line(format_args!("The log file is unavailable: {error}"));
         }
     }
     let executable = std::env::current_exe().ok();
@@ -129,7 +129,7 @@ pub fn start(demo: bool) {
         .as_deref()
         .and_then(|path| fs::metadata(path).ok()?.modified().ok())
         .map(|time| stamp_of(&chrono::DateTime::<chrono::Local>::from(time)));
-    eprintln!(
+    line(format_args!(
         "{}",
         header(
             &stamp(),
@@ -138,7 +138,7 @@ pub fn start(demo: bool) {
             &executable.map_or_else(|| "?".into(), |path| path.display().to_string()),
             built.as_deref().unwrap_or("?"),
         )
-    );
+    ));
     if std::env::var(SELF_TEST).as_deref() == Ok("1") {
         let thread = std::thread::Builder::new().name("postpane-selftest".into());
         if let Ok(thread) = thread.spawn(|| panic!("self-test: {SELF_TEST} asked for this panic")) {

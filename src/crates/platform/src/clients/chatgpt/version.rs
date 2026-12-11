@@ -85,15 +85,18 @@ fn note_to(reported: Option<&str>, wanted: &str) -> Option<String> {
 /// What the extension said of itself on connecting, kept for the status;
 /// a version that does not match is written to the app's log.
 pub(super) fn hello(message: &Value) -> Value {
-    let version = message["version"].as_str();
-    if matches!(fit(version), "older" | "newer") {
-        agent_hud_core::note!(
-            "The ChatGPT extension connected as {}; this app was built with {}",
-            version.unwrap_or("?"),
-            expected()
-        );
+    if let Some(line) = mismatch(message["version"].as_str()) {
+        agent_hud_core::note!("{line}");
     }
     json!({"version":message["version"],"extensionId":message["extensionId"]})
+}
+/// The line for a version that does not match.
+fn mismatch(version: Option<&str>) -> Option<String> {
+    let version = version.filter(|_| matches!(fit(version), "older" | "newer"))?;
+    Some(format!(
+        "The ChatGPT extension is version {version}; this app was built with {}",
+        expected()
+    ))
 }
 
 #[cfg(test)]
@@ -112,6 +115,20 @@ mod tests {
         assert!(expected()
             .split('.')
             .all(|part| part.parse::<u64>().is_ok()));
+    }
+
+    /// That it connected is said once, by `presence` (#676).
+    #[test]
+    fn a_version_that_does_not_match_is_said_without_another_connecting() {
+        assert_eq!(
+            mismatch(Some("0.0.1")),
+            Some(format!(
+                "The ChatGPT extension is version 0.0.1; this app was built with {}",
+                expected()
+            ))
+        );
+        assert_eq!(mismatch(Some(expected())), None);
+        assert_eq!(mismatch(None), None);
     }
 
     #[test]

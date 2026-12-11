@@ -198,6 +198,10 @@ impl Shared {
         let mut state = self.lock();
         state.next += 1;
         let id = state.next;
+        if state.presence.quitting {
+            peer.close(); // Let in just before the listener stopped.
+            return id;
+        }
         // Requests asked of the old connection are not answered by this one.
         let replaced = hang_up(&mut state);
         state.presence.came(now_ms(), replaced);
@@ -214,9 +218,8 @@ impl Shared {
             gone(&mut state);
         }
     }
-    /// PostPane quits: the extension did not go.
     fn close(&self) {
-        hang_up(&mut self.lock());
+        presence::quit(&mut self.lock());
     }
     pub(crate) fn inbound(&self, id: u64, message: Value) {
         let mut state = self.lock();

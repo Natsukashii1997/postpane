@@ -17,9 +17,15 @@ pub(super) fn gone(state: &mut State) {
     hang_up(state);
     state.presence.went(now_ms());
 }
+/// PostPane quits: the extension did not go, and no other is taken.
+pub(super) fn quit(state: &mut State) {
+    state.presence.quitting = true;
+    hang_up(state);
+}
 
 #[derive(Default)]
 pub(super) struct Presence {
+    pub quitting: bool,
     /// When it last came or went (ms); None before the first connection.
     since: Option<i64>,
     #[cfg(test)]

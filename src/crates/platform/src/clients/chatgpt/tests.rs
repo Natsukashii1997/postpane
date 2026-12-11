@@ -653,7 +653,13 @@ fn the_extension_is_gone_once_however_its_connection_ends() {
     shared.detach(third);
     assert_eq!(said(), ["connected", "gone"]);
     // PostPane quitting is not the extension going.
-    shared.attach(Box::new(Sink));
+    let last = shared.attach(Box::new(Sink));
     shared.close();
+    shared.detach(last);
     assert_eq!(said(), ["connected"]);
+    // One let in just as PostPane quits is turned away unsaid (#676).
+    let late = shared.attach(Box::new(Sink));
+    assert_eq!(shared.status()["connected"], false);
+    shared.detach(late);
+    assert!(said().is_empty());
 }
