@@ -712,11 +712,10 @@ pub(crate) fn insert_quota_sample(
     )
 }
 
+/// Run after every account reading that added a sample.
+const PRUNE_QUOTA_SAMPLES: &str = "DELETE FROM quota_sample WHERE observed_at_ms<?1";
 pub(crate) fn prune_quota_samples(db: &Connection, cutoff_ms: i64) -> rusqlite::Result<usize> {
-    db.execute(
-        "DELETE FROM quota_sample WHERE observed_at_ms<?1",
-        [cutoff_ms],
-    )
+    db.execute(PRUNE_QUOTA_SAMPLES, [cutoff_ms])
 }
 
 pub(crate) type Samples = HashMap<String, Vec<(i64, f64)>>;
@@ -2674,6 +2673,20 @@ mod retention_tests {
             (Some(4), Some(true))
         );
         assert!(reply_rate([(900, 30_000, 2), (300, 3_000, 2)]).is_none());
+    }
+
+    #[test]
+    fn pruning_seeks_the_old_quota_readings_without_reading_them_all() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database::schema(&db).unwrap();
+        let plan: String = db
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {PRUNE_QUOTA_SAMPLES}"),
+                [0],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.starts_with("SEARCH"), "{plan}");
     }
 
     #[test]

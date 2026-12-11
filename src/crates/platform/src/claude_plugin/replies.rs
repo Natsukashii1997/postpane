@@ -114,7 +114,7 @@ impl SessionReplies for ClaudeReplies {
         if source != agent_hud_agents::claude::AGENT.id {
             return Err(Unreachable::new(not_claude(), None));
         }
-        if self.channel.loaded(SystemTime::now()).contains(session) {
+        if self.channel.runs(session, SystemTime::now()) {
             Ok(())
         } else {
             Err(self.unreachable(session))

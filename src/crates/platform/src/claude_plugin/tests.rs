@@ -102,6 +102,44 @@ fn installed_from_follows_the_folder_claude_code_added_the_marketplace_from() {
 }
 
 #[test]
+fn one_sessions_own_check_in_says_whether_it_runs_the_plugin() {
+    let temp = tempfile::tempdir().unwrap();
+    let channel = ClaudeChannel::new(temp.path().to_path_buf());
+    let now = SystemTime::now();
+    let ended = "55555555-5555-4555-8555-555555555555";
+    assert!(!channel.runs(SESSION, now), "it never checked in");
+    check_in(&channel, SESSION, br#"{"at":1}"#);
+    check_in(&channel, ended, br#"{"ended":1}"#);
+    check_in(&channel, "bad name", br#"{"at":1}"#);
+    check_in(&channel, "torn", b"{");
+    // The same answer as the whole list gives of each.
+    for session in [SESSION, ended, "bad name", "torn", "absent"] {
+        assert_eq!(
+            channel.runs(session, now),
+            channel.loaded(now).contains(session),
+            "{session}"
+        );
+    }
+    assert!(channel.runs(SESSION, now));
+    let later = SystemTime::now() + CHECK_IN_LIFETIME + Duration::from_secs(1);
+    assert!(
+        !channel.runs(SESSION, later),
+        "a check-in older than 20 s does not count"
+    );
+    // The other sessions' check-ins are not read: a folder that cannot be
+    // listed still answers for the one asked about.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = channel.directory().join("sessions");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+        let (listed, asked) = (channel.loaded(now), channel.runs(SESSION, now));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(listed.is_empty() && asked);
+    }
+}
+
+#[test]
 fn a_session_runs_the_plugin_while_it_checks_in() {
     let temp = tempfile::tempdir().unwrap();
     let channel = ClaudeChannel::new(temp.path().to_path_buf());
