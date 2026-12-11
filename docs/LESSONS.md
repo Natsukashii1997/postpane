@@ -825,4 +825,4 @@
   - 误开进别人实例的页面要收掉：它的数据目录里 `DevToolsActivePort` 第一行是端口，`/json/list` 找到那一页，`/json/close/<id>` 只关那一页，再回读。
   - 两次同样的等待没结果就先验前提（全局第 5 节），这次的前提是「那个进程是常浩的浏览器」。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-671-idle-reads/`；`postpane.log` 2026-12-12 00:29:42 一行。
-- 升级：〔文档〕。浏览器不在时接力停因写成「ChatGPT 写到一半没了动静」是产品上的问题，记在 CURRENT.md #671 一节的范围外发现，没改。
+- 升级：〔文字〕未升级。浏览器不在时接力停因写成「ChatGPT 写到一半没了动静」是产品上的问题，记在 CURRENT.md #671 一节的范围外发现，没改。
