@@ -1,6 +1,9 @@
 use super::*;
 use agent_hud_core::replies::{AnswerFix, SessionReplies};
 
+#[cfg(unix)]
+mod unix;
+
 const SESSION: &str = "44444444-4444-4444-8444-444444444444";
 
 fn check_in(channel: &ClaudeChannel, session: &str, body: &[u8]) {
@@ -126,17 +129,6 @@ fn one_sessions_own_check_in_says_whether_it_runs_the_plugin() {
         !channel.runs(SESSION, later),
         "a check-in older than 20 s does not count"
     );
-    // The other sessions' check-ins are not read: a folder that cannot be
-    // listed still answers for the one asked about.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = channel.directory().join("sessions");
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
-        let (listed, asked) = (channel.loaded(now), channel.runs(SESSION, now));
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(listed.is_empty() && asked);
-    }
 }
 
 #[test]
