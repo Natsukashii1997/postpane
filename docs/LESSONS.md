@@ -814,3 +814,15 @@
 - 正确做法：在第三方页面上认「刚才那一条」，凭自己写进去的内容（带请求号的开头），不凭「和之前不同」；比之前把页面会改写的部分（反引号、代码围栏）两边都抹平。认不准就说不知道，留给下一道按文字比对，不交一个可能是错的编号。统计「某条退路有没有用到」之前，先查它前面那道给的值对不对：`promptIdKnown` 533 次全有编号，看着退路没人用，其实有 2 次编号是错的。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-10-544-prompt-proof/`（`evidence.md` 只摘编号和时间）。
 - 升级：〔机检〕已升级（2026-12-10，#544）：`content.test.mjs`「words sent are known by the prompt that names them」、`chromium.test.mjs` 自检开会话一段、`book_asked.rs` 同一张接力不收重复编号，都进必经检查 `check`。「没确认」单独有一句说明，不再混进「其他原因」。
+
+## L-102 看到有个「Google Chrome」进程就当常浩的浏览器在跑：那是别的项目起的无头 Chrome；`open -a` 还把网址开进了它（2026-12-12）
+
+- 现象：#671 送审时驿窗报「ChatGPT 插件没有连上」。`pgrep -x "Google Chrome"` 有一个进程，就断定浏览器在跑、是插件后台休眠了，等了 3 分钟，又用 `open -g -a "Google Chrome" https://chatgpt.com/` 想把插件叫醒，再等 2 分钟仍没连上。实际上常浩自己的 Chrome 在 00:02 之后已经退出，那个进程是 paios 用 `--headless=new --user-data-dir=<临时目录>` 起的，网址被开进了它。同一时间另一张接力（`h1a2655f290108`）00:29 被记成「ChatGPT 写到一半没了动静」，其实是浏览器不在。
+- 根因：只看进程名，没看启动参数。同一个 Chrome 应用可以同时跑几个实例（各用各的数据目录），`open -a` 把请求交给已经在跑的那一个，不管它是谁起的。
+- 正确做法：
+  - 判断常浩的 Chrome 在不在跑：`ps -axo pid,command | grep 'MacOS/Google Chrome'`，带 `--headless`、`--user-data-dir`、`--remote-debugging-port` 的不算。插件连没连上看有没有父进程是 Chrome 的 `agent-hud-engine`。
+  - 确实没在跑、又要用它时：`open -n -g -a "Google Chrome"` 另起一个默认配置的实例（`-n`），实测 4 秒后插件连上。
+  - 误开进别人实例的页面要收掉：它的数据目录里 `DevToolsActivePort` 第一行是端口，`/json/list` 找到那一页，`/json/close/<id>` 只关那一页，再回读。
+  - 两次同样的等待没结果就先验前提（全局第 5 节），这次的前提是「那个进程是常浩的浏览器」。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-671-idle-reads/`；`postpane.log` 2026-12-12 00:29:42 一行。
+- 升级：〔文字〕未升级。浏览器不在时接力停因写成「ChatGPT 写到一半没了动静」是产品上的问题，记在 CURRENT.md #671 一节的范围外发现，没改。

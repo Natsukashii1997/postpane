@@ -712,11 +712,10 @@ pub(crate) fn insert_quota_sample(
     )
 }
 
+/// Run after every account reading that added a sample.
+const PRUNE_QUOTA_SAMPLES: &str = "DELETE FROM quota_sample WHERE observed_at_ms<?1";
 pub(crate) fn prune_quota_samples(db: &Connection, cutoff_ms: i64) -> rusqlite::Result<usize> {
-    db.execute(
-        "DELETE FROM quota_sample WHERE observed_at_ms<?1",
-        [cutoff_ms],
-    )
+    db.execute(PRUNE_QUOTA_SAMPLES, [cutoff_ms])
 }
 
 pub(crate) type Samples = HashMap<String, Vec<(i64, f64)>>;
@@ -2674,5 +2673,41 @@ mod retention_tests {
             (Some(4), Some(true))
         );
         assert!(reply_rate([(900, 30_000, 2), (300, 3_000, 2)]).is_none());
+    }
+
+    #[test]
+    fn pruning_seeks_the_old_quota_readings_without_reading_them_all() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database::schema(&db).unwrap();
+        let plan: String = db
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {PRUNE_QUOTA_SAMPLES}"),
+                [0],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.starts_with("SEARCH"), "{plan}");
+    }
+
+    #[test]
+    fn pruning_drops_only_the_quota_readings_before_the_cutoff() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database::schema(&db).unwrap();
+        for (window, at) in [("a", 10), ("a", 20), ("b", 19), ("b", 30)] {
+            insert_quota_sample(&db, window, at, 50.0, None).unwrap();
+        }
+        assert_eq!(prune_quota_samples(&db, 20).unwrap(), 2);
+        let mut kept = db
+            .prepare("SELECT window_id,observed_at_ms FROM quota_sample")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .flatten()
+            .collect::<Vec<_>>();
+        kept.sort();
+        assert_eq!(kept, vec![("a".to_string(), 20), ("b".to_string(), 30)]);
+        assert_eq!(prune_quota_samples(&db, 20).unwrap(), 0);
     }
 }

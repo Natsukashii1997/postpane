@@ -1,6 +1,9 @@
 use super::*;
 use agent_hud_core::replies::{AnswerFix, SessionReplies};
 
+#[cfg(unix)]
+mod unix;
+
 const SESSION: &str = "44444444-4444-4444-8444-444444444444";
 
 fn check_in(channel: &ClaudeChannel, session: &str, body: &[u8]) {
@@ -99,6 +102,33 @@ fn installed_from_follows_the_folder_claude_code_added_the_marketplace_from() {
     assert!(!installed_from(&config, &ours));
     fs::remove_file(&markets).unwrap();
     assert!(!installed_from(&config, &ours));
+}
+
+#[test]
+fn one_sessions_own_check_in_says_whether_it_runs_the_plugin() {
+    let temp = tempfile::tempdir().unwrap();
+    let channel = ClaudeChannel::new(temp.path().join("channel"));
+    let now = SystemTime::now();
+    let ended = "55555555-5555-4555-8555-555555555555";
+    assert!(!channel.runs(SESSION, now), "it never checked in");
+    check_in(&channel, SESSION, br#"{"at":1}"#);
+    check_in(&channel, ended, br#"{"ended":1}"#);
+    check_in(&channel, "bad name", br#"{"at":1}"#);
+    check_in(&channel, "torn", b"{");
+    // The same answer as the whole list gives of each.
+    for session in [SESSION, ended, "bad name", "torn", "absent"] {
+        assert_eq!(
+            channel.runs(session, now),
+            channel.loaded(now).contains(session),
+            "{session}"
+        );
+    }
+    assert!(channel.runs(SESSION, now));
+    let later = SystemTime::now() + CHECK_IN_LIFETIME + Duration::from_secs(1);
+    assert!(
+        !channel.runs(SESSION, later),
+        "a check-in older than 20 s does not count"
+    );
 }
 
 #[test]

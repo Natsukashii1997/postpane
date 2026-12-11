@@ -1,4 +1,8 @@
 {
+  "src/crates/core/src/database/mod.rs": {
+    "max": 384,
+    "reason": "#671 额度样本按时间清理要走索引：quota_sample 建表处加一行 CREATE INDEX（383 → 384）；按表拆开另开单"
+  },
   "src/crates/host/src/handoff.rs": {
     "max": 1989,
     "reason": "#175 后台续接：主体已拆到 handoff/wake.rs，这里只剩 Lines 的三个方法声明与委托、auto_back 里会话已停的分支；拆分本文件原有代码另开单；7a 批 3 子模块按概念放进 gate/back/answers/sending/notice 目录，13 个 #[path] 声明各多一行（1984 → 1997）；2026-11-22 修 clippy 把 then/unwrap_or_else 改成 if/else 多 2 行，按函数拆见 #511；#509 送达未确认后去会话里找：Lines 加 find 的声明（2 行）、observe 加 found 一支（1 行），实现都在 handoff/sending/desk_finding.rs 和 book_finding.rs（1999 → 2001）；#526 点了停止、一个字没写出时页面报 stopped，observe 加一支只交给写作闸（含一行注释，2001 → 2006），实现在 gate/book_writing.rs；#598 送进常浩指定的已有对话：Rule 加一个字段、Lines 加 watch 声明、named 模块声明、start_ruled 两行、open 里按是否指定对话分两路、relay 一行取参数和两行答话（2006 → 2022，取指定对话单独一行，免得送话时还占着账本锁），实现都在 handoff/sending/desk_named.rs；#600 新接力接着送进同一审查链上次指定的对话：start_ruled 取一行（2022 → 2023），实现在 desk_named.rs 的 named_for；#604 思维评审按同一项目继承指定对话：named_for 多传 cwd，调用拆成两行（2023 → 2024）；#544-6 每日自检读 main 的提交，复用审核门读 PR 提交的 git ls-remote（带代理失败直连）：再导出 read_ref 一行（2024 → 2025）；#544 后台续接前先查本机 Claude Code 登录：Lines 加 wakeable 声明、转回时会话已停的分支没登录就排队（+17 行），纸飞机方向 Toss 挪到 handoff/toss.rs（-55 行）（2025 → 1989）"

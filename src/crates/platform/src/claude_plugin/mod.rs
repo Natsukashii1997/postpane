@@ -225,16 +225,22 @@ impl ClaudeChannel {
             .collect()
     }
 
+    /// Whether `session` runs the plugin now: what `loaded` says of it, read
+    /// from its own check-in alone. Asked of every question a snapshot shows.
+    pub fn runs(&self, session: &str, now: SystemTime) -> bool {
+        self.last_check_in(session)
+            .is_some_and(|at| now.duration_since(at).unwrap_or_default() < CHECK_IN_LIFETIME)
+    }
+
+    /// The file `session` checks in to; None for a name that is no file name.
+    fn check_in(&self, session: &str) -> Option<PathBuf> {
+        valid_name(session).then(|| self.directory.join(format!("sessions/{session}.json")))
+    }
+
     /// When `session` last checked in, however long ago; None when it never
     /// did or has ended.
     pub fn last_check_in(&self, session: &str) -> Option<SystemTime> {
-        if !valid_name(session) {
-            return None;
-        }
-        let path = self
-            .directory
-            .join("sessions")
-            .join(format!("{session}.json"));
+        let path = self.check_in(session)?;
         let metadata = fs::symlink_metadata(&path).ok()?;
         if !metadata.is_file() {
             return None;
@@ -260,15 +266,8 @@ impl ClaudeChannel {
     /// Whether `session` ran the plugin and then ended, as when Claude quits
     /// or restarts and stops every session it ran.
     pub fn ended(&self, session: &str) -> bool {
-        if !valid_name(session) {
-            return false;
-        }
-        let path = self
-            .directory
-            .join("sessions")
-            .join(format!("{session}.json"));
-        fs::read(&path)
-            .ok()
+        self.check_in(session)
+            .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|value| value.get("ended").is_some())
     }
@@ -405,7 +404,7 @@ impl ClaudeChannel {
         if !valid_name(session) {
             return Err(Refusal::InvalidInput("identity".into()));
         }
-        if loaded_only && !self.loaded(now).contains(session) {
+        if loaded_only && !self.runs(session, now) {
             return Err(Refusal::NotLoaded);
         }
         self.sweep(now);

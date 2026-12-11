@@ -5,7 +5,10 @@ pub mod transcript;
 use crate::Agent;
 use crate::Discovery;
 use crate::{Location, Source};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 static SOURCES: [Source; 1] = [Source {
     reads_as: "hermes",
@@ -297,9 +300,72 @@ impl Gateway {
     /// Its bot's Feishu activity since `since` (ms); none when its database
     /// cannot be read.
     pub fn activity(&self, since: i64) -> transcript::Activity {
-        crate::sqlite::ReadOnlyDatabase::open(&self.home.join("state.db"))
-            .and_then(|db| transcript::activity(&db.connection, since))
-            .unwrap_or_default()
+        let database = self.home.join("state.db");
+        remembered(&database, since, || {
+            crate::sqlite::ReadOnlyDatabase::open(&database)
+                .and_then(|db| transcript::activity(&db.connection, since))
+        })
+    }
+}
+
+/// When a file was last written and how long it is, as its folder lists it.
+type Listed = (SystemTime, u64);
+/// A `state.db` and the write-ahead log beside it, where there is one:
+/// Hermes writing changes one of the two.
+type Stamp = (Listed, Option<Listed>);
+
+/// None when a write could not be told by it: the database's own listing
+/// cannot be read, or the log is there and its listing cannot.
+fn stamp(database: &Path) -> Option<Stamp> {
+    let listed = |file: &Path| {
+        let metadata = std::fs::metadata(file)?;
+        Ok::<Listed, std::io::Error>((metadata.modified()?, metadata.len()))
+    };
+    let mut log = database.as_os_str().to_owned();
+    log.push("-wal");
+    let log = match listed(Path::new(&log)) {
+        Ok(log) => Some(log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    Some((listed(database).ok()?, log))
+}
+
+/// A file's clock can tick slower than two writes follow each other: its
+/// stamp is trusted only once it has been quiet this long.
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// `read`'s answer for `database` since `since`, read again only once the
+/// database changed: every snapshot asks, and the read goes through the
+/// whole text of each Feishu message. A read that failed is not kept, nor
+/// one of a database no write could be told by.
+fn remembered(
+    database: &Path,
+    since: i64,
+    read: impl FnOnce() -> rusqlite::Result<transcript::Activity>,
+) -> transcript::Activity {
+    type Kept = BTreeMap<PathBuf, (Stamp, i64, transcript::Activity)>;
+    static KEPT: Mutex<Kept> = Mutex::new(BTreeMap::new());
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    // Taken before the read: a write during it shows as a change next time.
+    let now = stamp(database);
+    let before = kept().get(database).copied();
+    if let Some((_, _, activity)) =
+        before.filter(|(at, from, _)| (Some(at), from) == (now.as_ref(), &since))
+    {
+        return activity;
+    }
+    let activity = read();
+    let quiet = |(written, _): Listed| written.elapsed().is_ok_and(|quiet| quiet >= SETTLED);
+    match (activity, now) {
+        (Ok(activity), Some(now)) if quiet(now.0) && now.1.is_none_or(quiet) => {
+            kept().insert(database.to_path_buf(), (now, since, activity));
+            activity
+        }
+        (activity, _) => {
+            kept().remove(database);
+            activity.unwrap_or_default()
+        }
     }
 }
 
@@ -604,5 +670,129 @@ mod gateway_tests {
             vec![("亚古兽", Some(Down::Feishu)), ("猛鬼兽", None)]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_database_hermes_left_alone_is_not_read_again() {
+        use std::time::{Duration, SystemTime};
+        use transcript::Activity;
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("state.db");
+        let log = home.path().join("state.db-wal");
+        let touch = |file: &Path, ago: u64| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(ago))
+                .unwrap();
+        };
+        let reads = std::cell::Cell::new(0);
+        let read = |since: i64, turns: Option<u32>| {
+            remembered(&database, since, || {
+                reads.set(reads.get() + 1);
+                turns
+                    .map(|turns| Activity {
+                        turns,
+                        last_reply: None,
+                    })
+                    .ok_or(rusqlite::Error::QueryReturnedNoRows)
+            })
+            .turns
+        };
+        // Written this instant: another write could follow within one tick
+        // of the file's clock, so nothing is kept yet.
+        touch(&database, 0);
+        assert_eq!((read(0, Some(1)), read(0, Some(2))), (1, 2));
+        // Quiet for a minute: read once, then kept.
+        touch(&database, 60);
+        assert_eq!((read(0, Some(3)), read(0, Some(4))), (3, 3));
+        assert_eq!(reads.get(), 3);
+        // Another moment to count from is another question.
+        assert_eq!((read(5, Some(5)), read(5, Some(6))), (5, 5));
+        // Hermes writing to the log beside the database reads again.
+        touch(&log, 30);
+        assert_eq!((read(5, Some(7)), read(5, Some(8))), (7, 7));
+        // So does the database itself changing.
+        touch(&database, 40);
+        assert_eq!((read(5, Some(9)), read(5, Some(10))), (9, 9));
+        // A read that failed is not kept, nor is what was kept before it.
+        touch(&database, 50);
+        assert_eq!((read(5, None), read(5, Some(11))), (0, 11));
+        assert_eq!(reads.get(), 8);
+    }
+
+    #[test]
+    fn nothing_is_kept_for_a_database_no_write_can_be_told_by() {
+        use transcript::Activity;
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("state.db");
+        let reads = std::cell::Cell::new(0);
+        let read = |turns: u32| {
+            remembered(&database, 0, || {
+                reads.set(reads.get() + 1);
+                Ok(Activity {
+                    turns,
+                    last_reply: None,
+                })
+            })
+            .turns
+        };
+        // No file to tell a write by, though the read answers: each asking reads.
+        assert_eq!(stamp(&database), None);
+        assert_eq!((read(1), read(2)), (1, 2));
+        // The database alone, quiet for a minute: told by, and kept.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let file = std::fs::File::create(&database).unwrap();
+        file.set_modified(old).unwrap();
+        assert_eq!(stamp(&database), Some(((old, 0), None)));
+        assert_eq!((read(3), read(4)), (3, 3));
+        assert_eq!(reads.get(), 3);
+    }
+
+    #[test]
+    fn a_gateways_activity_follows_what_hermes_writes() {
+        use transcript::Activity;
+        let home = tempfile::tempdir().unwrap();
+        let gateway = Gateway {
+            bot: Bot {
+                id: "default".into(),
+                name: "猛鬼兽".into(),
+            },
+            down: None,
+            down_since: None,
+            home: home.path().to_path_buf(),
+        };
+        // No database yet: nothing, and nothing stays once there is one.
+        assert_eq!(gateway.activity(100_000), Activity::default());
+        // Hermes keeps its database open and writes to the log beside it.
+        let db = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+             INSERT INTO sessions VALUES ('chat','feishu');
+             INSERT INTO messages (session_id,role,content,timestamp) VALUES ('chat','user','第一句',110);",
+        )
+        .unwrap();
+        let say = |role: &str, words: &str, at: i64| {
+            db.execute(
+                "INSERT INTO messages (session_id,role,content,timestamp) VALUES ('chat',?1,?2,?3)",
+                rusqlite::params![role, words, at],
+            )
+            .unwrap();
+        };
+        let turns = |turns, last_reply| Activity { turns, last_reply };
+        assert_eq!(gateway.activity(100_000), turns(1, None));
+        // Read again with nothing written: the same.
+        assert_eq!(gateway.activity(100_000), turns(1, None));
+        say("user", "第二句", 120);
+        assert_eq!(gateway.activity(100_000), turns(2, None));
+        say("assistant", "好的", 130);
+        assert_eq!(gateway.activity(100_000), turns(2, Some(130_000)));
+        // The day turning asks from a later moment.
+        assert_eq!(gateway.activity(115_000), turns(1, Some(130_000)));
+        assert_eq!(gateway.activity(100_000), turns(2, Some(130_000)));
     }
 }

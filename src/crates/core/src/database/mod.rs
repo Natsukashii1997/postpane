@@ -73,6 +73,7 @@ pub(crate) fn schema(db: &Connection) -> rusqlite::Result<()> {
             remaining REAL NOT NULL,
             PRIMARY KEY(window_id, observed_at_ms)
         );
+        CREATE INDEX IF NOT EXISTS quota_sample_observed ON quota_sample(observed_at_ms);
         CREATE TABLE IF NOT EXISTS usage_meter_event(
             contribution TEXT NOT NULL,
             event_key TEXT NOT NULL,

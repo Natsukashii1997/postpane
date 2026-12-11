@@ -47,7 +47,7 @@ impl ClaudeChannel {
                 "Claude plugins cannot submit slash commands".into(),
             ));
         }
-        if !self.loaded(now).contains(&request.session_id) {
+        if !self.0.runs(&request.session_id, now) {
             return Err(Failure::Unavailable(UNAVAILABLE_REASON.into()));
         }
         Ok(())
