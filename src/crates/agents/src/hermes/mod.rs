@@ -308,17 +308,27 @@ impl Gateway {
     }
 }
 
-/// A `state.db` and the write-ahead log beside it, as their folder lists
-/// them: Hermes writing changes one of the two.
-type Stamp = [Option<(SystemTime, u64)>; 2];
+/// When a file was last written and how long it is, as its folder lists it.
+type Listed = (SystemTime, u64);
+/// A `state.db` and the write-ahead log beside it, where there is one:
+/// Hermes writing changes one of the two.
+type Stamp = (Listed, Option<Listed>);
 
-fn stamp(database: &Path) -> Stamp {
+/// None when a write could not be told by it: the database's own listing
+/// cannot be read, or the log is there and its listing cannot.
+fn stamp(database: &Path) -> Option<Stamp> {
+    let listed = |file: &Path| {
+        let metadata = std::fs::metadata(file)?;
+        Ok::<Listed, std::io::Error>((metadata.modified()?, metadata.len()))
+    };
     let mut log = database.as_os_str().to_owned();
     log.push("-wal");
-    [database, Path::new(&log)].map(|file| {
-        let metadata = std::fs::metadata(file).ok()?;
-        Some((metadata.modified().ok()?, metadata.len()))
-    })
+    let log = match listed(Path::new(&log)) {
+        Ok(log) => Some(log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    Some((listed(database).ok()?, log))
 }
 
 /// A file's clock can tick slower than two writes follow each other: its
@@ -327,7 +337,8 @@ const SETTLED: Duration = Duration::from_secs(2);
 
 /// `read`'s answer for `database` since `since`, read again only once the
 /// database changed: every snapshot asks, and the read goes through the
-/// whole text of each Feishu message. A read that failed is not kept.
+/// whole text of each Feishu message. A read that failed is not kept, nor
+/// one of a database no write could be told by.
 fn remembered(
     database: &Path,
     since: i64,
@@ -339,22 +350,21 @@ fn remembered(
     // Taken before the read: a write during it shows as a change next time.
     let now = stamp(database);
     let before = kept().get(database).copied();
-    if let Some((_, _, activity)) = before.filter(|(at, from, _)| (at, from) == (&now, &since)) {
+    if let Some((_, _, activity)) =
+        before.filter(|(at, from, _)| (Some(at), from) == (now.as_ref(), &since))
+    {
         return activity;
     }
     let activity = read();
-    let settled = now
-        .iter()
-        .flatten()
-        .all(|(modified, _)| modified.elapsed().is_ok_and(|quiet| quiet >= SETTLED));
-    match activity {
-        Ok(activity) if settled => {
+    let quiet = |(written, _): Listed| written.elapsed().is_ok_and(|quiet| quiet >= SETTLED);
+    match (activity, now) {
+        (Ok(activity), Some(now)) if quiet(now.0) && now.1.is_none_or(quiet) => {
             kept().insert(database.to_path_buf(), (now, since, activity));
             activity
         }
-        other => {
+        (activity, _) => {
             kept().remove(database);
-            other.unwrap_or_default()
+            activity.unwrap_or_default()
         }
     }
 }
@@ -711,6 +721,34 @@ mod gateway_tests {
         touch(&database, 50);
         assert_eq!((read(5, None), read(5, Some(11))), (0, 11));
         assert_eq!(reads.get(), 8);
+    }
+
+    #[test]
+    fn nothing_is_kept_for_a_database_no_write_can_be_told_by() {
+        use transcript::Activity;
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("state.db");
+        let reads = std::cell::Cell::new(0);
+        let read = |turns: u32| {
+            remembered(&database, 0, || {
+                reads.set(reads.get() + 1);
+                Ok(Activity {
+                    turns,
+                    last_reply: None,
+                })
+            })
+            .turns
+        };
+        // No file to tell a write by, though the read answers: each asking reads.
+        assert_eq!(stamp(&database), None);
+        assert_eq!((read(1), read(2)), (1, 2));
+        // The database alone, quiet for a minute: told by, and kept.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let file = std::fs::File::create(&database).unwrap();
+        file.set_modified(old).unwrap();
+        assert_eq!(stamp(&database), Some(((old, 0), None)));
+        assert_eq!((read(3), read(4)), (3, 3));
+        assert_eq!(reads.get(), 3);
     }
 
     #[test]
