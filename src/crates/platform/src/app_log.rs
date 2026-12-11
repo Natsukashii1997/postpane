@@ -20,6 +20,10 @@ use std::{
 /// The folder, in the data folder, and the file the lines go to.
 pub const FOLDER: &str = "logs";
 pub const FILE: &str = "postpane.log";
+/// The name of the `number`th file set aside, the newest being 1.
+pub fn aside(number: u32) -> String {
+    format!("postpane.{number}.log")
+}
 /// The size past which a start sets the file aside.
 const LIMIT: u64 = 2 * 1024 * 1024;
 /// How many set-aside files are kept.
@@ -38,7 +42,7 @@ fn rotate(folder: &Path, limit: u64) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
-    let aside = |number: u32| folder.join(format!("postpane.{number}.log"));
+    let aside = |number: u32| folder.join(aside(number));
     for number in (1..=KEPT).rev() {
         let moved = match number == KEPT {
             true => fs::remove_file(aside(number)),

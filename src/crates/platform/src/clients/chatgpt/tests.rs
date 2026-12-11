@@ -608,3 +608,52 @@ fn a_new_connection_has_no_version_until_it_says_hello() {
     );
     assert_eq!(shared.status()["extensionVersion"], "0.2.5");
 }
+
+/// A connection whose writes fail, as Chrome's once it quit.
+struct Broken;
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Peer for Broken {
+    fn close(&self) {}
+}
+
+#[test]
+fn the_extension_is_gone_once_however_its_connection_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Shared::new(temp.path().join("data"));
+    // What was said since the last look, by its kind.
+    let said = || -> Vec<&str> {
+        let said = std::mem::take(&mut shared.lock().presence.said);
+        said.iter()
+            .map(|line| match line {
+                line if line.contains("in place of") => "replaced",
+                line if line.contains("is gone") => "gone",
+                _ => "connected",
+            })
+            .collect()
+    };
+    let first = shared.attach(Box::new(Sink));
+    assert_eq!(said(), ["connected"]);
+    // Another in its place: the first one's reader ending is no going.
+    let second = shared.attach(Box::new(Sink));
+    shared.detach(first);
+    assert_eq!(said(), ["replaced"]);
+    assert_eq!(shared.status()["connected"], true);
+    shared.detach(second);
+    assert_eq!(said(), ["gone"]);
+    assert_eq!(shared.status()["connected"], false);
+    // A failed write ends it; its reader stopping after that says nothing.
+    let third = shared.attach(Box::new(Broken));
+    shared.detach(third);
+    assert_eq!(said(), ["connected", "gone"]);
+    // PostPane quitting is not the extension going.
+    shared.attach(Box::new(Sink));
+    shared.close();
+    assert_eq!(said(), ["connected"]);
+}
