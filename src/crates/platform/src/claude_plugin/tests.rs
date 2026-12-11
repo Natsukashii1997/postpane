@@ -107,7 +107,7 @@ fn installed_from_follows_the_folder_claude_code_added_the_marketplace_from() {
 #[test]
 fn one_sessions_own_check_in_says_whether_it_runs_the_plugin() {
     let temp = tempfile::tempdir().unwrap();
-    let channel = ClaudeChannel::new(temp.path().to_path_buf());
+    let channel = ClaudeChannel::new(temp.path().join("channel"));
     let now = SystemTime::now();
     let ended = "55555555-5555-4555-8555-555555555555";
     assert!(!channel.runs(SESSION, now), "it never checked in");

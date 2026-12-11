@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 #[test]
 fn a_folder_that_cannot_be_listed_still_answers_for_one_session() {
     let temp = tempfile::tempdir().unwrap();
-    let channel = ClaudeChannel::new(temp.path().to_path_buf());
+    let channel = ClaudeChannel::new(temp.path().join("channel"));
     let now = SystemTime::now();
     check_in(&channel, SESSION, br#"{"at":1}"#);
     let folder = channel.directory().join("sessions");
