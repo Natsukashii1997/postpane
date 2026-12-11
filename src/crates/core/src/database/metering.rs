@@ -2675,4 +2675,26 @@ mod retention_tests {
         );
         assert!(reply_rate([(900, 30_000, 2), (300, 3_000, 2)]).is_none());
     }
+
+    #[test]
+    fn pruning_drops_only_the_quota_readings_before_the_cutoff() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database::schema(&db).unwrap();
+        for (window, at) in [("a", 10), ("a", 20), ("b", 19), ("b", 30)] {
+            insert_quota_sample(&db, window, at, 50.0, None).unwrap();
+        }
+        assert_eq!(prune_quota_samples(&db, 20).unwrap(), 2);
+        let mut kept = db
+            .prepare("SELECT window_id,observed_at_ms FROM quota_sample")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .flatten()
+            .collect::<Vec<_>>();
+        kept.sort();
+        assert_eq!(kept, vec![("a".to_string(), 20), ("b".to_string(), 30)]);
+        assert_eq!(prune_quota_samples(&db, 20).unwrap(), 0);
+    }
 }

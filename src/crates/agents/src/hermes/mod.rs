@@ -605,4 +605,49 @@ mod gateway_tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn a_gateways_activity_follows_what_hermes_writes() {
+        use transcript::Activity;
+        let home = tempfile::tempdir().unwrap();
+        let gateway = Gateway {
+            bot: Bot {
+                id: "default".into(),
+                name: "猛鬼兽".into(),
+            },
+            down: None,
+            down_since: None,
+            home: home.path().to_path_buf(),
+        };
+        // No database yet: nothing, and nothing stays once there is one.
+        assert_eq!(gateway.activity(100_000), Activity::default());
+        // Hermes keeps its database open and writes to the log beside it.
+        let db = rusqlite::Connection::open(home.path().join("state.db")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+             INSERT INTO sessions VALUES ('chat','feishu');
+             INSERT INTO messages (session_id,role,content,timestamp) VALUES ('chat','user','第一句',110);",
+        )
+        .unwrap();
+        let say = |role: &str, words: &str, at: i64| {
+            db.execute(
+                "INSERT INTO messages (session_id,role,content,timestamp) VALUES ('chat',?1,?2,?3)",
+                rusqlite::params![role, words, at],
+            )
+            .unwrap();
+        };
+        let turns = |turns, last_reply| Activity { turns, last_reply };
+        assert_eq!(gateway.activity(100_000), turns(1, None));
+        // Read again with nothing written: the same.
+        assert_eq!(gateway.activity(100_000), turns(1, None));
+        say("user", "第二句", 120);
+        assert_eq!(gateway.activity(100_000), turns(2, None));
+        say("assistant", "好的", 130);
+        assert_eq!(gateway.activity(100_000), turns(2, Some(130_000)));
+        // The day turning asks from a later moment.
+        assert_eq!(gateway.activity(115_000), turns(1, Some(130_000)));
+        assert_eq!(gateway.activity(100_000), turns(2, Some(130_000)));
+    }
 }
