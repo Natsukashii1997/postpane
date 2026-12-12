@@ -54,9 +54,16 @@ export function BotMark({
   const wake = useRef<((aimOnly?: boolean) => void) | null>(null),
     localHover = useRef(false),
     localAim = useRef<readonly [number, number]>([0, 0]);
-  const latest = { size, state, cue, moves, hovered, parentAim, outline };
-  const props = useRef(latest);
-  props.current = latest;
+  const props = useRef({
+    size,
+    state,
+    cue,
+    moves,
+    hovered,
+    parentAim,
+    outline,
+  });
+  props.current = { size, state, cue, moves, hovered, parentAim, outline };
   const actor = useMemo(
     () =>
       new BotActor(
