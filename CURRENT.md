@@ -2,7 +2,7 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
-## 侧栏空闲时一直在重画：关「动画」小人真的停下，动着的小人画布单独成层，系统减弱动效实时跟随（#687）（2026-12-12，Claude，常浩 2026-12-12 回「查合成进程为什么一直在画。把这个问题彻底根因解决，一路做到底，不用再问我了」；PR #688 已提交，审查通过，待合并装机）
+## 侧栏空闲时一直在重画：关「动画」小人真的停下，动着的小人画布单独成层，系统减弱动效实时跟随（#687）（2026-12-12，Claude，常浩 2026-12-12 回「查合成进程为什么一直在画。把这个问题彻底根因解决，一路做到底，不用再问我了」；PR #688 已提交，审查通过，真机已验；合并执行器判例外（改到敏感路径 `TokenChartSection.tsx`），等常浩回「合并」）
 
 - 时间：开工 `2026-12-12 10:04`。来由：对照实验（上一节主线）测出系统合成进程常驻约 18%，关「动画」反升到 70%～90%。
 - 根因（测量台实测，同一个 WebKit）：①关「动画」只改了侧栏根节点的 `data-motion`，小人画布（BotMark）只看系统设置，照旧每秒 24 帧地动；关动画的全局样式又给每个元素加 0.01ms 过渡，小人每动一下多跑一次过渡。②动着的小人每一步改画布位移，画布没有自己的层，每次都重画它下面那片侧栏。③motion 14.3.0 的 `useReducedMotion` 只在挂载时读一次系统设置（审查 PP687-P2-01 指出），侧栏开着时改系统的减弱动态效果，侧栏本来就跟不上。
@@ -13,11 +13,11 @@
   - HUDScene、HUDGlow、HoverPanel、QuotaRingCard、TokenChartSection、HermesBoard、RunningMark、BacklogMark：都改读 `useStill`。RunningMark、BacklogMark 静止时打 `data-still`，`ui/src/global.css` 按它停（侧栏外的面板、设置页示例、截图里也停）。悬停面板自己的 MotionConfig 改为 `never`/`always`。设置页小预览并入全局「动画」开关。
   - 场景预览台：`?calm`、`window.calm(on)` 切侧栏动画开关，`window.systemStill(on)` 切系统减弱动效。
 - 行为变化：关「动画」后侧栏、悬停面板、设置页示例里的小人、额度环、统计图、Hermes 圆点、扫光点、停顿圈都停下（原来照动）；系统减弱动效中途改了马上跟（原来要重启）；智能体取的侧栏截图里小人是静止图（原来是动画中的一帧）。「动画」开着外观不变。
-- 测试：新加 `hud/test/bot-motion-setting.test.ts`（结构，4 条）、`hud/test/motion-runtime.test.ts`（Chromium 跑预览台，4 条）。修前都先红：main 上运行时 3 条全红，第 1 轮代码上「系统设置两个方向」红，独立面板扫光点修前 `calm=45`、修后 0；结构断言拿掉对应修复时红。证据 `evidence/2026-12-12-687-idle-repaint/`（`red*.txt`、`runtime-red-*.txt`）。合并 main 前最后一次本机全量（ab85a792）：`pnpm run check` 退出码 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。GitHub `check` 在 ab85a792 上 success（run 48930730527）。
-- 验证：测量台（`evidence/2026-12-12-gpu-why/harness/webkit-harness.swift`，透明无边框 WKWebView 开预览台 mixed 场景）：动画开合成进程 14.4%～17.5% → 6.6%、7.8%；动画关 24.6% → 0.0%、0.0%。替身通过；真机前后数字待装机后补。
-- 审查：ChatGPT 审查链 `r1a2681dadb406` 5 轮，第 5 轮通过（受审 ab85a792，未决 P0 0、P1 0）。PP687-P1-01（BotMark `enabled && !useStill()` 条件调用 Hook）已修；P2-01、P2-03、P2-04 已关；P2-02（`will-change` 图层的 GPU 内存）待装机后量 WebContent、WebKit GPU 的 footprint（动画开、关、稳定一段时间后），补进 PR；P2-05（正则拦不住 if/switch/循环里的 Hook）转 #689。
+- 测试：新加 `hud/test/bot-motion-setting.test.ts`（结构，4 条）、`hud/test/motion-runtime.test.ts`（Chromium 跑预览台，4 条）。修前都先红：main 上运行时 3 条全红，第 1 轮代码上「系统设置两个方向」红，独立面板扫光点修前 `calm=45`、修后 0；结构断言拿掉对应修复时红。证据 `evidence/2026-12-12-687-idle-repaint/`（`red*.txt`、`runtime-red-*.txt`）。合并 main 前最后一次本机全量（ab85a792）：`pnpm run check` 退出码 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。GitHub `check` 在 ab85a792 上 success（run 48930730527）。合并 main（#692）后在 77e3a379 上本机再跑：`pnpm run check` 退出码 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`（`final-check.txt`、`final-test.txt`）；GitHub `check` 在 77e3a379 上 success。
+- 验证：测量台（`evidence/2026-12-12-gpu-why/harness/webkit-harness.swift`，透明无边框 WKWebView 开预览台 mixed 场景）：动画开合成进程 14.4%～17.5% → 6.6%、7.8%；动画关 24.6% → 0.0%、0.0%。替身通过。真机（常浩本机，装本分支包 `d225f0ff5ccd`，脚本 `evidence/2026-12-12-gpu-why/measure.py` 按进程累计 CPU 时间差算 5 分钟平均）：关「动画」合成进程 89.8%、71.4% → 0.3%（13:36～13:39，侧栏网页 1.6%、1.8%，主程序 5.1%），通过；开「动画」背靠背（同一时段、都刚重启并等 90 秒、都自动开着设置窗口，18:36 旧版 `f5c483bac59a`、18:42 新版）：合成进程 17.8% → 6.8%，两个网页进程 10.6% + 2.9% → 8.4% + 2.1%，主程序 7.5% → 7.1%，四项合计 38.8% → 24.4%，通过。原样输出 `evidence/2026-12-12-687-idle-repaint/real/ab-run.txt`、`ab-old.json`、`ab-new.json`。上午、中午两次不同时段的「开动画」数字因负载不同不可比，已作废。
+- 审查：ChatGPT 审查链 `r1a2681dadb406` 5 轮，第 5 轮通过（受审 ab85a792，未决 P0 0、P1 0）。PP687-P1-01（BotMark `enabled && !useStill()` 条件调用 Hook）已修；P2-01、P2-03、P2-04 已关；P2-02（`will-change` 图层的 GPU 内存）真机量过、关闭：背靠背各跑约 6.5 分钟后，合成进程 140 MB（旧）→ 129 MB、20 秒后 94 MB（新）；两个网页进程 220、212 MB（旧）→ 348、205 MB，20 秒后 233、223 MB（新），348 是瞬时值（`ab-footprint-recheck.txt`）；P2-05（正则拦不住 if/switch/循环里的 Hook）转 #689。
 - 截图：无界面外观改动；测量台截图 `evidence/2026-12-12-gpu-why/harness/after-fix-full.png`。
-- 发布与回读：未发布（待合并后从 main 装机）。
+- 发布与回读：本分支包 `d225f0ff5ccd` 已装在本机（install.sh 13:13 装，背靠背后 18:47 回读已装哈希仍是它，旧版备份 `evidence/2026-12-12-687-idle-repaint/PostPane-f5c483bac59a.app`）；合并后从 main 重打重装。第一次背靠背（13:39 起）脚本等「名叫 PostPane 的进程全退出」，被 Claude 权限请求临时起的同名进程卡住、空挂到会话结束，没测出数字；驿窗 13:39～14:12 没在运行，14:12 谁重开的查不到。18:34 改为只认主程序路径、加 60 秒超时后重跑成功。
 - 遗留与范围外：#682（Rust 偶发失败）、#674（Chrome 插件偶发失败）本 PR 的 CI 上各出现一次，已补到工单；开 #690 时没先搜、和 #682 重复，已关。`hud_set_preference` 每次返回整份约 1.2 MB 侧栏数据，智能体调一次就撞上下文上限，没改。
 - 主线：后台与稳定性提升｜✅ 空转读盘 ✅ 接力故障归类 ✅ 断线记录 ✅ 停因说实话（#670）✅ 界面合成进程对照实验 ▶ 侧栏空闲重画（本节，待合并装机、真机重量）。
 - skill 进化：无。
