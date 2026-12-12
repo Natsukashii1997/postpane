@@ -534,6 +534,12 @@ a:focus-visible {
   animation: none;
   opacity: 0.55;
 }
+/* And wherever RunningMark is still: a panel outside the side bar, a
+ * settings sample, a picture (#687). */
+.hud-running-grid[data-still] > span {
+  animation: none;
+  opacity: 0.55;
+}
 
 /* 随手记 pendant on the resting HUD (hud/src/scene/AppPendant.tsx); its shell
  * (PendantShell.tsx) and these lift / press / sway rules serve every pendant. */

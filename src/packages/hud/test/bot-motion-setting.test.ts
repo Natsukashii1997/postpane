@@ -38,6 +38,7 @@ test("less motion is decided in one place, useStill (#687)", () => {
     "panel/QuotaRingCard.tsx",
     "panel/HermesBoard.tsx",
     "panel/TokenChartSection.tsx",
+    "panel/RunningMark.tsx",
   ])
     assert.match(source(path), /useStill\(\)/, path);
 });
@@ -56,9 +57,10 @@ test("a moving bot's canvas is its own layer, a still one is not (#687)", () => 
 
 // PP687-P1-01: `enabled && !useStill()` skipped the hook whenever the bot
 // picture was off, so turning it on or off changed how many hooks BotMark
-// ran. This repository has no lint for the hooks rules; this keeps a hook
-// from sitting after a short-circuit or a condition anywhere in the app.
-test("no hook is called after &&, ||, ?? or ? (#687)", () => {
+// ran. A narrow guard, not the rules of hooks: it sees a hook right after
+// &&, ||, ?? or ?, and misses `if`, `switch`, loops and the else side of a
+// `?:`. The real lint is #689.
+test("no hook is called right after &&, ||, ?? or ? (#687, #689 for the rest)", () => {
   for (const pack of ["hud", "app", "ui"]) {
     const root = new URL(`../../${pack}/src/`, import.meta.url);
     for (const path of readdirSync(root, { recursive: true }).map(String)) {

@@ -1,3 +1,5 @@
+import { useStill } from "../still";
+
 /** Each dot's place along the diagonal, top-left (0) to bottom-right (4). */
 const WAVE = [0, 1, 2, 1, 2, 3, 2, 3, 4];
 
@@ -13,12 +15,15 @@ export function RunningMark({
   label: string;
   color: string;
 }) {
+  // Still wherever the dots are drawn, a panel outside the side bar too (#687).
+  const still = useStill();
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
       className="hud-running-grid"
+      data-still={still || undefined}
       style={{
         width: 18,
         height: 18,

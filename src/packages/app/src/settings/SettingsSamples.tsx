@@ -45,6 +45,7 @@ export function SmallHUDPreview({
   caption?: { label: string; where: string; note: string };
 }) {
   const sample = { ...defaultHUDConfig, ...config, edge: "top" as const };
+  sample.animations &&= snapshot.settings.animations; // as the HUD does (#687)
   const vendors = vendorsFromSnapshot(snapshot, sample.mode);
   const hasActiveVendor = vendors.some(
     (vendor) => vendor.working > 0 || vendor.waiting > 0,
@@ -79,8 +80,7 @@ export function SmallHUDPreview({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  // A floating strip keeps a little wallpaper round it; an attached one
-  // reaches the edge like the real notch.
+  // A floating strip keeps some wallpaper round it; an attached one doesn't.
   const margin = simple ? 24 : 0;
   const scale =
     stageWidth > 0

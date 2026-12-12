@@ -206,3 +206,49 @@ test("the system's less motion is followed both ways, on at start too (#687)", a
   assert.ok(standing(on), JSON.stringify(on));
   await page.close();
 });
+
+/** Animations running on the hover panel drawn on its own, outside the side
+ * bar (as a settings sample or a picture draws it). */
+const panelRunning = (page: Page) =>
+  page.evaluate(() => {
+    const panel = document.querySelector(".hud-source-hover-panel");
+    const scene = document.querySelector(".hud-scene");
+    return document.getAnimations().filter((animation) => {
+      const target = (animation.effect as KeyframeEffect | null)
+        ?.target as Node | null;
+      return (
+        animation.playState === "running" &&
+        !!panel?.contains(target) &&
+        !scene?.contains(target)
+      );
+    }).length;
+  });
+
+// PP687-P2-03: the hover panel sets its own motion, and its running dots
+// rested only inside the side bar's reduce rule; on its own they swept on.
+test("the hover panel on its own follows both switches too (#687)", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 956 } });
+  await page.goto(`${base}/?scene=all-running&panel`);
+  await settle(page, "full");
+  const counts: Record<string, number> = {};
+  const count = async (name: string, want: "full" | "reduce") => {
+    await settle(page, want);
+    counts[name] = await panelRunning(page);
+  };
+  await count("on", "full");
+  await flip(page, "calm", true);
+  await count("calm", "reduce");
+  await flip(page, "calm", false);
+  await count("calm off", "full");
+  await flip(page, "systemStill", true);
+  await count("system still", "reduce");
+  await flip(page, "systemStill", false);
+  await count("system off", "full");
+  t.diagnostic(JSON.stringify(counts));
+  assert.ok(counts.on! > 0, JSON.stringify(counts));
+  assert.equal(counts.calm, 0, JSON.stringify(counts));
+  assert.ok(counts["calm off"]! > 0, JSON.stringify(counts));
+  assert.equal(counts["system still"], 0, JSON.stringify(counts));
+  assert.ok(counts["system off"]! > 0, JSON.stringify(counts));
+  await page.close();
+});
