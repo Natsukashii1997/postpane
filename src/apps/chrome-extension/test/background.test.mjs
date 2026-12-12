@@ -5176,6 +5176,18 @@ test("a page not loaded again for a read says why", async () => {
   ]);
   assert.deepEqual(await held(false), ["stale", "busy"]);
   assert.deepEqual(await held(true), ["told", undefined]);
+  // No word from the page in time (#703 review P2-01).
+  const gone = { then: (_, fail) => fail(new Error("gone")) };
+  assert.deepEqual(await held(gone), ["stale", "silent"]);
+  // It said yes, and its new page never came back in time.
+  const read = await read669([true, told669], {
+    loads: false,
+    before: [
+      (listeners, conversation) =>
+        listeners.port({ type: "reread", conversation, anew: true }),
+    ],
+  });
+  assert.equal(read.found[0].heldBy, "not-back");
 });
 
 // Review PP670-P2-01: answered, the words kept to know them by are let go.

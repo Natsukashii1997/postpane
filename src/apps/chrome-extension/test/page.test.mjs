@@ -1152,6 +1152,30 @@ test("a writing block in an answer is neither the composer nor a draft", async (
   await two.close();
 });
 
+// #703 review P2-03: another editable box on the page, outside the form and
+// before it, is not the composer either.
+test("only the box in the form is the composer", async () => {
+  const two = await writingBlock();
+  await two.evaluate(() =>
+    document
+      .querySelector("main")
+      .insertAdjacentHTML(
+        "afterbegin",
+        '<div class="ProseMirror" contenteditable="true">别处的编辑框</div>',
+      ),
+  );
+  assert.equal(
+    await two.evaluate(() => PostPanePage.holdsOwn(document, ["别处的编辑框"])),
+    false,
+  );
+  assert.deepEqual(
+    await two.evaluate(() => PostPanePage.submit(document, "请审核：第四轮")),
+    { ok: true },
+  );
+  assert.equal(await two.evaluate(() => window.sent), "请审核：第四轮");
+  await two.close();
+});
+
 test("words go into the composer, not into a writing block", async () => {
   const two = await writingBlock();
   const result = await two.evaluate(() =>

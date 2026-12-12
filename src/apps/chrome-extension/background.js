@@ -901,7 +901,8 @@ async function loadIdle(tabId, conversation, until, held = {}) {
   const loaded = (p) => p.conversation === conversation;
   const page = await ready(tabId, until - Date.now(), loaded);
   const back = !!page && Date.now() < until;
-  if (!back) held.why = said === undefined ? "silent" : "not-back";
+  // `by` gives null for no word in time (#703 review P2-01).
+  if (!back) held.why = said === null ? "silent" : "not-back";
   return back;
 }
 

@@ -8,6 +8,7 @@
 - 查到的：在同一对话的新标签页里读 DOM（Claude in Chrome，只读）：回答放在「写作」块里，块内 `.ProseMirror[contenteditable="true"]` 排在输入框前面。`SEL.composer` 先找到它，`drafting` 读到的「输入框内容」是回答正文，「正在编辑」那条规则也命中它；`press()` 往这种对话送话会填进回答。连通性探测（`reachable`）本机实测 1–3 秒为主、偶尔超 5 秒，不是这次的原因。
 - 改了哪些文件：`page.js`：`SEL.writing`，`SEL.composer` 排除「写作」块，`drafting` 判「正在编辑」时跳过「写作」块；`content.js`：页面拒绝重新加载时回 `{reload: false, why}`（`in-use`/`elsewhere`/`writing`/`sending`/`draft`/`offline`/`stopped`）；`background.js`：`loadIdle` 带出原因（旧页面只回 false 记 `busy`，没回话 `silent`，加载后没报到 `not-back`），重读结果带 `heldBy`；`desk_undrawn.rs`：`heldBy` 写进 `turns.jsonl` 并记一行 `postpane.log`；插件版本 0.2.23 → 0.2.24。`docs/chatgpt-channel.md`、`docs/接力异常全表.md`（第 55 条）同步；新坑 L-107。
 - 测试：修前 `page.test.mjs` 写作块三条挂两条（`drafting` 为真、送话报 `draft`，`red.txt`），读回答那条本来就过；修后插件 308 条、驿窗接力 380 条全过；`pnpm run check` 退出 0；`pnpm test` `全量测试汇总：6 套，失败 0 套`；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。改了原有测试 9 处（拒绝重新加载的断言从「回 false」改成「回 false 并带原因」），交 Codex 审全部通过。证据 `evidence/2026-12-12-702-writing-block/`。
+- 审查：ChatGPT 审查链 `r1a26aa3473702` 第 1 轮通过（受审 `815ca072`，未决 P0 0、P1 0），另提 4 条 P2：PP702-P2-01 `silent` 走不到（`by()` 超时给的是 `null`，原判 `undefined`）：已修并补「没回话 → silent」「同意却没报到 → not-back」两条断言；PP702-P2-03 输入框只靠排除写作块：已改成只认 `form` 里的（和发送键、停止键同一口径；没按建议认 `data-composer-markdown`，多一个属性依赖就多一处页面一改就坏），加测试「form 外另有编辑框也不认」，去掉 `form` 限定时这条挂；PP702-P2-02 送达核实那条路不带原因：转 #705；PP702-P2-04 旧后台配新页面脚本：判定不成立，插件重新加载时后台整体换新，旧页面脚本和后台断开、由新后台重新注入，两者不会同时在跑。修补后插件 310 条全过。
 - 验证：未装机；插件要常浩在 Chrome 扩展页重新加载后才生效。
 - 截图：无界面改动。
 - 发布与回读：未发布。

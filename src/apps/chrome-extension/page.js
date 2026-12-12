@@ -12,8 +12,10 @@
     // editable ProseMirror of its own before the composer (#702,
     // 2026-12-12): not the composer, and not a message being edited.
     writing: '[data-testid="chatgpt-writing-block"]',
+    // In the form, as send and stop are (#703 review P2-03): no other
+    // editable box on the page is taken for it.
     composer:
-      '.ProseMirror[contenteditable="true"]:not([data-testid="chatgpt-writing-block"] *)',
+      'form .ProseMirror[contenteditable="true"]:not([data-testid="chatgpt-writing-block"] *)',
     send: 'form button[type="submit"]',
     stop: '[data-testid="stop-button"], form button[type="button"][aria-label]',
     // ChatGPT's own button that brings the conversation's end back (#544).
