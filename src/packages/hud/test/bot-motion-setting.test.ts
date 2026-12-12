@@ -75,3 +75,38 @@ test("no hook is called right after &&, ||, ?? or ? (#687, #689 for the rest)", 
     }
   }
 });
+
+// PP687-P2-03: the running dots and the backlog ring are CSS loops that the
+// side bar's reduce rule stops only inside .hud-scene; on a panel outside it
+// (a settings sample, a picture) each carries data-still and stops itself.
+// RunningMark is run in motion-runtime.test.ts; no scene draws BacklogMark on
+// a panel of its own, so both are held here too.
+test("the running dots and the backlog ring stop themselves when still (#687)", () => {
+  const css = readFileSync(
+    new URL("../../ui/src/global.css", import.meta.url),
+    "utf8",
+  );
+  for (const [path, mark, rule] of [
+    [
+      "panel/RunningMark.tsx",
+      "hud-running-grid",
+      /\.hud-running-grid\[data-still\] > span \{\s*animation: none;\s*opacity: 0\.55;\s*\}/,
+    ],
+    [
+      "panel/BacklogMark.tsx",
+      "hud-backlog-stall",
+      /\.hud-backlog-stall\[data-still\] \* \{\s*animation: none;\s*\}/,
+    ],
+  ] as const) {
+    const text = source(path);
+    assert.match(text, /const still = useStill\(\);/, path);
+    assert.match(
+      text,
+      new RegExp(
+        `className="${mark}"\\s*data-still=\\{still \\|\\| undefined\\}`,
+      ),
+      path,
+    );
+    assert.match(css, rule, mark);
+  }
+});
