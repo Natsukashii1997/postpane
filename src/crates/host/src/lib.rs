@@ -1133,10 +1133,17 @@ mod tests {
         ] {
             let text = std::fs::read_to_string(tauri.join(file)).unwrap();
             let config: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let Some(windows) = config["app"]["windows"].as_array() else {
-                assert!(config["app"]["windows"].is_null(), "{file}");
+            // A platform file without `app.windows` inherits the main one; one
+            // that lists windows replaces them and must say the same.
+            let Some(windows) = config.get("app").and_then(|app| app.get("windows")) else {
+                assert_ne!(
+                    file, "tauri.conf.json",
+                    "the main configuration lists windows"
+                );
                 continue;
             };
+            let windows = windows.as_array();
+            let windows = windows.unwrap_or_else(|| panic!("{file}: app.windows is not a list"));
             let settings = windows.iter().find(|window| window["label"] == "main");
             let settings = settings.unwrap_or_else(|| panic!("{file} has no Settings window"));
             assert_eq!(
