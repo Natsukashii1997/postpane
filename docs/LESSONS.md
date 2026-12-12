@@ -823,7 +823,7 @@
   - 判断常浩的 Chrome 在不在跑：`ps -axo pid,command | grep 'MacOS/Google Chrome'`，带 `--headless`、`--user-data-dir`、`--remote-debugging-port` 的不算。插件连没连上看有没有父进程是 Chrome 的 `agent-hud-engine`。
   - 确实没在跑、又要用它时：`open -n -g -a "Google Chrome"` 另起一个默认配置的实例（`-n`），实测 4 秒后插件连上。
   - 误开进别人实例的页面要收掉：它的数据目录里 `DevToolsActivePort` 第一行是端口，`/json/list` 找到那一页，`/json/close/<id>` 只关那一页，再回读。
-  - 两次同样的等待没结果就先验前提（全局第 5 节），这次的前提是「那个进程是常浩的浏览器」。
+  - 两次同样的等待没结果就先验前提（原全局第 5 节，2026-12-12 已删），这次的前提是「那个进程是常浩的浏览器」。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-671-idle-reads/`；`postpane.log` 2026-12-12 00:29:42 一行。
 - 升级：〔文字〕未升级。浏览器不在时接力停因写成「ChatGPT 写到一半没了动静」是产品上的问题，记在 CURRENT.md #671 一节的范围外发现，没改。
 
