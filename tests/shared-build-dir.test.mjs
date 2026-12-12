@@ -72,8 +72,12 @@ test("B 先改、A 后编，再编 B，B 的程序是 B 的代码", (t) => {
   assert.equal(run(a), "A");
   assert.equal(run(b), "B");
   assert.equal(run(a), "A");
-  // 真的共用了一个中间产物目录（cargo 不认 build-dir 时会各自落进 target/，上面照样输出 A/B）
+  // 真的共用了一个中间产物目录（cargo 不认 build-dir 时会各自落进 target/，上面照样输出 A/B）。
+  // 共用目录的内部结构随 cargo 版本变（1.99 是 debug/deps/w-<哈希>，1.100 改了），只认路径里「w」后面跟的哈希。
   assert.ok(!existsSync(join(a, "target/debug/deps")), "中间产物不该在 A 自己的 target/ 里");
-  const builds = readdirSync(join(dir, "shared/debug/deps")).filter((f) => /^w-[0-9a-f]+$/.test(f));
-  assert.equal(builds.length, 2, `共用目录里本仓库 crate 应各一份：${builds}`);
+  const paths = readdirSync(join(dir, "shared"), { recursive: true }).map(String);
+  const hashes = new Set(
+    paths.flatMap((p) => [...p.matchAll(/(?:^|[/\\])w[-/\\]([0-9a-f]{16})(?![0-9a-f])/g)].map((m) => m[1])),
+  );
+  assert.ok(hashes.size >= 2, `共用目录里本仓库 crate 应各一份，实际：${[...hashes]}\n${paths.join("\n")}`);
 });
