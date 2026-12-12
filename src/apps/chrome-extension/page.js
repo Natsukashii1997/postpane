@@ -12,6 +12,13 @@
     // editable ProseMirror of its own before the composer (#702,
     // 2026-12-12): not the composer, and not a message being edited.
     writing: '[data-testid="chatgpt-writing-block"]',
+    // The widget a writing block comes in, which draws the follow-up
+    // suggestions beside it, twice: as buttons, and as plain text (seen on
+    // the real page 2026-12-12, #707 review P1-01).
+    writingWidget: '[data-client-defined-widget="writing_block"]',
+    // A writing block's text: not its label 「写作」 above, nor the
+    // suggestions (#706).
+    writingText: "[data-markdown-copy-content]",
     // In the form, as send and stop are (#703 review P2-03): no other
     // editable box on the page is taken for it.
     composer:
@@ -115,7 +122,33 @@
     const node = newest(doc, SEL.assistant)?.node;
     if (!node) return null;
     const ids = (node.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
-    return { messageId: ids[ids.length - 1] || null, markdown: markdown(node) };
+    // A writing block whose text cannot be found: no answer is read, as one
+    // not written yet, and the page check says why (#707 review P1-02).
+    const markdownOf = unreadWriting(node) ? "" : markdown(node);
+    return { messageId: ids[ids.length - 1] || null, markdown: markdownOf };
+  }
+
+  /** The writing blocks in `node` (itself, or its widget's), each its text. */
+  function writingTexts(node) {
+    const found = node.matches(SEL.writing)
+      ? [node]
+      : [...node.querySelectorAll(SEL.writing)];
+    return found
+      .map((block) => block.querySelector(SEL.writingText))
+      .filter(Boolean);
+  }
+  /** Whether a writing block in `node` has no text PostPane can find, or a
+   * writing widget holds no block it can tell (#707 review round 2 P1-03):
+   * either way its answer is not known. A widget's own text, but for its
+   * block's, is never the answer (its suggestions; review round 2 P2-03). */
+  function unreadWriting(node) {
+    const widgets = [...node.querySelectorAll(SEL.writingWidget)];
+    return (
+      widgets.some((widget) => !widget.querySelector(SEL.writing)) ||
+      [...node.querySelectorAll(SEL.writing)].some(
+        (block) => !block.querySelector(SEL.writingText),
+      )
+    );
   }
 
   /** A prompt's own words on the page, leaving out what only screen
@@ -388,6 +421,13 @@
     const out = [];
     for (const child of node.children) {
       if (child.matches(SEL.skip)) continue;
+      // A writing block, or its widget: the block's text alone. Text not
+      // found is not read at all (#707 review P1-02): `lastReply` tells it.
+      if (child.matches(SEL.writing) || child.matches(SEL.writingWidget)) {
+        for (const text of writingTexts(child))
+          out.push(...blocks(text, depth));
+        continue;
+      }
       if (isCode(child)) out.push(...codeBlock(child));
       else if (child.matches("ul, ol")) out.push(list(child, depth));
       else if (child.matches("h1, h2, h3, h4, h5, h6"))
@@ -908,6 +948,9 @@
       missing.push("answers");
     if (prompts.size >= 2 && !doc.querySelector(SEL.user))
       missing.push("bubbles");
+    // The newest answer in a writing block whose text is not found (#707).
+    const answer = newest(doc, SEL.assistant)?.node;
+    if (answer && unreadWriting(answer)) missing.push("writing");
     return missing;
   }
 

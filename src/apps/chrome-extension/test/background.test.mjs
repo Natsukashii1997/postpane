@@ -804,6 +804,7 @@ const finding = async (
   return {
     outcome: found.outcome,
     ...(found.promptId !== undefined && { promptId: found.promptId }),
+    ...(found.heldBy !== undefined && { heldBy: found.heldBy }),
     reloaded,
     asked: sent
       .filter(([, m]) => ["asked", "reload"].includes(m.op))
@@ -921,9 +922,15 @@ test("words are not looked for by loading again a page that writes, holds a draf
   const refused = await finding([shows(true)], { stood: false });
   assert.deepEqual(refused, {
     outcome: "unread",
+    heldBy: "busy",
     reloaded: [],
     asked: [RELOAD],
   });
+  // A page from 0.2.24 on says why (#705).
+  const draft = await finding([shows(true)], {
+    stood: { reload: false, why: "draft" },
+  });
+  assert.equal(draft.heldBy, "draft");
   // It says nothing, and takes no script in time: left as it is, and the
   // words looked for in a tab made for the conversation.
   const silent = await finding([shows(true)], { hung: true, makes: true });

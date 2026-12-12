@@ -238,6 +238,32 @@ fn an_earlier_review_unsure_is_kept_across_a_restart() {
     assert_eq!(kept.status, Status::Open, "its answer did not pass");
 }
 
+// #705 (#707 review P2-02): a page not loaded again to look for words says
+// why; that goes in the turn log as a read's does (#702).
+#[test]
+fn why_a_page_was_not_loaded_again_to_look_is_written_down() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let (_handoff, request) = unsure(&desk, &lines);
+    desk.observe(
+        &json!({"type":"found","conversation":"c-new","request":request,
+            "outcome":"unread","heldBy":"draft"}),
+        6,
+    );
+    let path = turns_path(&temp.path().join("data"));
+    let line: Value = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["phase"] == "find")
+        .last()
+        .expect("a line for the look");
+    assert_eq!(
+        (&line["heldBy"], &line["outcome"], &line["conversation"]),
+        (&json!("draft"), &json!("unread"), &json!("c-new"))
+    );
+}
+
 /// #701: two looks for the same words may be out at once, and answer in
 /// any order. Absent counts only from the last look sent; an earlier one's,
 /// coming late, says nothing of now. There counts from any.

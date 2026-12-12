@@ -849,8 +849,15 @@ async function find(conversation, request, after) {
       }),
     ).then((said) => (said === true ? null : said));
   if (!at.reloaded && !at.made) {
-    const again = await loadIdle(tabId, conversation, Date.now() + REACH_BY);
-    if (!again) return unread;
+    // Not loaded again, it says why, as for a read (#705).
+    const held = {};
+    const again = await loadIdle(
+      tabId,
+      conversation,
+      Date.now() + REACH_BY,
+      held,
+    );
+    if (!again) return { ...unread, ...(held.why && { heldBy: held.why }) };
   }
   const pause = () =>
     new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));

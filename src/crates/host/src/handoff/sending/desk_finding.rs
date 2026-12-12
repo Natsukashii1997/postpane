@@ -53,6 +53,15 @@ impl Desk {
         let (conversation, request) = (text("conversation"), text("request"));
         let asked_id = message["promptId"].as_str();
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
+        // Not loaded again to look, the page says why (#705): in the turn
+        // log beside the reads' (#702), and the app's log.
+        if let Some(why) = message["heldBy"].as_str() {
+            self.append_turn(&serde_json::json!({"at": now, "conversation": conversation,
+                "phase": "find", "outcome": message["outcome"], "heldBy": why}));
+            agent_hud_runtime::note!(
+                "ChatGPT page of {conversation} was not loaded again to look for {request}: {why}"
+            );
+        }
         // Which look this answers (#701): an earlier one's absent, late, is
         // not now's.
         let look = message["look"].as_u64().and_then(|n| u32::try_from(n).ok());

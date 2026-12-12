@@ -1128,7 +1128,9 @@ async function writingBlock() {
       <div><header><span><span>写作</span></span><button aria-label="复制"></button><button aria-label="打开编辑器"></button></header></div>
       <div><div><div data-markdown-copy-content=""><div>
         <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="开始写作"><h1>睡眠之后</h1><p>先重新加载再读。</p></div>
-      </div></div></div></div></div>`;
+      </div></div></div></div>
+      <div><div><span>↪</span><span>把正文收束为八节</span></div><div><span>↪</span><span>压缩重复的表述</span></div></div>
+      </div>`;
     answers[answers.length - 1].appendChild(block);
   });
   await two.addScriptTag({ path: script });
@@ -1193,10 +1195,127 @@ test("words go into the composer, not into a writing block", async () => {
   await two.close();
 });
 
+// #706 (#693 second sleep test): the block's own label 「写作」 and the
+// follow-up suggestions ChatGPT draws under its card are not the answer;
+// read in, the answer's last four lines were not its last, and PostPane
+// asked ChatGPT to mend them.
+test("only a writing block's text is the answer, not its label or suggestions", async () => {
+  const two = await writingBlock();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.ok(
+    reply.markdown.endsWith(
+      "结论：[PR](https://github.com/x/y/pull/1) 需修改\n\n# 睡眠之后\n\n先重新加载再读。",
+    ),
+    reply.markdown,
+  );
+  assert.ok(!reply.markdown.includes("写作"), reply.markdown);
+  assert.ok(!reply.markdown.includes("收束"), reply.markdown);
+  await two.close();
+});
+
 test("an answer in a writing block is read as the answer", async () => {
   const two = await writingBlock();
   const reply = await two.evaluate(() => PostPanePage.lastReply(document));
   assert.ok(reply.markdown.includes("睡眠之后"), reply.markdown);
   assert.ok(reply.markdown.includes("先重新加载再读。"), reply.markdown);
+  await two.close();
+});
+
+// #707 review P1-01: the real page (2026-12-12 23:54): the follow-up
+// suggestions sit beside the writing block in its widget, drawn twice, as
+// buttons and once more as plain text. Only the block's text is the answer.
+const realWriting = readFileSync(
+  new URL("fixtures/writing-block.html", here),
+  "utf8",
+);
+async function realWritingPage() {
+  const two = await browser.newPage();
+  await two.setContent(realWriting);
+  await two.addScriptTag({ path: script });
+  return two;
+}
+
+test("a writing block on the real page is read without its widget's suggestions", async () => {
+  const two = await realWritingPage();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.messageId, "m9");
+  assert.ok(
+    reply.markdown.startsWith("# 正文一\n\n## 正文二\n\n正文三"),
+    reply.markdown,
+  );
+  assert.ok(reply.markdown.endsWith("结论：需修改"), reply.markdown);
+  for (const word of ["写作", "补足", "递进"])
+    assert.ok(!reply.markdown.includes(word), `${word}: ${reply.markdown}`);
+  assert.deepEqual(
+    await two.evaluate(() => PostPanePage.shape(document, true)),
+    [],
+  );
+  await two.close();
+});
+
+// #707 review P1-02: a writing block whose text cannot be found is not read
+// whole (its label and suggestions would be the answer again): the answer
+// is not told, and the page check names it.
+test("a writing block whose text cannot be found is not read as the answer", async () => {
+  const two = await realWritingPage();
+  await two.evaluate(() =>
+    document
+      .querySelector("[data-markdown-copy-content]")
+      .removeAttribute("data-markdown-copy-content"),
+  );
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.markdown, "");
+  assert.ok(
+    (await two.evaluate(() => PostPanePage.shape(document, true))).includes(
+      "writing",
+    ),
+  );
+  await two.close();
+});
+
+// #707 review round 2 P1-03, P2-03: the widget's own text is never the
+// answer, but what the answer says around it is; and a widget whose block
+// cannot be told is not read as an answer with its text left out.
+async function realWritingBetween() {
+  const two = await realWritingPage();
+  await two.evaluate(() => {
+    const widget = document.querySelector(
+      '[data-client-defined-widget="writing_block"]',
+    );
+    widget.insertAdjacentHTML("beforebegin", "<p>写作前的说明</p>");
+    widget.insertAdjacentHTML("afterend", "<p>写作后的说明</p>");
+  });
+  return two;
+}
+
+test("what the answer says around a writing widget is read with it", async () => {
+  const two = await realWritingBetween();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.ok(
+    reply.markdown.startsWith("写作前的说明\n\n# 正文一"),
+    reply.markdown,
+  );
+  assert.ok(
+    reply.markdown.endsWith("结论：需修改\n\n写作后的说明"),
+    reply.markdown,
+  );
+  assert.ok(!reply.markdown.includes("补足"), reply.markdown);
+  await two.close();
+});
+
+test("a writing widget whose block cannot be told is not read as the answer", async () => {
+  const two = await realWritingBetween();
+  await two.evaluate(() =>
+    document
+      .querySelector('[data-testid="chatgpt-writing-block"]')
+      .removeAttribute("data-testid"),
+  );
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.markdown, "");
+  assert.ok(
+    (await two.evaluate(() => PostPanePage.shape(document, true))).includes(
+      "writing",
+    ),
+  );
   await two.close();
 });
