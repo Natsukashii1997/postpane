@@ -406,6 +406,108 @@ mod behind {
         desk.observe(&read("told", "p1"), 560_000);
         assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
     }
+
+    /// #701 (round 4 P1-04): the other order. An earlier look's absent comes
+    /// late, after a later look went out: it says nothing of now, and the
+    /// later look's there holds.
+    #[test]
+    fn an_earlier_looks_absent_does_not_take_the_round_back() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(&lines, 320_001);
+        assert_eq!(*lines.looks.borrow(), [1, 2], "two looks out");
+        let before = kept(&desk);
+        assert!(!desk.observe(&look(&request, "absent", 1), 320_002));
+        desk.observe(&look(&request, "there", 2), 320_003);
+        let after = kept(&desk);
+        assert_eq!(after.phase, Phase::Delivered, "not taken back");
+        assert_eq!(after.rounds, before.rounds);
+        desk.observe(&read("told", "p1"), 440_000);
+        desk.observe(&read("told", "p1"), 560_000);
+        assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
+    }
+
+    /// Review of #704 round 3 P2-01: a look for doubted words goes only
+    /// once its number is kept.
+    #[test]
+    fn no_doubting_look_goes_while_the_book_cannot_be_kept() {
+        let (temp, mut desk) = desk_of(5);
+        let lines = Fake::default();
+        asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        let blocked = temp.path().join("not-a-directory");
+        std::fs::write(&blocked, "block saves").unwrap();
+        desk.data = Some(blocked);
+        desk.reread(&lines, 200_001);
+        assert!(sent_as(&lines, "find").is_empty());
+    }
+
+    /// A look's answer, as numbered.
+    fn look(request: &str, outcome: &str, look: u32) -> Value {
+        json!({"type":"found","conversation":"c-new","request":request,"outcome":outcome,"look":look})
+    }
+
+    /// Two looks out, 1 and 2.
+    fn two_looks_out(desk: &Desk, lines: &Fake) -> String {
+        let request = asked_unseen(desk, lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(lines, 320_001);
+        request
+    }
+
+    /// Review of #704 round 1 P1-01: the last look's absent comes first,
+    /// while an earlier look is still out; that one then finds them there.
+    /// Absent waits for every look out, and there holds.
+    #[test]
+    fn the_last_looks_absent_waits_for_the_looks_still_out() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = two_looks_out(&desk, &lines);
+        let before = kept(&desk);
+        assert!(
+            !desk.observe(&look(&request, "absent", 2), 320_002),
+            "1 is out"
+        );
+        desk.observe(&look(&request, "there", 1), 320_003);
+        let after = kept(&desk);
+        assert_eq!(after.phase, Phase::Delivered, "not taken back");
+        assert_eq!(after.rounds, before.rounds);
+        // Every look in, the last absent and none there: they did not go.
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = two_looks_out(&desk, &lines);
+        assert!(!desk.observe(&look(&request, "absent", 2), 320_002));
+        assert!(desk.observe(&look(&request, "unread", 1), 320_003));
+        assert_eq!(kept(&desk).phase, Phase::Returned, "as before it was asked");
+    }
+
+    /// Review of #704 round 1 P2-01: a look sent before a restart answers
+    /// after it. Its number is not one the new run sends, so its absent is
+    /// not now's.
+    #[test]
+    fn a_look_from_before_a_restart_is_not_now_s() {
+        let (temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        drop(desk);
+        // The same second, even: the number is kept before the look goes.
+        let desk = Desk::new(Some(temp.path().join("data")));
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        assert_eq!(*lines.looks.borrow(), [1, 2]);
+        let before = kept(&desk);
+        assert!(!desk.observe(&look(&request, "absent", 1), 200_002));
+        assert_eq!(kept(&desk).phase, before.phase, "not taken back");
+        assert!(desk.observe(&look(&request, "absent", 2), 200_003));
+    }
 }
 
 /// The doubt over words already known to have gone in (`book_vanished.rs`,

@@ -824,6 +824,29 @@ const shows = (there, more = {}) => ({
 const RELOAD = [2, "reload"];
 const ASKED = [2, "asked"];
 
+// #701: two looks for the same words may be out at once and answer in any
+// order. Each answer says which look it is, as PostPane numbered it.
+test("a look's answer says which look it was", async () => {
+  const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+  const posted = [];
+  const { listeners } = load(
+    [{ id: 2, url: `https://chatgpt.com/c/${conversation}` }],
+    { posted, answers: [], watched: [], now: true },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const request = "h1~send5";
+  await listeners.port({ type: "find", conversation, request, look: 3 });
+  await listeners.port({ type: "find", conversation, request });
+  const found = posted.filter((m) => m.type === "found");
+  assert.deepEqual(
+    found.map((m) => [m.request, m.look]),
+    [
+      [request, 3],
+      [request, undefined],
+    ],
+  );
+});
+
 test("words looked for are found among the prompts of the tab loaded again, with their prompt's id", async () => {
   const found = await finding([shows(true)]);
   assert.deepEqual(found, {

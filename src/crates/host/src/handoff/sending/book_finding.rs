@@ -14,6 +14,9 @@
 //! `FIND_MOST` times and still not known, the person has them and the
 //! session is told so (#524). A look counts once the extension was asked.
 use super::{Book, Cause, Handoff, Pending, Phase, Step, StepKind};
+#[path = "book_looks.rs"]
+pub mod looks;
+use looks::Heard;
 
 /// How long after words went out they are first looked for: past the wait
 /// for word of them (`SEND_TIME`, 30 s), and the extension's own time to
@@ -44,9 +47,12 @@ impl Book {
     /// the last prompt of the handoff's known to have gone in (round 1
     /// P1-01: past it the history must reach for the words to be absent):
     /// unsure, unanswered, out `FIND_AFTER_MS`, and not looked for within
-    /// `FIND_EVERY_MS`. They are not looked for again till then; they
-    /// count once the extension was asked (`looked_once`, #524).
-    pub fn to_find(&mut self, now: i64) -> Vec<(String, String, Option<String>)> {
+    /// `FIND_EVERY_MS`. They are not looked for again till then. Each look
+    /// is counted, and its number taken, here: the caller keeps the book
+    /// before it goes, and gives back a look the extension was never asked
+    /// (`look_unsent`), so it counts once the extension was asked (#524) and
+    /// no number comes again after a restart (#701).
+    pub fn to_find(&mut self, now: i64) -> Vec<(String, String, Option<String>, u32)> {
         let due = |handoff: &mut Handoff| {
             let conversation = handoff.chatgpt_conversation.clone()?;
             let after = handoff.steps.iter().rev().find_map(|s| s.asked_id.clone());
@@ -59,8 +65,9 @@ impl Book {
             let waited = now - out >= FIND_AFTER_MS;
             let again = at == 0 || now - at >= FIND_EVERY_MS;
             (waited && again && times < FIND_MOST && !pending.lost).then(|| {
-                pending.looked.0 = now;
-                (conversation, pending.request.clone(), after)
+                pending.looked = (now, times + 1);
+                pending.looks.sent(times + 1);
+                (conversation, pending.request.clone(), after, times + 1)
             })
         };
         self.list
@@ -69,19 +76,18 @@ impl Book {
             .filter_map(due)
             .collect()
     }
-    /// The extension was asked to look for the words asked as `request`:
-    /// one look more (#524). Whether it counted.
-    pub fn looked_once(&mut self, request: &str) -> bool {
+    /// Look `look` for the words asked as `request` never reached the
+    /// extension: it is not counted, and its number may go again (#524).
+    pub fn look_unsent(&mut self, request: &str, look: u32) {
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
-        let Some(pending) = self
+        let asked = |p: &&mut Pending| p.request == request && p.looked.1 == look;
+        if let Some(pending) = self
             .live_mut(id)
-            .and_then(|h| h.gate.pending.as_mut())
-            .filter(|p| p.request == request && !p.answered)
-        else {
-            return false;
-        };
-        pending.looked.1 += 1;
-        true
+            .and_then(|h| h.gate.pending.as_mut().filter(asked))
+        {
+            pending.looked.1 -= 1;
+            pending.looks.unsent(look);
+        }
     }
     /// Reviews looked for `FIND_MOST` times, the last `FIND_EVERY_MS` ago,
     /// and still not known: `note` on the card, for the person, and their
@@ -103,6 +109,16 @@ impl Book {
             changed = true;
         }
         changed
+    }
+    /// What the answer `outcome` of look `look` for the review asked as
+    /// `request` comes to (#701, `book_looks.rs`).
+    pub fn pending_heard(&mut self, id: &str, request: &str, answer: (&str, Option<u32>)) -> Heard {
+        let asked = |p: &&mut Pending| p.request == request && !p.answered;
+        let pending = self
+            .live_mut(id)
+            .and_then(|h| h.gate.pending.as_mut().filter(asked));
+        let (outcome, look) = answer;
+        pending.map_or(Heard::Wait, |p| p.looks.heard(look, outcome, p.looked.1))
     }
     /// Whether `request` is a review of `id`'s, in `conversation`, still
     /// unsure and unanswered: what a look for it may change.
@@ -287,7 +303,7 @@ mod tests {
         };
         assert!(book.ask_pending(&handoff.id, pending));
         let due = book.to_find(6 + FIND_AFTER_MS);
-        assert_eq!(due, [("c1".to_owned(), request, Some("p2".to_owned()))]);
+        assert_eq!(due, [("c1".to_owned(), request, Some("p2".to_owned()), 1)]);
     }
 
     #[test]

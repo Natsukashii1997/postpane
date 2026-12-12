@@ -238,6 +238,161 @@ fn an_earlier_review_unsure_is_kept_across_a_restart() {
     assert_eq!(kept.status, Status::Open, "its answer did not pass");
 }
 
+/// #701: two looks for the same words may be out at once, and answer in
+/// any order. Absent counts only from the last look sent; an earlier one's,
+/// coming late, says nothing of now. There counts from any.
+mod looks {
+    use super::*;
+
+    fn found_look(desk: &Desk, request: &str, outcome: &str, look: u32, now: i64) -> bool {
+        desk.observe(
+            &json!({"type":"found","conversation":"c-new","request":request,"outcome":outcome,"look":look}),
+            now,
+        )
+    }
+
+    #[test]
+    fn an_earlier_looks_absent_coming_late_takes_nothing_back() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        assert_eq!(*lines.looks.borrow(), [1, 2]);
+        assert!(!found_look(
+            &desk,
+            &request,
+            "absent",
+            1,
+            first + FIND_EVERY_MS + 1
+        ));
+        let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(kept.unsure(), "the first look's absent is not now's");
+        assert!(found_look(
+            &desk,
+            &request,
+            "there",
+            2,
+            first + FIND_EVERY_MS + 2
+        ));
+        let after = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(!after.unsure() && after.auto);
+    }
+
+    #[test]
+    fn the_last_looks_absent_still_says_they_did_not_go() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        let at = first + FIND_EVERY_MS;
+        assert!(
+            !found_look(&desk, &request, "absent", 2, at + 1),
+            "1 is out"
+        );
+        assert!(found_look(&desk, &request, "unread", 1, at + 2));
+        let after = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(!after.unsure(), "not there: as before they were asked");
+    }
+
+    /// Review of #704 round 1 P1-01: the last look's absent first, an
+    /// earlier look's there after: there holds.
+    #[test]
+    fn an_earlier_looks_there_after_the_last_looks_absent_holds() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        let at = first + FIND_EVERY_MS;
+        assert!(!found_look(&desk, &request, "absent", 2, at + 1));
+        assert!(found_look(&desk, &request, "there", 1, at + 2));
+        let after = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(!after.unsure() && after.auto);
+    }
+
+    /// Review of #704 round 2 P1-02: a look sent before a restart answers
+    /// after it. It is not one this run sent, so its absent says nothing;
+    /// the next look's does.
+    #[test]
+    fn a_look_from_before_a_restart_is_not_now_s() {
+        let (temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        drop(desk);
+        let desk = Desk::new(Some(temp.path().join("data")));
+        assert!(!found_look(&desk, &request, "absent", 1, first + 1));
+        assert!(desk.lock().get(&handoff.id).unwrap().unsure(), "not now's");
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        assert_eq!(*lines.looks.borrow(), [1, 2]);
+        assert!(found_look(
+            &desk,
+            &request,
+            "absent",
+            2,
+            first + FIND_EVERY_MS + 1
+        ));
+        assert!(!desk.lock().get(&handoff.id).unwrap().unsure());
+    }
+
+    /// What is kept in `data` now, put in `copy`: what a quit now leaves.
+    fn kept_then(data: &std::path::Path, copy: &std::path::Path) {
+        let (from, to) = (data.join("chatgpt"), copy.join("chatgpt"));
+        std::fs::create_dir_all(&to).unwrap();
+        for file in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+            }
+        }
+    }
+
+    /// Review of #704 round 3 P1-02: the app quits as the extension takes
+    /// the look. Its number was kept before it went, so the next run's look
+    /// is another number, and the first look's absent is not now's.
+    #[test]
+    fn a_looks_number_is_kept_before_it_goes() {
+        let (temp, desk) = desk();
+        let (data, copy) = (temp.path().join("data"), temp.path().join("then"));
+        let mut lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let to = copy.clone();
+        lines.on_find = Some(Box::new(move || kept_then(&data, &to)));
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        lines.on_find = None;
+        let desk = Desk::new(Some(copy));
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        assert_eq!(*lines.looks.borrow(), [1, 2]);
+        assert!(!found_look(
+            &desk,
+            &request,
+            "absent",
+            1,
+            first + FIND_EVERY_MS + 1
+        ));
+        assert!(desk.lock().get(&handoff.id).unwrap().unsure(), "not now's");
+    }
+
+    /// Round 3 P2-01: no look goes before its number is kept.
+    #[test]
+    fn no_look_goes_while_the_book_cannot_be_kept() {
+        let (temp, mut desk) = desk();
+        let lines = Fake::default();
+        unsure(&desk, &lines);
+        let blocked = temp.path().join("not-a-directory");
+        std::fs::write(&blocked, "block saves").unwrap();
+        desk.data = Some(blocked);
+        desk.reread(&lines, 5 + FIND_AFTER_MS);
+        assert!(sent_as(&lines, "find").is_empty());
+    }
+}
+
 /// Looking for words never known to have gone in (`desk_finding.rs`,
 /// #509), by the messages the extension sends: what it does before #701
 /// numbers the looks.
