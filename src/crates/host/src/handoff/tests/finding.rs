@@ -237,3 +237,32 @@ fn an_earlier_review_unsure_is_kept_across_a_restart() {
     let kept = desk.lock().get(&handoff.id).cloned().unwrap();
     assert_eq!(kept.status, Status::Open, "its answer did not pass");
 }
+
+/// Looking for words never known to have gone in (`desk_finding.rs`,
+/// #509), by the messages the extension sends: what it does before #701
+/// numbers the looks.
+mod desk_finding {
+    use super::*;
+
+    #[test]
+    fn a_look_goes_once_due_and_its_absent_says_they_did_not_go() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        desk.reread(&lines, 5 + FIND_AFTER_MS);
+        assert_eq!(sent_as(&lines, "find").len(), 1);
+        assert!(found(&desk, &request, "absent", 6 + FIND_AFTER_MS));
+        assert!(!desk.lock().get(&handoff.id).unwrap().unsure());
+    }
+
+    #[test]
+    fn a_look_that_cannot_reach_the_extension_is_not_counted() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, _) = unsure(&desk, &lines);
+        lines.find_fails.set(true);
+        desk.reread(&lines, 5 + FIND_AFTER_MS);
+        let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert_eq!(kept.gate.pending.unwrap().looked.1, 0);
+    }
+}

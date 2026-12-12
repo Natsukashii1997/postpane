@@ -267,7 +267,7 @@ mod behind {
 
     /// A review answered as prompt p1 and gone back; the next gone in at 5
     /// with no id known, as the page had not drawn it.
-    fn asked_unseen(desk: &Desk, lines: &Fake) -> String {
+    pub(super) fn asked_unseen(desk: &Desk, lines: &Fake) -> String {
         *lines.asked_as.borrow_mut() = Some("p1".into());
         ruled(desk, lines, "s1", "L2", None, 1).unwrap();
         assert!(desk.observe(&answered(FIX, "m1", "p1"), 3));
@@ -405,5 +405,57 @@ mod behind {
         desk.observe(&read("told", "p1"), 440_000);
         desk.observe(&read("told", "p1"), 560_000);
         assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
+    }
+}
+
+/// The doubt over words already known to have gone in (`book_vanished.rs`,
+/// #669, #699), by the messages the extension sends: what it does before
+/// #701 numbers the looks.
+mod book_vanished {
+    use super::behind::asked_unseen;
+    use super::*;
+
+    /// One look out for the words, the newest prompt an earlier round's.
+    fn one_look(desk: &Desk, lines: &Fake) -> String {
+        let request = asked_unseen(desk, lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(lines, 200_001);
+        assert_eq!(sent_as(lines, "find").len(), 1);
+        request
+    }
+
+    #[test]
+    fn the_only_looks_absent_takes_the_round_back() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = one_look(&desk, &lines);
+        assert!(desk.observe(&found(&request, "absent"), 200_002));
+        assert_eq!(kept(&desk).phase, Phase::Returned, "as before it was asked");
+    }
+
+    #[test]
+    fn found_there_a_later_absent_changes_nothing() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = one_look(&desk, &lines);
+        let before = kept(&desk);
+        desk.observe(&found(&request, "there"), 200_002);
+        assert!(!desk.observe(&found(&request, "absent"), 200_003));
+        let after = kept(&desk);
+        assert_eq!((after.phase, after.rounds), (before.phase, before.rounds));
+    }
+
+    #[test]
+    fn a_look_that_could_not_read_changes_nothing() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = one_look(&desk, &lines);
+        let before = kept(&desk);
+        assert!(!desk.observe(&found(&request, "unread"), 200_002));
+        let after = kept(&desk);
+        assert_eq!(
+            (after.phase, after.rounds, after.auto),
+            (before.phase, before.rounds, before.auto)
+        );
     }
 }
