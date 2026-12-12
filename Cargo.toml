@@ -15,6 +15,12 @@ publish = false
 too_many_arguments = "allow"
 type_complexity = "allow"
 
+# Dev and test builds keep only line tables: panics and backtraces still
+# show file and line, while each worktree's target/ shrinks by about a fifth.
+# Release builds are unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
 # Every crate takes these from here, so one version serves the workspace.
 [workspace.dependencies]
 agent-hud-agents = { path = "src/crates/agents" }
