@@ -38,22 +38,25 @@ impl Handoff {
 impl Book {
     /// `newest` is the newest prompt on the page of `id`'s conversation:
     /// one of its own from before its last words, these may not be there.
-    pub fn doubt(&mut self, id: &str, newest: &str) {
+    /// Whether it was: the page is behind them, if they are there (#699).
+    pub fn doubt(&mut self, id: &str, newest: &str) -> bool {
         let Some(handoff) = self.get_mut(id) else {
-            return;
+            return false;
         };
         let Some(request) = handoff.waited_for().map(str::to_owned) else {
-            return;
+            return false;
         };
         let asked = |s: &&Step| matches!(s.kind, StepKind::Ask | StepKind::Format);
         let mut before = handoff.steps.iter().rev().filter(asked).skip(1);
-        if before.any(|s| s.asked_id.as_deref() == Some(newest)) {
+        let behind = before.any(|s| s.asked_id.as_deref() == Some(newest));
+        if behind {
             handoff.gate.doubted = Some(Doubt {
                 request,
                 after: newest.to_owned(),
                 asked: false,
             });
         }
+        behind
     }
     /// The words to look for for a doubt, each once: its conversation, their
     /// request and the prompt before them.
