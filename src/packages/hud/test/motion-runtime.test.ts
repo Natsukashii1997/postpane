@@ -31,25 +31,81 @@ after(async () => {
   await server?.close();
 });
 
-async function open(query: string) {
+interface Seen {
+  motion: string;
+  /** Per bot canvas: paints plus transform changes in the window. */
+  updates: number[];
+  /** Per bot canvas: whether it is a layer of its own. */
+  layers: boolean[];
+  /** Animations still running on the side bar. */
+  running: number;
+}
+
+async function open(query: string, motion: "full" | "reduce") {
   const page = await browser.newPage({ viewport: { width: 900, height: 956 } });
+  // Each canvas counts what it paints, so a bot drawn from sprites, whose
+  // transform stays put, is seen moving too.
+  await page.addInitScript(() => {
+    const context = CanvasRenderingContext2D.prototype;
+    for (const name of ["clearRect", "drawImage"] as const) {
+      const real = context[name] as (...args: unknown[]) => void;
+      Object.defineProperty(context, name, {
+        value(this: CanvasRenderingContext2D, ...args: unknown[]) {
+          const canvas = this.canvas as HTMLCanvasElement & { paints?: number };
+          canvas.paints = (canvas.paints ?? 0) + 1;
+          return real.apply(this, args);
+        },
+      });
+    }
+  });
   await page.goto(`${base}/?scene=mixed${query}`);
-  await page.waitForSelector(".hud-agent-mark canvas");
-  await page.waitForTimeout(800);
+  await settle(page, motion);
   return page;
 }
 
-/** What the bots did in the next 800ms: how often their canvases changed,
- * how many are layers of their own, and the side bar's motion. */
+/** Waits for the side bar to say it, and for every bot to be drawn. */
+async function settle(page: Page, motion: "full" | "reduce") {
+  await page.waitForFunction(
+    (want) => {
+      const scene = document.querySelector<HTMLElement>(".hud-scene");
+      const canvases = [
+        ...document.querySelectorAll<HTMLCanvasElement>(
+          ".hud-agent-mark canvas",
+        ),
+      ];
+      return (
+        scene?.dataset.motion === want &&
+        canvases.length > 0 &&
+        canvases.every((canvas) => canvas.style.visibility !== "hidden")
+      );
+    },
+    motion,
+    { timeout: 15_000 },
+  );
+  // A bot stills or wakes in the effect after the render that says so.
+  await page.waitForTimeout(300);
+}
+
+/** What the bots did in the next 1.5 seconds. */
 const watch = (page: Page) =>
   page.evaluate(
     () =>
-      new Promise<{ moved: number; layers: number; motion: string }>((done) => {
+      new Promise<Seen>((done) => {
         const scene = document.querySelector<HTMLElement>(".hud-scene")!;
-        let moved = 0;
-        const observer = new MutationObserver((records) => {
-          for (const record of records)
-            if ((record.target as Element).tagName === "CANVAS") moved++;
+        const canvases = [
+          ...document.querySelectorAll<HTMLCanvasElement & { paints?: number }>(
+            ".hud-agent-mark canvas",
+          ),
+        ];
+        const paints = canvases.map((canvas) => canvas.paints ?? 0);
+        const placed = canvases.map((canvas) => canvas.style.transform);
+        const moved = canvases.map(() => 0);
+        const observer = new MutationObserver(() => {
+          canvases.forEach((canvas, index) => {
+            if (canvas.style.transform === placed[index]) return;
+            placed[index] = canvas.style.transform;
+            moved[index]!++;
+          });
         });
         observer.observe(scene, {
           subtree: true,
@@ -58,18 +114,27 @@ const watch = (page: Page) =>
         });
         setTimeout(() => {
           observer.disconnect();
-          const canvases = [
-            ...document.querySelectorAll<HTMLCanvasElement>(
-              ".hud-agent-mark canvas",
-            ),
-          ];
           done({
-            moved,
-            layers: canvases.filter((c) => c.style.willChange === "transform")
-              .length,
             motion: scene.dataset.motion ?? "",
+            updates: canvases.map(
+              (canvas, index) =>
+                (canvas.paints ?? 0) - paints[index]! + moved[index]!,
+            ),
+            layers: canvases.map(
+              (canvas) => canvas.style.willChange === "transform",
+            ),
+            running: document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  animation.playState === "running" &&
+                  scene.contains(
+                    (animation.effect as KeyframeEffect | null)
+                      ?.target as Node | null,
+                  ),
+              ).length,
           });
-        }, 800);
+        }, 1500);
       }),
   );
 
@@ -79,45 +144,65 @@ const flip = async (page: Page, name: "calm" | "systemStill", on: boolean) => {
       (window as unknown as Record<string, (on: boolean) => void>)[key]!(value),
     [name, on] as const,
   );
-  await page.waitForTimeout(300);
+  await settle(page, on ? "reduce" : "full");
 };
 
-const moving = (seen: { moved: number; layers: number; motion: string }) =>
-  seen.moved > 0 && seen.layers > 0 && seen.motion === "full";
-const standing = (seen: { moved: number; layers: number; motion: string }) =>
-  seen.moved === 0 && seen.layers === 0 && seen.motion === "reduce";
+const look = (t: { diagnostic: (message: string) => void }, seen: Seen) =>
+  t.diagnostic(JSON.stringify(seen));
 
-test("with motion on, the bots move, each on a layer of its own (#687)", async () => {
-  const page = await open("");
+// Moving: every bot is a layer and is drawn anew in the window, most of
+// them many times (a lively bot steps 24 times a second, a calm one 6).
+const moving = (seen: Seen) =>
+  seen.motion === "full" &&
+  seen.layers.every(Boolean) &&
+  seen.updates.every((count) => count > 0) &&
+  seen.updates.filter((count) => count >= 5).length * 2 >= seen.updates.length;
+// Standing: no bot draws or moves, none is a layer, nothing on the side
+// bar keeps animating.
+const standing = (seen: Seen) =>
+  seen.motion === "reduce" &&
+  seen.layers.every((layer) => !layer) &&
+  seen.updates.every((count) => count === 0) &&
+  seen.running === 0;
+
+test("with motion on, the bots move, each on a layer of its own (#687)", async (t) => {
+  const page = await open("", "full");
   const seen = await watch(page);
+  look(t, seen);
   assert.ok(moving(seen), JSON.stringify(seen));
   await page.close();
 });
 
-test("the side bar's 动画 switch stills the bots and lets them move again (#687)", async () => {
-  const page = await open("&calm");
+test("the side bar's 动画 switch stills the bots and lets them move again (#687)", async (t) => {
+  const page = await open("&calm", "reduce");
   const off = await watch(page);
+  look(t, off);
   assert.ok(standing(off), JSON.stringify(off));
   await flip(page, "calm", false);
   const on = await watch(page);
+  look(t, on);
   assert.ok(moving(on), JSON.stringify(on));
   await flip(page, "calm", true);
   const again = await watch(page);
+  look(t, again);
   assert.ok(standing(again), JSON.stringify(again));
   await page.close();
 });
 
 // PP687-P2-01: motion's own useReducedMotion reads the system once, so a
 // side bar started with less motion on stayed still after it was turned off.
-test("the system's less motion is followed both ways, on at start too (#687)", async () => {
-  const page = await open("&still");
+test("the system's less motion is followed both ways, on at start too (#687)", async (t) => {
+  const page = await open("&still", "reduce");
   const start = await watch(page);
+  look(t, start);
   assert.ok(standing(start), JSON.stringify(start));
   await flip(page, "systemStill", false);
   const off = await watch(page);
+  look(t, off);
   assert.ok(moving(off), JSON.stringify(off));
   await flip(page, "systemStill", true);
   const on = await watch(page);
+  look(t, on);
   assert.ok(standing(on), JSON.stringify(on));
   await page.close();
 });

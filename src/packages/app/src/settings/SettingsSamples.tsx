@@ -261,7 +261,7 @@ export function SmallHUDPreview({
                           size={metrics.logo}
                           // On a stub the bot stands on light paper, whatever the theme.
                           light={stubbed || light}
-                          enabled={sample.botLogos}
+                          enabled={sample.botLogos && sample.animations}
                           // The same standing bots as the sidebar (Codex's petals, Hermes's portrait).
                           staysBot={staysAsBot(botKey(vendor.name))}
                           state={

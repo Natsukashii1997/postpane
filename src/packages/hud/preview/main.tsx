@@ -13,6 +13,7 @@ import "./preview.css";
 import { FormatProvider } from "@agent-hud/ui/format-context";
 import { HUDScene, HUDLogo } from "../src/HUDScene";
 import { SourceHoverPanel } from "../src/HoverPanel";
+import { HUDGroundProvider } from "../src/ground";
 import { defaultHUDConfig } from "../src/model";
 import { PanelServicesProvider } from "../src/PanelContext";
 import { openHandoffCard } from "../src/alerts/HandoffCard";
@@ -224,13 +225,15 @@ function Preview() {
                 overflow: "auto",
               }}
             >
-              <SourceHoverPanel
-                config={config}
-                snapshot={current.snapshot}
-                light={light}
-                Logo={HUDLogo}
-                active
-              />
+              <HUDGroundProvider look={config} still={calm}>
+                <SourceHoverPanel
+                  config={config}
+                  snapshot={current.snapshot}
+                  light={light}
+                  Logo={HUDLogo}
+                  active
+                />
+              </HUDGroundProvider>
             </div>
           )}
           <HUDScene

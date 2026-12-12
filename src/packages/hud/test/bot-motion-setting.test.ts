@@ -46,7 +46,29 @@ test("less motion is decided in one place, useStill (#687)", () => {
 // layer of its own that repainted the strip under it 24 times a second.
 test("a moving bot's canvas is its own layer, a still one is not (#687)", () => {
   const mark = source("BotMark.tsx");
-  assert.match(mark, /const moves = enabled && !useStill\(\);/);
+  assert.match(
+    mark,
+    /const resting = useStill\(\);\s*const moves = enabled && !resting;/,
+  );
   const canvas = mark.slice(mark.indexOf("<canvas"));
   assert.match(canvas, /willChange: moves \? "transform" : undefined,/);
+});
+
+// PP687-P1-01: `enabled && !useStill()` skipped the hook whenever the bot
+// picture was off, so turning it on or off changed how many hooks BotMark
+// ran. This repository has no lint for the hooks rules; this keeps a hook
+// from sitting after a short-circuit or a condition anywhere in the app.
+test("no hook is called after &&, ||, ?? or ? (#687)", () => {
+  for (const pack of ["hud", "app", "ui"]) {
+    const root = new URL(`../../${pack}/src/`, import.meta.url);
+    for (const path of readdirSync(root, { recursive: true }).map(String)) {
+      if (!/\.tsx?$/.test(path)) continue;
+      const text = readFileSync(new URL(path, root), "utf8");
+      assert.doesNotMatch(
+        text,
+        /(&&|\|\||\?\?|\?)\s*!?\s*use[A-Z]\w*\(/,
+        `${pack}/src/${path}`,
+      );
+    }
+  }
 });

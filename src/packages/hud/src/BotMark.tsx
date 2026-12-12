@@ -50,7 +50,8 @@ export function BotMark({
   const key = botKey(source),
     canvasRef = useRef<HTMLCanvasElement>(null);
   // Less motion, the system's or the side bar's 动画 switch, stills it (#687).
-  const moves = enabled && !useStill();
+  const resting = useStill();
+  const moves = enabled && !resting;
   const wake = useRef<((aimOnly?: boolean) => void) | null>(null),
     localHover = useRef(false),
     localAim = useRef<readonly [number, number]>([0, 0]);
