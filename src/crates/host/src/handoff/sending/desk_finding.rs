@@ -45,7 +45,10 @@ impl Desk {
         let (conversation, request) = (text("conversation"), text("request"));
         let asked_id = message["promptId"].as_str();
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
-        if self.lock().doubt_settled(id, conversation, request) {
+        if self
+            .lock()
+            .doubt_settled(id, conversation, request, text("outcome"))
+        {
             return text("outcome") == "absent" && self.vanished(id, request, now);
         }
         if !self.lock().looked_for(id, conversation, request) {

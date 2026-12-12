@@ -17,6 +17,8 @@ pub struct Doubt {
     /// The extension was asked to look: only then does a word of them being
     /// absent count; one late of an earlier look is not about this.
     asked: bool,
+    /// A look found them there: the page is behind them (#699).
+    there: bool,
 }
 
 /// The request the words of a step are named by, when they are.
@@ -38,22 +40,34 @@ impl Handoff {
 impl Book {
     /// `newest` is the newest prompt on the page of `id`'s conversation:
     /// one of its own from before its last words, these may not be there.
-    pub fn doubt(&mut self, id: &str, newest: &str) {
+    /// Whether it counts as the page behind them (#699): the first time it
+    /// is seen, and after a look found them there; not while no look has
+    /// (round 1 P2-01: one out may yet find them absent; round 2 P1-02: one
+    /// that could not read found nothing). Each other time they are looked
+    /// for again.
+    pub fn doubt(&mut self, id: &str, newest: &str) -> bool {
         let Some(handoff) = self.get_mut(id) else {
-            return;
+            return false;
         };
         let Some(request) = handoff.waited_for().map(str::to_owned) else {
-            return;
+            return false;
         };
         let asked = |s: &&Step| matches!(s.kind, StepKind::Ask | StepKind::Format);
         let mut before = handoff.steps.iter().rev().filter(asked).skip(1);
-        if before.any(|s| s.asked_id.as_deref() == Some(newest)) {
+        if !before.any(|s| s.asked_id.as_deref() == Some(newest)) {
+            return false;
+        }
+        let same = |d: &&Doubt| d.request == request;
+        let seen = handoff.gate.doubted.as_ref().filter(same).map(|d| d.there);
+        if seen != Some(true) {
             handoff.gate.doubted = Some(Doubt {
                 request,
                 after: newest.to_owned(),
                 asked: false,
+                there: false,
             });
         }
+        seen != Some(false)
     }
     /// The words to look for for a doubt, each once: its conversation, their
     /// request and the prompt before them.
@@ -77,16 +91,37 @@ impl Book {
             .collect()
     }
     /// The look for the doubted words of `id`, asked as `request` in
-    /// `conversation`, has its answer: whether it was for them, its last,
-    /// waited on still. Once for each look.
-    pub fn doubt_settled(&mut self, id: &str, conversation: &str, request: &str) -> bool {
+    /// `conversation`, has its answer (`outcome`): whether it was for them,
+    /// its last, waited on still. Once for each look. There, they are kept
+    /// as there (#699); absent, the doubt is done; a look that could not
+    /// read leaves it as it was (round 2 P1-02). Once found there, they stay
+    /// there: two looks may be out at once and answer in any order, and one
+    /// of absent coming after is not for these words (round 3 P1-03).
+    pub fn doubt_settled(
+        &mut self,
+        id: &str,
+        conversation: &str,
+        request: &str,
+        outcome: &str,
+    ) -> bool {
         let Some(handoff) = self.get_mut(id) else {
             return false;
         };
         let asked = |d: &mut Doubt| d.asked && d.request == request;
-        handoff.gate.doubted.take_if(asked).is_some()
-            && handoff.chatgpt_conversation.as_deref() == Some(conversation)
-            && handoff.waited_for() == Some(request)
+        let Some(doubt) = handoff.gate.doubted.take_if(asked) else {
+            return false;
+        };
+        let ours = handoff.chatgpt_conversation.as_deref() == Some(conversation)
+            && handoff.waited_for() == Some(request);
+        if ours && doubt.there {
+            handoff.gate.doubted = Some(doubt);
+            return false;
+        }
+        if ours && outcome != "absent" {
+            let there = doubt.there || outcome == "there";
+            handoff.gate.doubted = Some(Doubt { there, ..doubt });
+        }
+        ours
     }
     /// The words asked as `request`, `id`'s last, are not in the
     /// conversation: they did not go, and their answer is not waited for. A

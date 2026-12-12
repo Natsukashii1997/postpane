@@ -3,7 +3,8 @@
 //! the handoff waited out its 30 minutes with nothing said. What each read
 //! found goes in `turns.jsonl`; reads in a row that find the answer there,
 //! not drawn, stop the auto round trip and leave it to the person, saying
-//! that opening the tab takes it in.
+//! that opening the tab takes it in. So do reads that find the page behind:
+//! an earlier round's prompt its newest (#699).
 use super::Desk;
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
@@ -49,9 +50,18 @@ impl Desk {
         let taken_back = message["anew"] == true && self.heard_checked(&id, outcome, now);
         // A page writing may not have drawn the newest prompt yet.
         let newest = message["promptId"].as_str();
-        if let Some(newest) = newest.filter(|_| message["outcome"] != "streaming") {
-            self.lock().doubt(&id, newest);
-        }
+        let newest = newest.filter(|_| message["outcome"] != "streaming");
+        // An earlier prompt of the handoff's newest on the page, its answer
+        // told, the last words gone in: theirs is not drawn (#699, a tab in a
+        // minimized window drew only up to an earlier round). Only told: a
+        // page waiting, or one ChatGPT broke off, says otherwise (round 1
+        // P1-01).
+        let behind = newest.is_some_and(|newest| self.lock().doubt(&id, newest));
+        let outcome = if behind && outcome == "told" {
+            "undrawn"
+        } else {
+            outcome
+        };
         let changed = self.change(|book| book.reread_result(&id, message["outcome"].as_str(), now));
         let changed = changed || taken_back;
         // The same outcome, read after read: one may be passing.

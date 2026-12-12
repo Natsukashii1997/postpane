@@ -254,3 +254,156 @@ fn a_page_that_could_not_be_loaded_again_is_said_so_when_the_wait_ends() {
         "{halt}"
     );
 }
+
+/// #699 (2026-12-12, handoff h1a2655f290108): a tab in a minimized window
+/// drew the conversation only up to an earlier round, so reads again found
+/// an earlier prompt of the handoff's, answered, as the newest. The words
+/// had gone in; their answer was never drawn. It waited its half hour and
+/// stopped saying ChatGPT went quiet. As an answer not drawn (#457): two
+/// reads in a row leave it to the person, saying opening the tab takes it.
+mod behind {
+    use super::*;
+    use crate::handoff::undrawn::undrawn_halt;
+
+    /// A review answered as prompt p1 and gone back; the next gone in at 5
+    /// with no id known, as the page had not drawn it.
+    fn asked_unseen(desk: &Desk, lines: &Fake) -> String {
+        *lines.asked_as.borrow_mut() = Some("p1".into());
+        ruled(desk, lines, "s1", "L2", None, 1).unwrap();
+        assert!(desk.observe(&answered(FIX, "m1", "p1"), 3));
+        desk.drive(lines, 4);
+        *lines.asked_as.borrow_mut() = None;
+        assert!(ruled(desk, lines, "s1", "L2", None, 5).is_ok());
+        let handoff = kept(desk);
+        assert_eq!(handoff.phase, Phase::Delivered);
+        assert_eq!(handoff.last_asked().unwrap().asked_id, None);
+        lines.requests.borrow().last().unwrap().clone()
+    }
+
+    #[test]
+    fn reads_finding_an_earlier_round_as_the_newest_leave_it_to_the_person() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        // The words are there: the page is behind, not they absent.
+        desk.observe(&found(&request, "there"), 200_002);
+        assert!(kept(&desk).auto, "once may be passing");
+        desk.observe(&read("told", "p1"), 320_000);
+        let after = kept(&desk);
+        assert!(!after.auto);
+        assert_eq!(after.halt.as_deref(), Some(undrawn_halt().as_str()));
+        assert!(!desk.late(200_000 + book::REPLY_WAIT_MS), "said once");
+    }
+
+    #[test]
+    fn words_found_absent_meanwhile_are_not_taken_for_a_page_behind() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        assert!(desk.observe(&found(&request, "absent"), 200_002));
+        desk.observe(&read("told", "p1"), 320_000);
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
+
+    /// Review round 1 P1-01: only a page that told an answer is behind. One
+    /// still waiting, or one ChatGPT broke off, says something else.
+    #[test]
+    fn only_an_answer_told_of_an_earlier_round_is_a_page_behind() {
+        for outcome in ["waiting", "failed", "unloaded", "stale"] {
+            let (_temp, desk) = desk_of(5);
+            let lines = Fake::default();
+            let request = asked_unseen(&desk, &lines);
+            desk.observe(&read(outcome, "p1"), 200_000);
+            desk.reread(&lines, 200_001);
+            desk.observe(&found(&request, "there"), 200_002);
+            desk.observe(&read(outcome, "p1"), 320_000);
+            let after = kept(&desk);
+            assert_ne!(
+                after.halt.as_deref(),
+                Some(undrawn_halt().as_str()),
+                "{outcome}"
+            );
+        }
+    }
+
+    /// Round 1 P2-01: a read while the look for the words is out does not
+    /// count; words found absent later are told as not sent, never as an
+    /// answer not drawn.
+    #[test]
+    fn a_read_before_the_look_answers_waits_for_it() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        assert!(kept(&desk).auto, "the look is out");
+        desk.reread(&lines, 320_001);
+        assert!(desk.observe(&found(&request, "absent"), 320_002));
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
+
+    /// Round 1 P3-01: Changhao asking on in the conversation is not a page
+    /// behind: his prompt is none of the handoff's.
+    #[test]
+    fn his_own_prompt_as_the_newest_is_not_a_page_behind() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        asked_unseen(&desk, &lines);
+        for now in [200_000, 320_000, 440_000] {
+            desk.observe(&read("told", "his"), now);
+        }
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
+
+    /// Round 2 P1-02: a look that could not read the page settles nothing:
+    /// the words are not known to be there, so the page is not known to be
+    /// behind them. Reads go on looking; the half hour still holds.
+    #[test]
+    fn a_look_that_could_not_read_lets_nothing_count() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        for (at, look) in [(200_000, 1), (320_000, 2), (440_000, 3)] {
+            desk.observe(&read("told", "p1"), at);
+            desk.reread(&lines, at + 1);
+            assert_eq!(sent_as(&lines, "find").len(), look, "looked for again");
+            desk.observe(&found(&request, "unread"), at + 2);
+        }
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
+
+    /// Round 3 P1-03: two looks for the same words may be out at once, and
+    /// their answers come in any order. Found there, they stay there: an
+    /// answer of absent coming after does not take the round back.
+    #[test]
+    fn found_there_they_stay_there_whatever_comes_after() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(&lines, 320_001);
+        assert_eq!(sent_as(&lines, "find").len(), 2, "two looks out");
+        let before = kept(&desk);
+        desk.observe(&found(&request, "there"), 320_002);
+        assert!(!desk.observe(&found(&request, "absent"), 320_003));
+        let after = kept(&desk);
+        assert_eq!(after.phase, Phase::Delivered, "not taken back");
+        assert_eq!(after.rounds, before.rounds);
+        assert!(after.auto);
+        // Still behind it: the next read counts on.
+        desk.observe(&read("told", "p1"), 440_000);
+        desk.observe(&read("told", "p1"), 560_000);
+        assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
+    }
+}
