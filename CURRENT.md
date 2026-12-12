@@ -2,6 +2,21 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 驿窗启动时不再自动打开设置窗口（#696）（2026-12-12，Claude，常浩 2026-12-12 在 #687 会话里要求「重启的时候也不打开这个设置页面」；PR 待提交审查，本分支包已装机实测）
+
+- 时间：开工 `2026-12-12 19:35`。来由：每次启动设置窗口都会弹出、驿窗跟着进程序坞，常浩日常用不上设置页；设置窗口开着还多一个网页进程（#687 背靠背里约 2%～3%）。
+- 原因：`src/apps/desktop/src-tauri/tauri.conf.json` 的设置窗口 `main` 没写 `create: false`，Tauri 启动时按配置建出来并显示。起步时从 Agent HUD 带来，`docs/DECIDED.md` 没有登记。
+- 改了哪些文件：`tauri.conf.json` 设置窗口加 `"create": false`；`src/crates/host/src/lib.rs` 加测试 `settings_is_configured_but_not_created_at_launch`（四份 tauri 配置里设置窗口都不在启动时创建），`show_settings` 注释写明启动时窗口不存在、按配置现建；`src/crates/host/src/shell/macos.rs` 顶部注释改正：⌘⌥H 是开关光效，不是打开设置（原注释写错）；`docs/安装与使用.md` 加「打开设置」一段；`docs/DECIDED.md` 登记一行。
+- 行为变化：原来每次启动都弹出设置窗口、驿窗出现在程序坞；现在启动只出侧栏、不在程序坞。打开设置的入口不变：悬停面板底部「设置」、在访达或聚焦搜索里再打开一次驿窗、菜单栏图标菜单「设置…」（图标默认不显示）；设置或统计窗口开着时驿窗才在程序坞。
+- 测试：新测试改前先红：`assertion failed: tauri.conf.json: Settings opens at launch`（`evidence/2026-12-12-696-no-settings-at-launch/red.txt`）。提交 dcbe227f 上本机全量：`pnpm run check` 退出码 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。
+- 验证：装本分支包（`2bb84b9c64c1`）到 `/Applications`，19:44:20 启动后用 `CGWindowListCopyWindowInfo` 列屏上窗口：只有侧栏一个（layer 26，940×956），`lsappinfo` 类型 `UIElement`（不在程序坞）；`open /Applications/PostPane.app` 再打开一次后多出 `PostPane — Settings`（layer 0，960×720），类型变 `Foreground`；点关闭后回到只有侧栏、`UIElement`。原样输出 `after-launch-windows.txt`、`after-reopen-windows.txt`、`after-close-windows.txt`。悬停面板「设置」按钮电脑控制点不动（L-09），它和再次打开走同一个 `show_settings`，没单独点。
+- 截图：无界面外观改动；装机冒烟 `evidence/2026-12-12-696-no-settings-at-launch/smoke-*.png`。
+- 发布与回读：本分支包已装，产物 `2bb84b9c64c1` / 已装 `2bb84b9c64c1`；回滚 `ditto "evidence/2026-12-12-696-no-settings-at-launch/PostPane-db557265af15.app" /Applications/PostPane.app`。合并后从 main 重打重装。
+- 遗留与范围外：第一次装驿窗的人启动后也只看到侧栏，安装文档已写打开设置的入口；Windows、Linux 没有程序坞重开，入口是悬停面板和菜单栏图标，没在那两个系统上验。已登记 DECIDED.md。
+- 主线：启动不开设置（#696）▶ 审查、合并装机。
+- skill 进化：无。
+- 本轮新坑：无。
+
 ## 侧栏空闲时一直在重画：关「动画」小人真的停下，动着的小人画布单独成层，系统减弱动效实时跟随（#687）（2026-12-12，Claude，常浩 2026-12-12 回「查合成进程为什么一直在画。把这个问题彻底根因解决，一路做到底，不用再问我了」；PR #688 已合并 `85645483`，主目录已拉齐，main 包已装机）
 
 - 时间：开工 `2026-12-12 10:04`。来由：对照实验（上一节主线）测出系统合成进程常驻约 18%，关「动画」反升到 70%～90%。
