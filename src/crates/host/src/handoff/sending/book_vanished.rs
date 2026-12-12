@@ -38,7 +38,9 @@ impl Handoff {
 impl Book {
     /// `newest` is the newest prompt on the page of `id`'s conversation:
     /// one of its own from before its last words, these may not be there.
-    /// Whether it was: the page is behind them, if they are there (#699).
+    /// Whether it was with no look for them out, the last one answered: the
+    /// page is then behind words that are there (#699, review round 1
+    /// P2-01: one still out may yet find them absent).
     pub fn doubt(&mut self, id: &str, newest: &str) -> bool {
         let Some(handoff) = self.get_mut(id) else {
             return false;
@@ -49,6 +51,7 @@ impl Book {
         let asked = |s: &&Step| matches!(s.kind, StepKind::Ask | StepKind::Format);
         let mut before = handoff.steps.iter().rev().filter(asked).skip(1);
         let behind = before.any(|s| s.asked_id.as_deref() == Some(newest));
+        let looking = handoff.gate.doubted.is_some();
         if behind {
             handoff.gate.doubted = Some(Doubt {
                 request,
@@ -56,7 +59,7 @@ impl Book {
                 asked: false,
             });
         }
-        behind
+        behind && !looking
     }
     /// The words to look for for a doubt, each once: its conversation, their
     /// request and the prompt before them.

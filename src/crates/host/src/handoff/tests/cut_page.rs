@@ -309,4 +309,57 @@ mod behind {
         let after = kept(&desk);
         assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
     }
+
+    /// Review round 1 P1-01: only a page that told an answer is behind. One
+    /// still waiting, or one ChatGPT broke off, says something else.
+    #[test]
+    fn only_an_answer_told_of_an_earlier_round_is_a_page_behind() {
+        for outcome in ["waiting", "failed", "unloaded", "stale"] {
+            let (_temp, desk) = desk_of(5);
+            let lines = Fake::default();
+            let request = asked_unseen(&desk, &lines);
+            desk.observe(&read(outcome, "p1"), 200_000);
+            desk.reread(&lines, 200_001);
+            desk.observe(&found(&request, "there"), 200_002);
+            desk.observe(&read(outcome, "p1"), 320_000);
+            let after = kept(&desk);
+            assert_ne!(
+                after.halt.as_deref(),
+                Some(undrawn_halt().as_str()),
+                "{outcome}"
+            );
+        }
+    }
+
+    /// Round 1 P2-01: a read while the look for the words is out does not
+    /// count; words found absent later are told as not sent, never as an
+    /// answer not drawn.
+    #[test]
+    fn a_read_before_the_look_answers_waits_for_it() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        assert!(kept(&desk).auto, "the look is out");
+        desk.reread(&lines, 320_001);
+        assert!(desk.observe(&found(&request, "absent"), 320_002));
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
+
+    /// Round 1 P3-01: Changhao asking on in the conversation is not a page
+    /// behind: his prompt is none of the handoff's.
+    #[test]
+    fn his_own_prompt_as_the_newest_is_not_a_page_behind() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        asked_unseen(&desk, &lines);
+        for now in [200_000, 320_000, 440_000] {
+            desk.observe(&read("told", "his"), now);
+        }
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
 }

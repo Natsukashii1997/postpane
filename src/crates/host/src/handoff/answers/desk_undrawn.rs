@@ -51,11 +51,17 @@ impl Desk {
         // A page writing may not have drawn the newest prompt yet.
         let newest = message["promptId"].as_str();
         let newest = newest.filter(|_| message["outcome"] != "streaming");
-        // An earlier prompt of the handoff's newest on the page, its last
-        // words gone in: their answer is not drawn (#699, a tab in a
-        // minimized window drew only up to an earlier round).
+        // An earlier prompt of the handoff's newest on the page, its answer
+        // told, the last words gone in: theirs is not drawn (#699, a tab in a
+        // minimized window drew only up to an earlier round). Only told: a
+        // page waiting, or one ChatGPT broke off, says otherwise (round 1
+        // P1-01).
         let behind = newest.is_some_and(|newest| self.lock().doubt(&id, newest));
-        let outcome = if behind { "undrawn" } else { outcome };
+        let outcome = if behind && outcome == "told" {
+            "undrawn"
+        } else {
+            outcome
+        };
         let changed = self.change(|book| book.reread_result(&id, message["outcome"].as_str(), now));
         let changed = changed || taken_back;
         // The same outcome, read after read: one may be passing.
