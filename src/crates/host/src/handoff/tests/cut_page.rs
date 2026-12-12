@@ -380,4 +380,30 @@ mod behind {
         let after = kept(&desk);
         assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
     }
+
+    /// Round 3 P1-03: two looks for the same words may be out at once, and
+    /// their answers come in any order. Found there, they stay there: an
+    /// answer of absent coming after does not take the round back.
+    #[test]
+    fn found_there_they_stay_there_whatever_comes_after() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(&lines, 320_001);
+        assert_eq!(sent_as(&lines, "find").len(), 2, "two looks out");
+        let before = kept(&desk);
+        desk.observe(&found(&request, "there"), 320_002);
+        assert!(!desk.observe(&found(&request, "absent"), 320_003));
+        let after = kept(&desk);
+        assert_eq!(after.phase, Phase::Delivered, "not taken back");
+        assert_eq!(after.rounds, before.rounds);
+        assert!(after.auto);
+        // Still behind it: the next read counts on.
+        desk.observe(&read("told", "p1"), 440_000);
+        desk.observe(&read("told", "p1"), 560_000);
+        assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
+    }
 }

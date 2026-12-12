@@ -94,7 +94,9 @@ impl Book {
     /// `conversation`, has its answer (`outcome`): whether it was for them,
     /// its last, waited on still. Once for each look. There, they are kept
     /// as there (#699); absent, the doubt is done; a look that could not
-    /// read leaves it as it was (round 2 P1-02).
+    /// read leaves it as it was (round 2 P1-02). Once found there, they stay
+    /// there: two looks may be out at once and answer in any order, and one
+    /// of absent coming after is not for these words (round 3 P1-03).
     pub fn doubt_settled(
         &mut self,
         id: &str,
@@ -111,6 +113,10 @@ impl Book {
         };
         let ours = handoff.chatgpt_conversation.as_deref() == Some(conversation)
             && handoff.waited_for() == Some(request);
+        if ours && doubt.there {
+            handoff.gate.doubted = Some(doubt);
+            return false;
+        }
         if ours && outcome != "absent" {
             let there = doubt.there || outcome == "there";
             handoff.gate.doubted = Some(Doubt { there, ..doubt });
