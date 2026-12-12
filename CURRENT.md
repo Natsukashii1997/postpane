@@ -12,7 +12,7 @@
 - 测试：新增驿窗 3 条（`tests/finding.rs` `looks` 两条、`tests/cut_page.rs` 一条）、插件 1 条；驿窗两条反例去掉修复即红、插件那条改前即红。改了原有测试两处：`book_finding.rs` `a_look_past_a_mending_names_its_prompt` 的期望多了编号 1，`tests/driver.rs` 的替身跟着接口多一个参数（Codex 审过通过）。`pnpm run check` 通过；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 1446 条）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。为过推送前「没有测试保护不许大改结构」的检查，分支从 main 重新起头：先一个只加测试的提交（`tests/cut_page.rs` `book_vanished`、`tests/finding.rs` `desk_finding` 两组，在 main 原代码上通过），再一个提交放全部代码改动，用 `--force-with-lease` 推过两次。另：开发中单独跑插件测试时第一遍挂过 1 条、没留日志，之后连跑两遍和全量都通过。
 - 验证：替身通过。真实环境要你把插件重新加载到 0.2.25，并且等两次找话真的同时在路上才看得到。
 - 截图：无界面改动。
-- 发布与回读：见 PR 合并后的补记。
+- 发布与回读：PR #704 审查 8 轮通过（审查链 `r1a26a9e366601`：P1-01～P1-03、P2-01 已修，P2-02 转 #708；第 7 轮是误送进来的 #710），合并 `6faa0217`。2026-12-13 00:45 从 main 打包装机，`install.sh` 回读「产物 ff53fb2aa8cb / 已装 ff53fb2aa8cb」，装前装后的差别是侧栏小签和计数，本次没改界面。插件仍是 0.2.24（日志「this app was built with 0.2.25」），等 PR #707（改 0.2.26）合并后常浩一次重新加载。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-13-701-look-id/PostPane-72e866339acd.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 本轮新坑：无。
 
 ## ChatGPT「写作」块被当成输入框和编辑中的提问，页面一直不肯重新加载；拒绝时把原因带回驿窗（#702）（2026-12-12，Claude，常浩 2026-12-12 经工作台会话转达「按剩下的嫌疑定位并修」「拒绝原因要带回来」；PR #703 已合并 `b9610031`，已从 main 装机回读；插件 0.2.24 待常浩重新加载）
