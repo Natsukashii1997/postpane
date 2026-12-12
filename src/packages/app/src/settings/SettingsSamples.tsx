@@ -387,7 +387,7 @@ export function PanelPreview({
               : { background: light ? "#f5f5f7" : "#161618" }),
           }}
         >
-          <HUDGroundProvider look={config}>
+          <HUDGroundProvider look={config} still={!config.animations}>
             <PaperContext.Provider value={paper}>
               <SourceHoverPanel
                 config={config}
