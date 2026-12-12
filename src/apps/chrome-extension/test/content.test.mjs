@@ -1481,7 +1481,10 @@ test("an answer ending while the page is scrolled up is not told as an older tur
   // The page goes to the end (a click each second) before it tells: waited
   // for, not a fixed time (the check of #704 failed at 2.5 s).
   const complete = (told) => told.filter((m) => m.phase === "complete");
-  const done = complete(await turnsWhen(page, (t) => complete(t).length > 0));
+  await turnsWhen(page, (t) => complete(t).length > 0);
+  // A moment more: an answer told twice would show by now (#710 review).
+  await page.waitForTimeout(1000);
+  const done = complete(await turns(page));
   assert.deepEqual(
     done.map((m) => m.messageId),
     ["m9"],
