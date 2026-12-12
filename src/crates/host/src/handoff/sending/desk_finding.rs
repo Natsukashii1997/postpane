@@ -45,6 +45,12 @@ impl Desk {
         let (conversation, request) = (text("conversation"), text("request"));
         let asked_id = message["promptId"].as_str();
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
+        // Not loaded again to look, the page says why (#705).
+        if let Some(why) = message["heldBy"].as_str() {
+            agent_hud_runtime::note!(
+                "ChatGPT page of {conversation} was not loaded again to look for {request}: {why}"
+            );
+        }
         if self
             .lock()
             .doubt_settled(id, conversation, request, text("outcome"))

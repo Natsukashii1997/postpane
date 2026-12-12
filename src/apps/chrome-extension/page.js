@@ -12,6 +12,9 @@
     // editable ProseMirror of its own before the composer (#702,
     // 2026-12-12): not the composer, and not a message being edited.
     writing: '[data-testid="chatgpt-writing-block"]',
+    // A writing block's text: not its label 「写作」 above, nor the
+    // follow-up suggestions ChatGPT may draw under its card (#706).
+    writingText: "[data-markdown-copy-content]",
     // In the form, as send and stop are (#703 review P2-03): no other
     // editable box on the page is taken for it.
     composer:
@@ -388,6 +391,13 @@
     const out = [];
     for (const child of node.children) {
       if (child.matches(SEL.skip)) continue;
+      // Its text alone; all of it should ChatGPT draw that otherwise.
+      if (child.matches(SEL.writing)) {
+        out.push(
+          ...blocks(child.querySelector(SEL.writingText) ?? child, depth),
+        );
+        continue;
+      }
       if (isCode(child)) out.push(...codeBlock(child));
       else if (child.matches("ul, ol")) out.push(list(child, depth));
       else if (child.matches("h1, h2, h3, h4, h5, h6"))

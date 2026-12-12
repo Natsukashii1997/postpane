@@ -1128,7 +1128,9 @@ async function writingBlock() {
       <div><header><span><span>写作</span></span><button aria-label="复制"></button><button aria-label="打开编辑器"></button></header></div>
       <div><div><div data-markdown-copy-content=""><div>
         <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="开始写作"><h1>睡眠之后</h1><p>先重新加载再读。</p></div>
-      </div></div></div></div></div>`;
+      </div></div></div></div>
+      <div><div><span>↪</span><span>把正文收束为八节</span></div><div><span>↪</span><span>压缩重复的表述</span></div></div>
+      </div>`;
     answers[answers.length - 1].appendChild(block);
   });
   await two.addScriptTag({ path: script });
@@ -1190,6 +1192,24 @@ test("words go into the composer, not into a writing block", async () => {
         .textContent.includes("第三轮"),
     )),
   );
+  await two.close();
+});
+
+// #706 (#693 second sleep test): the block's own label 「写作」 and the
+// follow-up suggestions ChatGPT draws under its card are not the answer;
+// read in, the answer's last four lines were not its last, and PostPane
+// asked ChatGPT to mend them.
+test("only a writing block's text is the answer, not its label or suggestions", async () => {
+  const two = await writingBlock();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.ok(
+    reply.markdown.endsWith(
+      "结论：[PR](https://github.com/x/y/pull/1) 需修改\n\n# 睡眠之后\n\n先重新加载再读。",
+    ),
+    reply.markdown,
+  );
+  assert.ok(!reply.markdown.includes("写作"), reply.markdown);
+  assert.ok(!reply.markdown.includes("收束"), reply.markdown);
   await two.close();
 });
 
