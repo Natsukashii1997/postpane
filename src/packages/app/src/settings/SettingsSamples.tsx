@@ -346,6 +346,7 @@ export function PanelPreview({
     () => (config.mode === "notch" ? null : paperOf(light)),
     [config.mode, light],
   );
+  const still = !config.animations || !snapshot.settings.animations;
   const inset = 16;
   const full = config.panelWidth + inset * 2;
   const scale = width / full;
@@ -387,7 +388,7 @@ export function PanelPreview({
               : { background: light ? "#f5f5f7" : "#161618" }),
           }}
         >
-          <HUDGroundProvider look={config} still={!config.animations}>
+          <HUDGroundProvider look={config} still={still}>
             <PaperContext.Provider value={paper}>
               <SourceHoverPanel
                 config={config}
@@ -395,8 +396,7 @@ export function PanelPreview({
                 light={light}
                 Logo={HUDLogo}
                 active={active}
-                // As tall as the HUD lets it be on a screen like this one;
-                // past that it scrolls, as on screen.
+                // At most as tall as on such a screen; past that it scrolls.
                 maxHeight={Math.round(screen.availHeight * 0.8)}
               />
             </PaperContext.Provider>

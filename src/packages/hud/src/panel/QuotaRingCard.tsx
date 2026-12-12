@@ -2,7 +2,7 @@
  * segmented ring on the left, then a line per window, its name on the left
  * and its figure and reset on the right. Pointing at a line lights its arc. */
 import { useState } from "react";
-import { useReducedMotionConfig } from "motion/react";
+import { useStill } from "../still";
 import type { Quota } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
 import {
@@ -47,8 +47,8 @@ export function QuotaRingCard({
   const colors = usePanelPalette(light),
     format = useFormat(),
     services = usePanelServices(),
-    // The panel hands down the side bar's 动画 switch as motion's setting (#687).
-    reduceMotion = useReducedMotionConfig() ?? false,
+    // The side bar's 动画 switch or the system's, as it changes (#687).
+    reduceMotion = useStill(),
     [lit, setLit] = useState<number | null>(null);
   const ring = RINGS[ringSize] ?? RINGS.medium;
   const drawn = rows.slice(0, MAX_USAGE_ITEMS);

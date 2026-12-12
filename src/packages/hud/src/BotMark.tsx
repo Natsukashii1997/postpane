@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useReducedMotionConfig } from "motion/react";
 import { botKey, loadArtwork } from "./bots/artwork";
 import { drawsClawdSprites, loadClawd, type MarkState } from "./bots/clawd";
 import { BotActor } from "./bots/bot-actor";
@@ -14,6 +13,7 @@ import { botRenderLook, renderBot, renderLogo } from "./bots/bot-renderer";
 import { stillSignImage } from "./bots/bot-signs";
 import type { ClawdActorFrame } from "./bots/clawd-actor";
 import { HUDArtwork } from "./HUDArtwork";
+import { useStill } from "./still";
 
 export interface BotMarkProps {
   source: string;
@@ -50,8 +50,7 @@ export function BotMark({
   const key = botKey(source),
     canvasRef = useRef<HTMLCanvasElement>(null);
   // Less motion, the system's or the side bar's 动画 switch, stills it (#687).
-  const reduced = useReducedMotionConfig();
-  const moves = enabled && !reduced;
+  const moves = enabled && !useStill();
   const wake = useRef<((aimOnly?: boolean) => void) | null>(null),
     localHover = useRef(false),
     localAim = useRef<readonly [number, number]>([0, 0]);
@@ -110,7 +109,6 @@ export function BotMark({
     if (!canvas || !ctx) return;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
-    const media = matchMedia("(prefers-reduced-motion: reduce)");
     let clean = () => {};
     void Promise.all([
       loadArtwork(key, light),
@@ -169,7 +167,7 @@ export function BotMark({
             pad = key === "claude" ? Math.ceil(side * 0.3) : 0,
             extent = Math.ceil(side * 1.6) + hair * 2 + pad * 2;
           const layout = `${side}:${scale}:${hair}:${extent}`;
-          const still = media.matches || !input.moves || !form;
+          const still = !input.moves || !form;
           const sprites = Boolean(
             key === "claude" && sheet && drawsClawdSprites(input.size, scale),
           );
@@ -313,28 +311,19 @@ export function BotMark({
         const resume = () => {
           step();
         };
-        const resourceChanged = () => {
-          actor.invalidate();
-          step();
-        };
         wake.current = (aimOnly = false) => {
           // Aim is retained for the existing due frame. A still mark, or an actor
           // already waiting on its timer, needs no additional pointer wake.
           if (
             aimOnly &&
-            (media.matches ||
-              !props.current.moves ||
-              !form ||
-              clock() < actor.due - 0.004)
+            (!props.current.moves || !form || clock() < actor.due - 0.004)
           )
             return;
           step();
         };
-        media.addEventListener("change", resourceChanged);
         window.addEventListener("resize", resume);
         document.addEventListener("visibilitychange", resume);
         clean = () => {
-          media.removeEventListener("change", resourceChanged);
           window.removeEventListener("resize", resume);
           document.removeEventListener("visibilitychange", resume);
         };

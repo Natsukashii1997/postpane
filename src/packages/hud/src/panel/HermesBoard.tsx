@@ -4,7 +4,7 @@
 // thing it was asked under the box; a bot without lists the latest three asks and whether
 // each was answered.
 import { type CSSProperties } from "react";
-import { useReducedMotionConfig } from "motion/react";
+import { useStill } from "../still";
 import { GoButton } from "../GoButton";
 import { OpenNotice, useOpenFailures } from "../OpenNotice";
 import { failureOf } from "../open-result";
@@ -45,7 +45,7 @@ function useDeskInks(light: boolean) {
 function Dot({ color, pulse }: { color: string; pulse?: boolean }) {
   // Reduced motion, by the system or the side bar's 动画 switch, keeps the
   // replying dot still (#687).
-  const reduced = useReducedMotionConfig();
+  const reduced = useStill();
   return (
     <i
       aria-hidden

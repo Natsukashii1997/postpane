@@ -14,7 +14,8 @@ const LookGround = createContext(false);
  * shows through (Open's `hudLook` in the environment): a solid surface with
  * a transparency. Set once where a screen's look is drawn, the HUD itself and
  * every picture of it. `still` (less motion, by the system or the side bar's
- * 动画 switch) reaches every bot and motion part as motion's setting (#687). */
+ * 动画 switch, see useStill) reaches every bot and motion part as motion's
+ * setting; not still is "never", as motion's "user" reads the system once (#687). */
 export function HUDGroundProvider({
   look,
   still,
@@ -26,7 +27,7 @@ export function HUDGroundProvider({
 }) {
   const { seeThrough = false } = lookGround(look, false);
   return (
-    <MotionConfig reducedMotion={still ? "always" : "user"}>
+    <MotionConfig reducedMotion={still ? "always" : "never"}>
       <LookGround.Provider value={seeThrough}>{children}</LookGround.Provider>
     </MotionConfig>
   );

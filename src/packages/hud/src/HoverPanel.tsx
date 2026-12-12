@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUpRight, Settings } from "lucide-react";
-import { MotionConfig } from "motion/react";
 import type { Quota, Snapshot } from "@agent-hud/protocol";
 import { Button } from "@agent-hud/ui/components/button";
 import { defaultHUDConfig, vendorKey, type HUDConfig } from "./model";
@@ -31,6 +30,7 @@ import { blockListed } from "./panel/agent-board";
 import { missingReadingNotice } from "./panel/account-labels";
 import { snapshotLanguage } from "@agent-hud/ui/format";
 import { useSpotlight } from "./panel/spotlight";
+import { useStill } from "./still";
 
 export { SOURCE_PANEL } from "./panel/theme";
 
@@ -76,8 +76,8 @@ export const SourceHoverPanel = memo(function SourceHoverPanel({
   const services = usePanelServices();
   const [draftError, setDraftError] = useState<string | null>(null);
   const panelElement = useRef<HTMLDivElement>(null),
-    [contentWidth, setContentWidth] = useState<number>();
-  const moves = config.animations && snapshot.settings.animations;
+    [contentWidth, setContentWidth] = useState<number>(),
+    moves = !useStill() && config.animations && snapshot.settings.animations;
   const { scroller, lit } = useSpotlight(spotlight, moves);
   useEffect(() => {
     const element = panelElement.current;
@@ -450,12 +450,8 @@ export const SourceHoverPanel = memo(function SourceHoverPanel({
       </footer>
     </div>
   );
-  // The panel's charts move as the HUD does: not with 动画 off or less motion.
-  return (
-    <MotionConfig reducedMotion={moves ? "user" : "always"}>
-      {panel}
-    </MotionConfig>
-  );
+  // The panel's motion follows HUDGroundProvider round it (#687).
+  return panel;
 });
 
 /** The footer's two links: settings, and the Statistics window. */

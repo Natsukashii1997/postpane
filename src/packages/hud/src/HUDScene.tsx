@@ -10,7 +10,6 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { useReducedMotion } from "motion/react";
 import type { Snapshot } from "@agent-hud/protocol";
 import { HUDArtwork as HUDLogo } from "./HUDArtwork";
 export { HUDArtwork as HUDLogo } from "./HUDArtwork";
@@ -76,6 +75,7 @@ import {
   type StatsTarget,
 } from "./panel/listed-sessions";
 import { HUDGroundProvider } from "./ground";
+import { useStill } from "./still";
 import { PaperContext, paperOf, relayPaperOf } from "./paper";
 import { WeeklyMark } from "./scene/WeeklyMark";
 import { useOpenSettings } from "./scene/useOpenSettings";
@@ -215,7 +215,7 @@ export function HUDScene({
     [sourceConfig, dragPreview],
   );
   const reduceMotion = Boolean(
-    useReducedMotion() || !config.animations || !snapshot.settings.animations,
+    useStill() || !config.animations || !snapshot.settings.animations,
   );
   const id = useId().replaceAll(":", "");
   const scene = useRef<HTMLElement>(null);
