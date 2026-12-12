@@ -910,3 +910,25 @@ test("PostPane's own words left in the box do not keep a page gone bad; Changhao
   assert.equal((await reading(id)).outcome, "told");
   assert.equal(loads.get(url), before + 1);
 });
+
+test("the toolbar button, with no PostPane here: grey, saying Chrome finds no bridge; both icons load in Chrome (#712)", async () => {
+  // No native host is installed for this browser: the port closes as soon
+  // as it opens, and the title says why.
+  let title = "";
+  for (let tries = 0; tries < 50 && !/有问题/.test(title); tries++) {
+    title = await worker.evaluate(() => chrome.action.getTitle({}));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const { name, version } = JSON.parse(
+    readFileSync(join(extension, "manifest.json"), "utf8"),
+  );
+  assert.equal(
+    title,
+    `${name} ${version}\n有问题：Chrome 找不到驿窗的转接程序：驿窗没装好，或没在驿窗设置「智能体插件」里登记 ChatGPT 插件。插件会自动重连`,
+  );
+  // A file Chrome cannot load is refused: each set takes.
+  await worker.evaluate(async () => {
+    await chrome.action.setIcon({ path: icons("") });
+    await chrome.action.setIcon({ path: icons("-gray") });
+  });
+});

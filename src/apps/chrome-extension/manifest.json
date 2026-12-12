@@ -5,6 +5,21 @@
   "description": "把驿窗接力里的 ChatGPT 会话接进驿窗：只读、只报驿窗名单里的会话。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy8og3YncDugHIAQ6fh89lN0fB+wmhpcQUarRtBLOq9GViEVlEYqQcQCBV91xbhZaJAyHV3a/c8g4IH2EZLBrrfakIcVsmzctI7Ze6mktf82oJ6XzGHlMnqHMeAWVEx6/xbZTb75gQvW78tSSD1ujqKzpsZhLovCjs7mp0tBTK2JITgD7yEq0RPDXdDmkzmOWi5kwOdVqJTk5B1e1nshYBS3BwIO1mNotngNKMMsH+91xAXLuLBeDGQEXfG+uGRyo8K/oqNvz9jxuE4f2uwMgjYLI+v/NM4mbytVc7eTR1sLeYWobJzUZsDzrX6ISbzDjI35QEwETICbqIx3FXLDM0QIDAQAB",
   "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "驿窗 · ChatGPT 接力：正在连接驿窗",
+    "default_icon": {
+      "16": "icons/16-gray.png",
+      "32": "icons/32-gray.png",
+      "48": "icons/48-gray.png",
+      "128": "icons/128-gray.png"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },
