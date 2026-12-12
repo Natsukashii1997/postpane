@@ -10,7 +10,15 @@
 import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -931,4 +939,85 @@ test("the toolbar button, with no PostPane here: grey, saying Chrome finds no br
     await chrome.action.setIcon({ path: icons("") });
     await chrome.action.setIcon({ path: icons("-gray") });
   });
+});
+
+// A stand-in for PostPane's bridge, found by Chromium in the profile as the
+// real one is in Chrome's: it says the watch list PostPane tells first, and
+// stays till `down` is there; started again while it is, it goes at once.
+const HOST_SCRIPT = `
+const { existsSync } = require("node:fs");
+const down = process.env.POSTPANE_DOWN;
+if (existsSync(down)) process.exit(0);
+const body = Buffer.from(JSON.stringify({ type: "watch", conversations: ["a", "b"] }));
+const size = Buffer.alloc(4);
+size.writeUInt32LE(body.length);
+process.stdout.write(Buffer.concat([size, body]));
+process.stdin.resume();
+setInterval(() => existsSync(down) && process.exit(0), 100);
+`;
+
+test("the toolbar button with a native host that tells the list: 正常, then grey as it exits (#712)", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "postpane-toolbar-"));
+  let context;
+  try {
+    const profile = join(scratch, "profile");
+    const down = join(scratch, "down");
+    const script = join(scratch, "host.cjs");
+    const launcher = join(scratch, "host.sh");
+    writeFileSync(script, HOST_SCRIPT);
+    writeFileSync(
+      launcher,
+      `#!/bin/sh\nPOSTPANE_DOWN='${down}' exec '${process.execPath}' '${script}' "$@"\n`,
+    );
+    chmodSync(launcher, 0o755);
+    mkdirSync(join(profile, "NativeMessagingHosts"), { recursive: true });
+    writeFileSync(
+      join(profile, "NativeMessagingHosts", "com.postpane.chatgpt.json"),
+      JSON.stringify({
+        name: "com.postpane.chatgpt",
+        description: "PostPane stand-in",
+        path: launcher,
+        type: "stdio",
+        allowed_origins: [
+          "chrome-extension://fjjbgamejbdjdaddinacpbmaeokinbjl/",
+        ],
+      }),
+    );
+    context = await chromium.launchPersistentContext(profile, {
+      channel: "chromium",
+      args: [
+        `--disable-extensions-except=${extension}`,
+        `--load-extension=${extension}`,
+      ],
+    });
+    const worker =
+      context.serviceWorkers()[0] ??
+      (await context.waitForEvent("serviceworker"));
+    const { name, version } = JSON.parse(
+      readFileSync(join(extension, "manifest.json"), "utf8"),
+    );
+    const titled = async (pattern) => {
+      let title = "";
+      for (let tries = 0; tries < 100 && !pattern.test(title); tries++) {
+        title = await worker.evaluate(() => chrome.action.getTitle({}));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return title;
+    };
+    assert.equal(
+      await titled(/正常/),
+      `${name} ${version}\n正常：已连上驿窗，名单里 2 个会话`,
+    );
+    assert.equal(await worker.evaluate(() => listed), true);
+    // The bridge going (PostPane quit): what Chrome says of it is told.
+    writeFileSync(down, "");
+    assert.equal(
+      await titled(/有问题/),
+      `${name} ${version}\n有问题：驿窗没开，或和驿窗的连接断了。插件会自动重连`,
+    );
+    assert.equal(await worker.evaluate(() => listed), false);
+  } finally {
+    await context?.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
