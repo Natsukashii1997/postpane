@@ -1,5 +1,6 @@
-//! macOS: the Dock icon follows the open windows, ⌘⌥H shows Settings, a Dock
-//! click reopens Settings, and Statistics draws under a transparent title bar.
+//! macOS: the Dock icon follows the open windows, ⌘⌥H toggles the glow, a
+//! Dock click reopens Settings, and Statistics draws under a transparent title
+//! bar. The app starts without Settings (#696), so outside the Dock.
 use tauri::Manager;
 
 #[path = "macos_hotkey.rs"]
