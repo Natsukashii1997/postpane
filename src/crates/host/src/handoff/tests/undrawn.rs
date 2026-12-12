@@ -37,6 +37,23 @@ fn what_a_read_again_found_is_written_down_with_the_tab_it_found() {
     assert_eq!(line["at"], 5);
 }
 
+// #702: a page not loaded again says why; that goes down with the read, so
+// the log tells it, not a look at the page.
+#[test]
+fn why_a_page_was_not_loaded_again_is_written_down_with_the_read() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    opened(&desk, &lines);
+    let mut held = reread("stale");
+    held["heldBy"] = json!("draft");
+    desk.observe(&held, 5);
+    let line = turn_lines(&temp).pop().expect("a line for the read");
+    assert_eq!(line["heldBy"], "draft");
+    desk.observe(&reread("unanswered"), 6);
+    let line = turn_lines(&temp).pop().unwrap();
+    assert!(line.get("heldBy").is_none(), "{line}");
+}
+
 #[test]
 fn two_reads_in_a_row_finding_the_answer_undrawn_leave_it_to_the_person() {
     let (_temp, desk) = desk();

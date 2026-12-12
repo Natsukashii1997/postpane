@@ -5158,6 +5158,26 @@ test("a read anew loads the page again before it reads, and says what is there",
   assert.equal((await anew([false, told669]))[0], "stale");
 });
 
+// #702: a page that will not be loaded again says why, and PostPane hears
+// it; one from before that says only no is "busy".
+test("a page not loaded again for a read says why", async () => {
+  const held = async (said) => {
+    const read = await read669([said, told669], {
+      before: [
+        (listeners, conversation) =>
+          listeners.port({ type: "reread", conversation, anew: true }),
+      ],
+    });
+    return [read.found[0].outcome, read.found[0].heldBy];
+  };
+  assert.deepEqual(await held({ reload: false, why: "draft" }), [
+    "stale",
+    "draft",
+  ]);
+  assert.deepEqual(await held(false), ["stale", "busy"]);
+  assert.deepEqual(await held(true), ["told", undefined]);
+});
+
 // Review PP670-P2-01: answered, the words kept to know them by are let go.
 test("the words last sent are let go once they are answered", async () => {
   const words = "【驿窗送审 h1~send5】第 2 轮";

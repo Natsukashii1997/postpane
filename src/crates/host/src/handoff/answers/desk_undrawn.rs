@@ -37,6 +37,14 @@ impl Desk {
         if !missing.is_empty() {
             line["missing"] = json!(missing);
         }
+        // Not loaded again, the page says why (#702): the log tells it.
+        if let Some(why) = message["heldBy"].as_str() {
+            line["heldBy"] = json!(why);
+            agent_hud_runtime::note!(
+                "ChatGPT page of {} was not loaded again to read: {why}",
+                message["conversation"].as_str().unwrap_or("?")
+            );
+        }
         self.append_turn(&line);
         let conversation = message["conversation"].as_str().unwrap_or("");
         let Some(id) = self
