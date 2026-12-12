@@ -101,7 +101,7 @@
   "src/packages/app/src/statistics/StatsTheme.tsx": 536,
   "src/packages/app/src/statistics/UsageChart.tsx": 540,
   "src/packages/hud/src/BotMark.tsx": 405,
-  "src/packages/hud/src/HUDGlow.tsx": 830,
+  "src/packages/hud/src/HUDGlow.tsx": 822,
   "src/packages/hud/src/HUDScene.tsx": 1428,
   "src/packages/hud/src/HoverPanel.tsx": 507,
   "src/packages/hud/src/IslandNews.tsx": 358,

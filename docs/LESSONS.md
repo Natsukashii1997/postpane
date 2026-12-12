@@ -835,3 +835,16 @@
 - 正确做法：第三方页面画出来的东西是它的打算，不是结果。认「写完」「送到」「改版」之前先看页面自己说没说断线（「连接已中断，正在等待完整答复」），断过线的一律刷新后再读；刷新前确认连得上网、没有常浩的草稿。真实页面造断线：改写页面的 `fetch` 和 `WebSocket`，两条续传通道都要断，只断一条它会自己接上。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-11-relay-cut-page/`（`real-page.md` 真实页面实测，`red-*.log` 修前失败）。
 - 升级：〔机检〕已升级（2026-12-11，#669）：`cut.test.mjs`、`chromium.test.mjs` 断线三条、`tests/cut_page.rs`，都进必经检查 `check`。
+
+## L-104 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
+
+- 现象：常浩本机关掉「动画」后，系统合成进程从 18% 涨到 70%～90%，两次复现。另外系统的「减弱动态效果」在侧栏开着时改了，侧栏跟不上，要等重启。
+- 根因：
+  - 「动画」关掉只让侧栏根节点多了 `data-motion="reduce"`，配一条全局样式（动画、过渡都缩到 0.01ms）。小人画布（BotMark）用 `setTimeout` 逐帧改 `style.transform`、重画画布，只看系统设置，没看这个开关；那条全局样式反而让每次改 transform 都多跑一次过渡，比开着还耗。
+  - motion 14.3.0 的 `useReducedMotion()` 把系统设置存进 `useState` 后再也不更新（源码里作者留了 TODO）；`useReducedMotionConfig()` 和 `MotionConfig reducedMotion="user"` 都靠它，所以系统设置中途改了，用它们的地方都不跟。
+- 正确做法：
+  - 「要不要动」只在 `hud/src/still.ts` 的 `useStill()` 一处决定：侧栏的「动画」开关（`HUDGroundProvider` 的 `still` 下发成 motion 设置 `"always"`）或系统设置（`useSyncExternalStore` 订阅 `matchMedia` 的变化）。不动时传 `"always"`，动时传 `"never"`，不用 `"user"`。
+  - 用脚本逐帧改样式的部件，开关一律从 `useStill()` 拿；只改 CSS 属性管不到它们。
+  - 量「谁在让页面一直重画」：在同一个 WebKit 里开页面（`evidence/2026-12-12-gpu-why/harness/webkit-harness.swift`），按进程累计 CPU 时间差算占用，页面里用 `MutationObserver` 数每秒改了哪个元素的样式、用 `transitionrun` 事件数过渡，再逐项关掉看哪项降。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-gpu-why/`（真机 `A.json`～`F.json`，测量台 `harness/`）；`evidence/2026-12-12-687-idle-repaint/`（`runtime-red-dd5e878.txt`、`runtime-red-d8d413b.txt` 修前失败）。
+- 升级：〔机检〕已升级（2026-12-12，#687）：`hud/test/bot-motion-setting.test.ts` 禁止 hud 里 `still.ts` 以外直接用 `useReducedMotion`、`"user"`、`prefers-reduced-motion`；`hud/test/motion-runtime.test.ts` 在浏览器里验两种开关来回切换，都进必经检查 `check`。

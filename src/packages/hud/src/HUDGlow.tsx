@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { startGpuPaint, type GpuPaint } from "./glow-gpu";
+import { useStill } from "./still";
 import { flashMask, pulseFrames, type GlowAlert } from "./glow-alert";
 import {
   breathFrames,
@@ -587,11 +588,8 @@ export const HUDGlow = memo(function HUDGlow({
   alert = null,
   className,
 }: HUDGlowProps) {
-  const [systemReduced, setSystemReduced] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  // The system's less motion, or the side bar's 动画 switch round it (#687).
+  const systemReduced = useStill();
   const [gpuReady, setGpuReady] = useState(false);
   const [gpuFailed, setGpuFailed] = useState(false);
   const [visible, setVisible] = useState(() => !document.hidden);
@@ -599,12 +597,6 @@ export const HUDGlow = memo(function HUDGlow({
     const change = () => setVisible(!document.hidden);
     document.addEventListener("visibilitychange", change);
     return () => document.removeEventListener("visibilitychange", change);
-  }, []);
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const change = () => setSystemReduced(media.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
   }, []);
   const colorKey = JSON.stringify(colors);
   const stops = useMemo(() => palette(JSON.parse(colorKey)), [colorKey]);
