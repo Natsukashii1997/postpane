@@ -39,6 +39,7 @@ test("less motion is decided in one place, useStill (#687)", () => {
     "panel/HermesBoard.tsx",
     "panel/TokenChartSection.tsx",
     "panel/RunningMark.tsx",
+    "panel/BacklogMark.tsx",
   ])
     assert.match(source(path), /useStill\(\)/, path);
 });

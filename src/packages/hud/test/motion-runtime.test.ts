@@ -225,10 +225,15 @@ const panelRunning = (page: Page) =>
   });
 
 // PP687-P2-03: the hover panel sets its own motion, and its running dots
-// rested only inside the side bar's reduce rule; on its own they swept on.
-test("the hover panel on its own follows both switches too (#687)", async (t) => {
-  const page = await browser.newPage({ viewport: { width: 900, height: 956 } });
-  await page.goto(`${base}/?scene=all-running&panel`);
+// rested only inside the side bar's reduce rule; on their own they swept on.
+// BacklogMark has the same fix; no scene draws it on a panel of its own, so
+// bot-motion-setting.test.ts holds it.
+const scene = "all-running";
+test(`the hover panel on its own follows both switches too, ${scene} (#687)`, async (t) => {
+  const page = await browser.newPage({
+    viewport: { width: 900, height: 956 },
+  });
+  await page.goto(`${base}/?scene=${scene}&panel`);
   await settle(page, "full");
   const counts: Record<string, number> = {};
   const count = async (name: string, want: "full" | "reduce") => {
@@ -245,10 +250,11 @@ test("the hover panel on its own follows both switches too (#687)", async (t) =>
   await flip(page, "systemStill", false);
   await count("system off", "full");
   t.diagnostic(JSON.stringify(counts));
-  assert.ok(counts.on! > 0, JSON.stringify(counts));
-  assert.equal(counts.calm, 0, JSON.stringify(counts));
-  assert.ok(counts["calm off"]! > 0, JSON.stringify(counts));
-  assert.equal(counts["system still"], 0, JSON.stringify(counts));
-  assert.ok(counts["system off"]! > 0, JSON.stringify(counts));
+  const seen = JSON.stringify(counts);
+  assert.ok(counts.on! > 0, seen);
+  assert.equal(counts.calm, 0, seen);
+  assert.ok(counts["calm off"]! > 0, seen);
+  assert.equal(counts["system still"], 0, seen);
+  assert.ok(counts["system off"]! > 0, seen);
   await page.close();
 });
