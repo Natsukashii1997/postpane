@@ -5,6 +5,7 @@
 //   ?panel        also open the hover panel beside the sidebar
 //   ?light        light paper
 //   ?still        report reduced motion, so a capture is never mid-animation (L-29)
+//   ?calm         the side bar's own 动画 switch off (#687)
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./preview.css";
@@ -116,6 +117,7 @@ function Preview() {
     gapScale: 0.35,
     logoEdgeDistance: 2,
     botLogos: true,
+    animations: !params.has("calm"),
     appearance: light ? "light" : "dark",
   } as typeof defaultHUDConfig;
   const button = (on: boolean) => ({

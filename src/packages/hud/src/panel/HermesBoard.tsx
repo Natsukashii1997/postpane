@@ -4,6 +4,7 @@
 // thing it was asked under the box; a bot without lists the latest three asks and whether
 // each was answered.
 import { type CSSProperties } from "react";
+import { useReducedMotionConfig } from "motion/react";
 import { GoButton } from "../GoButton";
 import { OpenNotice, useOpenFailures } from "../OpenNotice";
 import { failureOf } from "../open-result";
@@ -32,11 +33,6 @@ const ellipsis: CSSProperties = {
   minWidth: 0,
 };
 
-/** Reduced motion keeps the replying dot still. */
-const still = () =>
-  typeof matchMedia === "function" &&
-  matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 function useDeskInks(light: boolean) {
   const inks = useBoardInks(light);
   const paper = usePaper();
@@ -47,6 +43,9 @@ function useDeskInks(light: boolean) {
 }
 
 function Dot({ color, pulse }: { color: string; pulse?: boolean }) {
+  // Reduced motion, by the system or the side bar's 动画 switch, keeps the
+  // replying dot still (#687).
+  const reduced = useReducedMotionConfig();
   return (
     <i
       aria-hidden
@@ -59,7 +58,7 @@ function Dot({ color, pulse }: { color: string; pulse?: boolean }) {
         marginRight: 5,
         verticalAlign: 1,
         animation:
-          pulse && !still()
+          pulse && !reduced
             ? "session-pulse 1.4s ease-in-out infinite"
             : undefined,
       }}

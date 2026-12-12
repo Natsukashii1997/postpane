@@ -1021,7 +1021,7 @@ export function HUDScene({
     hung.length,
   ).map((layout, index) => ({ app: hung[index]!, layout }));
   return (
-    <HUDGroundProvider look={config}>
+    <HUDGroundProvider look={config} still={reduceMotion}>
       <ListedSessionsContext.Provider value={listedSessions}>
         <section
           ref={scene}
