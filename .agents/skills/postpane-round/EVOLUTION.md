@@ -228,7 +228,7 @@ E-01 至 E-05 是这份 skill 建立之前就已经长出来的规矩，补记�
 - 发生了什么：#507 这一轮本机负载 200 以上，`setup-worktree.sh` 里生成打包资源那一步从头编译用了 47 分钟；接着跑 `cargo test` 还要再从头编译一遍调试版。改成先 `cp -Rc <主目录>/target/debug <worktree>/target/debug`（APFS 写时复制，12 GB 几分钟克隆完、不多占盘），第三方依赖直接复用，只重编工作区自己的几个 crate：接力测试 1 分多钟出结果，`pnpm run check` 里 cargo check 3 分 47 秒。克隆出来的是独立副本，不是 L-26、G-23 说的共用构建目录，不会跑到别的 worktree 的代码。
 - 建议：SKILL.md 第 1 步在「新 worktree 先备环境」后加一句：主目录有现成的 `target/debug`、当时没有 cargo 在主目录里跑时，可以先克隆它再跑测试；克隆前看一眼 `pgrep -fl cargo`，正在编译的目录不克隆。可以顺便让 `setup-worktree.sh` 接受一个「从哪里克隆」的参数。
 - 证据：#507 这一轮；`~/Library/Application Support/postpane/evidence/2026-11-22-507-tab-revive/green-host.log`（200 passed）。
-- 状态：待批
+- 状态：已否（#691 起中间产物已自动共用，不需要再克隆 `target/debug`；随 E-26 一并处理）
 
 ## E-26 第 1、5 步：编译中间产物已自动共用，合并后不再 `cargo clean`，改删本工作目录的 `target/`（2026-12-12）
 
@@ -236,4 +236,5 @@ E-01 至 E-05 是这份 skill 建立之前就已经长出来的规矩，补记�
 - 发生了什么：#691 起 `.cargo/config.toml` 把编译中间产物放进所有工作目录共用的 `~/.cargo/build/postpane`，`target/` 只剩最终程序。在任一工作目录 `cargo clean` 会把共用的那份整个删掉，别的会话正在跑的编译跟着断（L-104）。第 1 步「磁盘不够非共用 `CARGO_TARGET_DIR`」和 E-25「克隆主目录的 `target/debug`」也过时了：中间产物已经共用，新工作目录第一次编译只重编本仓库自己的 crate。
 - 建议：SKILL.md 第 5 步「还要接着用的跑 `cargo clean`」改成「还要接着用的 `rm -rf target`（只有最终程序）；不跑 `cargo clean`，它会删掉所有工作目录共用的中间产物（L-104）」；steps.json `merge-clean` 的信号把 `cargo clean` 换成 `rm -rf target`。第 1 步删掉共用 `CARGO_TARGET_DIR` 那条，改成一句「中间产物自动共用（#691），不再设 `CARGO_TARGET_DIR`」；E-25 改成「已否（#691 后不需要）」。
 - 证据：#691；L-104；`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`。AGENTS.md「规则」已在 #691 里改成不跑 `cargo clean`。
-- 状态：待批
+- 批准：2026-12-12 常浩在 #691 会话回「批 E-26」。
+- 状态：已采纳（本 PR，#692）

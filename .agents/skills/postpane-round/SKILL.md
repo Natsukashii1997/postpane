@@ -19,8 +19,8 @@ description: 「驿窗一轮」：驿窗 PostPane 每一轮改动从开工到收
   并行会话不共用目录（G-04）。
 - 开工前看要改的文件是不是正被别的分支改着：`git worktree list`，再对各分支 `git log --stat origin/main..<分支>`。有、而且那支还没合并，就从那支的提交往下接（`git worktree add … -b claude/<号>-<短名> <那支的提交>`），不从 `origin/main` 开，否则必然冲突；PR 描述第一段写明连带了哪支；合并前问常浩合并顺序，不替那个会话合它的分支。那支先合并后，本 PR 就只剩自己的改动（E-19）。
 - 同一会话接着做下一张、上一张已合并且原 worktree 干净（`git status --short` 为空）时，可以留在原 worktree 里从最新 main 切新分支，保留构建缓存，省掉一次从头编译：`git fetch -q origin && git switch -c claude/<号>-<短名> origin/main`。目录名对不上新号没关系，合并后照第 5 步清理。别的会话还在用的 worktree 不碰，并行会话仍各开各的（E-09）。
-- 新 worktree 先备环境：`bash scripts/setup-worktree.sh`。它按写死的顺序先定构建目录，再 `pnpm install --frozen-lockfile`、生成打包资源；不生成资源目录，`cargo test` 一项都跑不起来（L-01）。要共用构建目录时把绝对路径当参数传给它，之后跑测试、打包的 shell 里也 `export CARGO_TARGET_DIR=` 同一个值；先生成资源、后导出变量，会在 worktree 里另生成一份 `target`（L-34、E-13）。
-- 并行 worktree 各用自己的构建目录。磁盘不够非共用 `CARGO_TARGET_DIR` 时，每次测试前把本 worktree 的 `.rs`、`Cargo.toml` 修改时间改到未来，并核对 `Compiling` 行是本 worktree 路径、新测试名出现、通过总数 = 基线 + 新增；否则跑的可能是别的 worktree 的代码（L-26、G-23、E-11）。
+- 新 worktree 先备环境：`bash scripts/setup-worktree.sh`。它先 `pnpm install --frozen-lockfile`，再生成打包资源；不生成资源目录，`cargo test` 一项都跑不起来（L-01）。
+- 编译中间产物自动共用（#691）：`.cargo/config.toml` 把它们放进所有工作目录共用的 `~/.cargo/build/postpane`，本仓库自己的 crate 靠 `scripts/rustc-per-worktree.sh` 每个工作目录各一份，最终程序留在本 worktree 的 `target/`。新 worktree 第一次编译只重编本仓库的 crate。不再设 `CARGO_TARGET_DIR` 共用整个构建目录（会共用最终程序，备环境脚本会拒绝），也不设 `RUSTC_WORKSPACE_WRAPPER`（会顶掉包装脚本，`pnpm test` 会拒绝）（L-26、L-104、E-26）。
 - 排障、改脚本、装 launchd 之前，先 `grep -n 关键词 docs/LESSONS.md`，再搜全局坑。
 - 驿窗的协作骨架 2026-11-04 已由 `project-starter` 铺好，不再重铺；发现骨架（交接模板、格式测试）本身该改，按 `project-starter` 的「骨架怎么进化」出提案；钩子和规则检查只在 agent-kit `git-hooks/` 有一份，要改去那里提。
 
@@ -72,7 +72,7 @@ description: 「驿窗一轮」：驿窗 PostPane 每一轮改动从开工到收
 - 常浩已授权：驿窗测试全过、另一家 AI 审查通过（L1 起要有审查回信、出口是通过，见 agent-kit《工程流程》第 5 节第一条路）的 PR，写好交接后交合并执行器合并（`~/.hermes/scripts/merge_act.py auto Natsukashii1997/postpane#<号>@<完整提交号>`，2026-12-08 驿窗开 CI 后起；执行器返回 3 的才请常浩回「合并」），再拉齐主目录、按第 3 步装机，不再等常浩回话（2026-12-02 改：施工方案第 4 节改动确认，常浩回「开工并放开例外」；原来合并和装机碰到例外要他回话）。只有这几种停下来问：测试有失败、审查不通过；碰到硬清单（删数据、停服、花钱、对外发消息、新建或轮换密钥、把不公开的改成公开、写真实业务数据）；已定内容要改（全局第 15 节）；新的视觉方向（UI 三选一）；要他动手（隐私权限弹窗、真实审批）。审查证据由你在交出前自己确认（另一家 AI 对当前 HEAD 的出口是通过，审查不通过不交）；执行器不读审查回信，只核 GitHub 检查 `check` 全过和其余机械条件。
 - 合并顺序照全局工程流程第 5 节：推送前检查 `origin/main..main` → 变基、重跑测试 → 交合并执行器（见上一条） → 主目录 `git pull --ff-only`。
 - 几个界面 PR 前后脚合并后，从最新 main 重打、重装一次，让实机包含全部改动（L-05）。
-- 合并后马上清：不再用的 worktree 直接 `git worktree remove`，还要接着用的跑 `cargo clean`，不把 6–9 GB 的 `target/` 留着（AGENTS.md「规则」）。
+- 合并后马上清：不再用的 worktree 直接 `git worktree remove`，还要接着用的 `rm -rf target`（只有最终程序）。不跑 `cargo clean`：它会删掉所有工作目录共用的中间产物，别的会话正在跑的编译跟着断（AGENTS.md「规则」、L-104、E-26）。
 - 攒了一堆、拿不准哪些能删时，调用 `worktree-sweep`：它判断分支是否已合并（含 squash），没提交、没推送的一行不丢。漏网的由磁盘瘦身兜底。
 
 ## 6. 复盘与进化（retro）
