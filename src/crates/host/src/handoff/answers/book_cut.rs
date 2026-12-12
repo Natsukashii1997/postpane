@@ -17,8 +17,9 @@ enum Again {
     Whole(usize),
     /// That answer again, or its start: nothing to take.
     Same,
-    /// No id, the same prompt, and it begins otherwise: not known to be
-    /// that answer or another, so not taken.
+    /// No id, not known to answer another prompt, and not known to be that
+    /// answer set right (it begins otherwise, or its prompt is not known):
+    /// not taken, and said so in the log.
     Unsure,
 }
 
@@ -46,7 +47,7 @@ impl Book {
             Again::Same => return None,
             Again::Unsure => {
                 agent_hud_runtime::note!(
-                    "Handoff {}: an answer with no message id to prompt {} begins otherwise than the one taken; not taken",
+                    "Handoff {}: an answer with no message id (prompt {}) is not known to be the one taken, set right, or another; not taken",
                     handoff.id,
                     prompt.unwrap_or("?")
                 );
@@ -147,8 +148,10 @@ impl Handoff {
             // Gone back already, it stays as it went.
             (true, _, true) => Again::Same,
             (true, Some(true), false) => Again::Whole(taken),
-            (true, None, false) | (false, Some(true), false) => Again::Unsure,
-            _ => Again::New,
+            // Its prompt the same or not known (#673 review PP673-P2-03).
+            (_, _, false) => Again::Unsure,
+            // Gone back already and begins otherwise: another answer.
+            (false, _, true) => Again::New,
         }
     }
 }

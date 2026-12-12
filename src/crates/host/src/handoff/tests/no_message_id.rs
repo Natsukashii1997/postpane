@@ -98,3 +98,20 @@ fn an_answer_to_the_same_prompt_that_begins_otherwise_is_not_taken() {
         Some(HALF)
     );
 }
+
+#[test]
+fn an_answer_with_no_prompt_id_that_begins_otherwise_is_not_taken() {
+    // #673 review PP673-P2-03: no mending asked, the page names neither id.
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p1".into());
+    let handoff = opened(&desk, &lines);
+    desk.lock().asked_as(&handoff.id, Some("p1"));
+    assert!(desk.observe(&answered(WHOLE, "p1"), 3));
+    let other = json!({"type":"turn","phase":"complete","conversation":"c-new",
+        "reply":"## 另一份审查\n审查出口：通过\n结论：通过","prompt":"x","tab":1});
+    assert!(!desk.observe(&other, 4));
+    let after = kept(&desk);
+    assert_eq!((after.counted(), replies(&after)), (1, 1));
+    assert_eq!(after.last_reply().unwrap().text.as_deref(), Some(WHOLE));
+}
