@@ -60,7 +60,8 @@ test("a moving bot's canvas is its own layer, a still one is not (#687)", () => 
 // picture was off, so turning it on or off changed how many hooks BotMark
 // ran. A narrow guard, not the rules of hooks: it sees a hook right after
 // &&, ||, ?? or ?, and misses `if`, `switch`, loops and the else side of a
-// `?:`. The real lint is #689.
+// `?:`. The real lint is #689. It reads the other packages' sources by path
+// to scan them, which only a lint should do; it goes with #689.
 test("no hook is called right after &&, ||, ?? or ? (#687, #689 for the rest)", () => {
   for (const pack of ["hud", "app", "ui"]) {
     const root = new URL(`../../${pack}/src/`, import.meta.url);
@@ -83,7 +84,7 @@ test("no hook is called right after &&, ||, ?? or ? (#687, #689 for the rest)", 
 // a panel of its own, so both are held here too.
 test("the running dots and the backlog ring stop themselves when still (#687)", () => {
   const css = readFileSync(
-    new URL("../../ui/src/global.css", import.meta.url),
+    new URL(import.meta.resolve("@agent-hud/ui/global.css")),
     "utf8",
   );
   for (const [path, mark, rule] of [
