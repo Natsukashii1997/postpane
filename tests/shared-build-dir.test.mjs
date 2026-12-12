@@ -8,9 +8,11 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -62,6 +64,7 @@ test("B 先改、A 后编，再编 B，B 的程序是 B 的代码", (t) => {
   const env = { ...process.env, CARGO_BUILD_BUILD_DIR: join(dir, "shared") };
   delete env.CARGO_TARGET_DIR;
   delete env.RUSTC_WORKSPACE_WRAPPER;
+  delete env.CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER;
   const run = (cwd) => {
     execFileSync("cargo", ["build", "--quiet", "--offline"], { cwd, env });
     return execFileSync(join(cwd, "target/debug/w"), { encoding: "utf8" });
@@ -69,4 +72,8 @@ test("B 先改、A 后编，再编 B，B 的程序是 B 的代码", (t) => {
   assert.equal(run(a), "A");
   assert.equal(run(b), "B");
   assert.equal(run(a), "A");
+  // 真的共用了一个中间产物目录（cargo 不认 build-dir 时会各自落进 target/，上面照样输出 A/B）
+  assert.ok(!existsSync(join(a, "target/debug/deps")), "中间产物不该在 A 自己的 target/ 里");
+  const builds = readdirSync(join(dir, "shared/debug/deps")).filter((f) => /^w-[0-9a-f]+$/.test(f));
+  assert.equal(builds.length, 2, `共用目录里本仓库 crate 应各一份：${builds}`);
 });

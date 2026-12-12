@@ -1,33 +1,27 @@
 #!/bin/bash
-# 新 worktree 备环境，顺序写死：先定构建目录，再装依赖、生成打包资源（L-01、L-34、E-13）。
+# 新 worktree 备环境，顺序写死：先装依赖，再生成打包资源（L-01、E-13）。
 #
-#   bash scripts/setup-worktree.sh                 用本 worktree 自己的 target/（推荐：并行 worktree 各用各的，L-26）
-#   bash scripts/setup-worktree.sh <共用构建目录>   磁盘不够、非共用不可时；给绝对路径
+#   bash scripts/setup-worktree.sh
 #
-# 环境里已有 CARGO_TARGET_DIR 也照它用。package-resources 会编译打包用的程序，它用哪个构建目录取决于
-# 当时有没有设 CARGO_TARGET_DIR；先跑它、后导出变量，就会在 worktree 里另生成一份 target（L-34）。
-# 脚本改不了调用它的 shell：共用构建目录时，之后跑测试、打包的 shell 里也要 export 同一个值（结尾会打印）。
+# 编译中间产物由 .cargo/config.toml 自动放进各工作目录共用的 ~/.cargo/build/postpane（#691），
+# 最终程序留在本 worktree 自己的 target/。不再共用整个构建目录：CARGO_TARGET_DIR 一共用，
+# 几个 worktree 的最终程序就写在同一处，打包资源可能拷到别的分支编的程序（L-26、L-104）。
 set -euo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 if [ $# -gt 0 ]; then
-  case "$1" in
-    /*) export CARGO_TARGET_DIR="$1" ;;
-    *) echo "共用构建目录要给绝对路径：$1" >&2; exit 2 ;;
-  esac
+  echo "不再接受共用构建目录参数：中间产物已自动共用（#691），最终程序各留各的 target/（L-104）。" >&2
+  exit 2
+fi
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  echo "环境里设了 CARGO_TARGET_DIR=${CARGO_TARGET_DIR}：几个 worktree 会共用最终程序（L-104）。先 unset CARGO_TARGET_DIR 再跑。" >&2
+  exit 2
 fi
 if [ -f "$HOME/.cargo/env" ]; then source "$HOME/.cargo/env"; fi
 export PATH="$HOME/.bun/bin:$PATH"
 
-if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-  echo "构建目录：${CARGO_TARGET_DIR}（共用）"
-else
-  echo "构建目录：$ROOT/target（本 worktree 自己的）"
-fi
+echo "最终程序：$ROOT/target；编译中间产物：共用（见 .cargo/config.toml）"
 pnpm install --frozen-lockfile
 node src/tooling/package-resources.mjs   # L-01：不生成资源目录，cargo test 一项都跑不起来
 echo "环境备好了。"
-if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-  echo "之后跑测试、打包的 shell 里先：export CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\"（L-34）"
-fi

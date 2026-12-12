@@ -27,6 +27,14 @@ export function runSuites(suites, run = spawnSync, stdio = "inherit") {
   });
 }
 
+/** 顶掉 .cargo/config.toml 包装脚本的环境变量：设了就会跑到别的工作目录编的代码（#691、L-104）。 */
+export function wrapperOverrides(env = process.env) {
+  return [
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+  ].filter((name) => env[name] !== undefined);
+}
+
 export function summary(results) {
   const failed = results.filter((result) => result.status !== 0).length;
   const lines = results.map(({ name, status, timedOut }) => {
@@ -45,6 +53,13 @@ export function summary(results) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const overrides = wrapperOverrides();
+  if (overrides.length) {
+    console.error(
+      `环境里设了 ${overrides.join("、")}，会顶掉只管本仓库 crate 的包装脚本（L-104），先 unset 再跑。`,
+    );
+    process.exit(2);
+  }
   // L-91：本机同一时刻只跑一份全量测试或打包，别的会话在跑就排队等
   const done = await enqueue({ pid: process.pid, what: "全量测试" });
   const { failed, text } = summary(runSuites(SUITES));

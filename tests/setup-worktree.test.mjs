@@ -1,4 +1,4 @@
-// 备环境脚本（L-34、E-13）：先定构建目录，再装依赖、生成打包资源，两步看到的是同一个 CARGO_TARGET_DIR。
+// 备环境脚本（L-34、E-13、#691）：先装依赖、再生成打包资源；不再接受共用构建目录（L-104）。
 // 在临时 git 仓库里跑：pnpm 和 package-resources 都是替身，只记下自己什么时候被调、看到的构建目录。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -44,35 +45,31 @@ function box(t) {
       env: { ...env, HOME: dir, PATH: `${bin}:${process.env.PATH}`, ...extra },
     });
   const calls = () => readFileSync(log, "utf8").trim().split("\n");
-  return { run, calls };
+  const ran = () => existsSync(log);
+  return { run, calls, ran };
 }
 
-test("给了共用构建目录：先导出，再装依赖、生成资源，两步都用它", (t) => {
-  const { run, calls } = box(t);
-  const res = run(["/shared/target"]);
-  assert.equal(res.status, 0, res.stderr);
-  assert.deepEqual(calls(), [
-    "pnpm install --frozen-lockfile /shared/target",
-    "resources /shared/target",
-  ]);
-  assert.match(res.stdout, /export CARGO_TARGET_DIR="\/shared\/target"/);
-});
-
-test("不给就用本 worktree 自己的 target；环境里已有 CARGO_TARGET_DIR 就照它用", (t) => {
+test("不给参数：用本 worktree 自己的 target，先装依赖、再生成资源", (t) => {
   const own = box(t);
-  assert.equal(own.run([]).status, 0);
+  const res = own.run([]);
+  assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(own.calls(), ["pnpm install --frozen-lockfile -", "resources -"]);
-  const inherited = box(t);
-  assert.equal(inherited.run([], { CARGO_TARGET_DIR: "/from/env" }).status, 0);
-  assert.deepEqual(inherited.calls(), [
-    "pnpm install --frozen-lockfile /from/env",
-    "resources /from/env",
-  ]);
 });
 
-test("共用构建目录给了相对路径就拒绝，什么都不跑", (t) => {
-  const { run } = box(t);
-  const res = run(["target-shared"]);
+test("给了共用构建目录参数就拒绝，什么都不跑（#691、L-104）", (t) => {
+  const { run, ran } = box(t);
+  for (const arg of ["/shared/target", "target-shared"]) {
+    const res = run([arg]);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /L-104/);
+  }
+  assert.equal(ran(), false);
+});
+
+test("环境里设了 CARGO_TARGET_DIR 就拒绝，什么都不跑（#691、L-104）", (t) => {
+  const { run, ran } = box(t);
+  const res = run([], { CARGO_TARGET_DIR: "/from/env" });
   assert.equal(res.status, 2);
-  assert.match(res.stderr, /绝对路径/);
+  assert.match(res.stderr, /unset CARGO_TARGET_DIR/);
+  assert.equal(ran(), false);
 });
