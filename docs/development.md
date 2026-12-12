@@ -70,7 +70,7 @@ adapters, and reject a different host before starting compilation. See
 [platform build commands](platform-builds.md); Windows/Linux execution and
 provider acquisition are not yet qualified.
 
-For MCP clients, launch the `tsx` binary with the absolute path to `src/apps/mcp/src/index.ts`, or use the configuration in [the MCP app](../src/apps/mcp/README.md). `AGENTHUD_ENGINE` can point to an installed engine executable; the local default is `target/debug/agent-hud-engine`.
+For MCP clients, launch the `tsx` binary with the absolute path to `src/apps/mcp/src/index.ts`, or use the configuration in [the MCP app](../src/apps/mcp/README.md). `AGENTHUD_ENGINE` can point to an installed engine executable; the local default is `target/debug/agent-hud-engine`. Running a development build as `target/debug/agent-hud --mcp` is not supported since #691: `tauri-build` copies the packaged resources next to its compiled-intermediates directory (the shared `~/.cargo/build/postpane/debug`), not next to `target/debug/agent-hud`, so that route reports the MCP relay missing. Use the `tsx` route above for development; the installed app in `/Applications` is unaffected.
 
 Settings, Statistics and the floating HUD run as separate windows of the single running application. Preview builds keep client-hook installation disabled unless a delegated canonical executable path is provided, preserving existing client hook configurations.
 

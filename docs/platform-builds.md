@@ -23,6 +23,8 @@ pnpm run build:linux -- --bundle
 pnpm run build:platform -- --platform macos --print-plan
 ```
 
+`.cargo/config.toml` shares compiled intermediates across worktrees through `build.build-dir` and isolates this repository's own crates with `build.rustc-workspace-wrapper = "scripts/rustc-per-worktree.sh"` (#691, L-104). That wrapper is a POSIX shell script, so this sharing setup applies to macOS (and Linux) only; native Windows cargo cannot run it and a Windows build has not been verified with it. On a Windows host, override both for that shell before building: `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` set to an empty value and `CARGO_BUILD_BUILD_DIR` set to the workspace `target` directory. An empty `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` was checked to disable the wrapper with cargo 1.99.1 on macOS; the Windows build itself has not been run.
+
 Use the command matching the current host. For example, `build:windows` on macOS fails before starting pnpm, Cargo, or Tauri, with instructions to use a Windows host. An unsupported OS, component, or flag also fails explicitly. `--bundle` applies only to desktop builds and delegates host package generation to Tauri; prerequisites, signing configuration, or packaging failures remain real failures.
 
 `--print-plan` prints the selected commands without running build tools or checking installed prerequisites. It still validates the requested platform against the current OS. It is an inspection feature, not evidence that the build would succeed.

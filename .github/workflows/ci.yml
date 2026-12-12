@@ -17,6 +17,10 @@ jobs:
   check:
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      # .cargo/config.toml 把编译中间产物放到 ~/.cargo/build/postpane，好让本机各工作目录共用（#691）。
+      # CI 只有一份代码，放回 target/ 里，rust-cache 才照旧缓存并清理它。
+      CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
