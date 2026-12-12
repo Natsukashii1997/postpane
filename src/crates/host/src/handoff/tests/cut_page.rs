@@ -362,4 +362,22 @@ mod behind {
         let after = kept(&desk);
         assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
     }
+
+    /// Round 2 P1-02: a look that could not read the page settles nothing:
+    /// the words are not known to be there, so the page is not known to be
+    /// behind them. Reads go on looking; the half hour still holds.
+    #[test]
+    fn a_look_that_could_not_read_lets_nothing_count() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        for (at, look) in [(200_000, 1), (320_000, 2), (440_000, 3)] {
+            desk.observe(&read("told", "p1"), at);
+            desk.reread(&lines, at + 1);
+            assert_eq!(sent_as(&lines, "find").len(), look, "looked for again");
+            desk.observe(&found(&request, "unread"), at + 2);
+        }
+        let after = kept(&desk);
+        assert!(after.auto && after.halt.is_none(), "{:?}", after.halt);
+    }
 }
