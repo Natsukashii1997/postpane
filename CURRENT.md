@@ -2,6 +2,18 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 所有工作目录共用 Rust 编译中间产物，本仓库 crate 各工作目录各一份（#691）（2026-12-12，Claude，常浩 2026-12-12 在磁盘瘦身会话里回「共用」批准、在 #691 会话回「批 E-26」「今天合并」；PR #692 已合并 `ce3659de`，主目录已拉齐；无需发布）
+
+- 时间：开工 `2026-12-12 12:30`。来由：磁盘瘦身清过的空间 94% 是本仓库各 worktree 的 `target/`；#686 之后每份仍约 3 GB。
+- 改了哪些文件：`.cargo/config.toml` 加 `build-dir = "{cargo-cache-home}/build/postpane"` 和 `rustc-workspace-wrapper = "scripts/rustc-per-worktree.sh"`（新脚本，只 `exec "$@"`，让本仓库 crate 每个工作目录哈希不同）；`package.json` 的 `lint` 用 `CARGO_BUILD_BUILD_DIR=target`；`.github/workflows/ci.yml` 把 build-dir 放回 `target/`；`scripts/setup-worktree.sh` 不再接受共用构建目录、环境里有 `CARGO_TARGET_DIR` 就拒绝；`src/tooling/test-all.mjs` 遇到 `RUSTC_WORKSPACE_WRAPPER`、`CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` 就拒绝；`Cargo.toml` 的 `rust-version` 1.90 → 1.91；AGENTS.md「规则」和驿窗一轮 SKILL.md 第 1、5 步、steps.json：不再 `cargo clean`、不再共用 `CARGO_TARGET_DIR`（E-26 已采纳，E-25 已否）；`docs/platform-builds.md` 写 Windows 怎么关掉包装脚本，`docs/development.md` 写开发版 `--mcp` 不再支持；新测试 `tests/shared-build-dir.test.mjs`；新坑 L-104。
+- 测试：本地 `node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；`pnpm run check` 退出 0；`pnpm test` `全量测试汇总：6 套，失败 0 套`（`c04afd85` 内容）；新测试去掉包装脚本时失败 `actual: 'A'` / `expected: 'B'`（`red.txt`）。改了原有测试的 13 项交 Codex 审（agent-kit change-review）全部通过。CI：`9147d664` 的 run 48940582795 第 1 次挂在与本改动无关的计时测试 `hooks::transport::tests::a_request_open_when_postpane_restarts_is_put_to_the_new_one`，重跑第 2 次 success；`672a15cd` 的 run 48937619137 同样是计时测试 `tests::chatgpt::a_finished_chatgpt_turn…` 挂、重跑过（这条在 #683 的 run 48910981368 也挂过）。原样输出在 `evidence/2026-12-12-691-shared-build-dir/`。
+- 验证：`~/Sandbox/` 下两份干净克隆（`25ccaeae`）先后 `cargo test --workspace --no-run`（rustc 1.99.1）：第 1 份冷编译 111 秒，共用目录 2.96 GB（3102892 KB）、`target/` 57 MB；第 2 份只重编本仓库 10 个 crate（49 秒），共用目录 4.52 GB（+1.56 GB）、`target/` 57 MB。对比各自独立每份 3.04 GB，每多一个工作目录约省 47%。不串：B 先放探针、A 后编，两份 `agent-hud-engine` 校验值不同、探针只在 B；只有 B 有的测试 A 跑 0 条、B 跑 1 条。正式打包 `tauri build --bundles app` 产物仍在 `target/release/bundle/macos/PostPane.app`，资源齐全。实测克隆和实测产生的共用目录已删。
+- 截图：无界面改动。
+- 审查：ChatGPT 审查链 `r1a26897192c0b`。第 1 轮决策升级：PP691-P1-01 旧的共用 `CARGO_TARGET_DIR` 和 `cargo clean` 流程还在（已修，E-26 常浩批）；P2-01 环境变量顶掉包装脚本（已修）；P2-02 Windows（代定：文档写明怎么关）；P2-03 最低版本和测试有效性（已修）；P2-04 开发版 `--mcp`（代定：接受并写进文档）。第 2 轮证据不足暂停（等 CI），补 CI 后通过（受审 `9147d664`，未决 P0 0、P1 0）。
+- 发布与回读：无需发布（只影响开发编译）。2026-12-12 14:41 交合并执行器（`merge_act.py auto`），当天已按策略合满 30 个上限，没合、已登记交出；常浩回「今天合并」后，按《工程流程》第 5 节第 4 步由本会话 `gh pr merge 692 --squash --match-head-commit 9147d664…` 合并（CI 运行 48940582795 通过，改动清单结论「可以合并」，没加 `--admin`），14:51 合上 → `ce3659de`。执行器交出登记里这张仍挂着，合并官巡视会见到 PR 已合并。主目录 `git pull --ff-only` 后 `.cargo/config.toml` 第 4、9 行是 `build-dir` 和 `rustc-workspace-wrapper`。本轮 worktree 已 `git worktree remove`。
+- 与授权不一致之处、遗留问题、范围外发现：发起会话的实测（两份共 3.1 GB）建立在本仓库 crate 也共用的前提上，那正是会串代码的部分（L-26 重演），加隔离后每多一份约 +1.62 GB。旧 worktree 里原有的 `target/` 不会自动变小。多个会话同时编译时一方要等另一方（共用目录有锁），跑测试时不占锁。`pnpm run lint` 因 `agent-hud-agents` 现有一处 `write!` 结尾换行退出 101，与本改动无关。CI 上计时类测试偶发失败（main 也有），每个 PR 常要重跑一次。共用目录的清理由磁盘瘦身那边另做。
+- 本轮新坑：L-104。skill 进化：E-26 已采纳。
+
 ## 开发编译的调试信息只留行号，每个工作目录的 Rust 编译产物小约两成（#685）（2026-12-12，Claude，常浩 2026-12-12 在磁盘瘦身会话里回「改 postpane」批准；PR #686 已合并 `41ad4cd7`，主目录已拉齐；无需发布）
 
 - 时间：开工 `2026-12-12 09:41`。来由：磁盘瘦身清过的空间 94%（280.3 GB 中 262.5 GB）是本仓库各 worktree 的 `target/`，每个实际约 11 GB。
