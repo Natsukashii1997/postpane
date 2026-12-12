@@ -187,6 +187,21 @@ const tabsAt = (id) =>
     address(id),
   );
 
+// The page showing conversation `id`, other than `but`, waited for: Chrome
+// saying its tab is loaded does not say Playwright has it listed yet (#667's
+// check found none once). Never listed, the pages there are told.
+async function pageAt(id, but) {
+  for (let tries = 0; tries < 100; tries++) {
+    const page = context
+      .pages()
+      .find((page) => page !== but && page.url() === address(id));
+    if (page) return page;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const there = context.pages().map((page) => page.url());
+  assert.fail(`no page shows ${address(id)}: ${there.join(", ")}`);
+}
+
 /** Puts a tab in front, so the others are in the background. */
 async function inFront() {
   const page = await context.newPage();
@@ -217,7 +232,7 @@ test("Chrome gives a discarded tab a new id; words for its conversation load it 
     [{ id: renamed, discarded: false }],
     "and no other tab made for it",
   );
-  const page = context.pages().find((page) => page.url() === address(id));
+  const page = await pageAt(id);
   assert.equal(await page.evaluate(() => window.sent), "下一轮");
 });
 
@@ -287,9 +302,7 @@ test("a tab moved to another conversation takes none of the words", async () => 
     ),
     "",
   );
-  const made = context
-    .pages()
-    .find((made) => made !== page && made.url() === address(id));
+  const made = await pageAt(id, page);
   assert.equal(await made.evaluate(() => window.sent), "下一轮");
 });
 
@@ -521,8 +534,8 @@ test("an ended relay's tabs in the relay group are closed, and only those; taken
   const discarded = await made(31);
   const draft = await made(32);
   const front = await made(33);
-  const page = (id) => context.pages().find((p) => p.url() === address(id));
-  await page(draft.id).evaluate(() => {
+  const drafting = await pageAt(draft.id);
+  await drafting.evaluate(() => {
     document.querySelector(".ProseMirror").textContent = "还没发的问题";
   });
   await inFront();
@@ -550,7 +563,7 @@ test("an ended relay's tabs in the relay group are closed, and only those; taken
   assert.deepEqual(await settled([1, 0, 1, 1]), [1, 0, 1, 1]);
   assert.equal(own.isClosed(), false);
   assert.equal(
-    await page(draft.id).evaluate(
+    await drafting.evaluate(
       () => document.querySelector(".ProseMirror").textContent,
     ),
     "还没发的问题",
@@ -608,7 +621,7 @@ test("the tabs a failed opening left are closed once its handoff ended", async (
     ],
     undefined,
   );
-  const page = context.pages().find((page) => page.url() === address(id));
+  const page = await pageAt(id);
   await page.evaluate(() => {
     for (const node of document.querySelectorAll(
       '[data-chatgpt-search-unit-key$=":user"]',
