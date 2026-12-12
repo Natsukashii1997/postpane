@@ -2,6 +2,19 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 开发编译的调试信息只留行号，每个工作目录的 Rust 编译产物小约两成（#685）（2026-12-12，Claude，常浩 2026-12-12 在磁盘瘦身会话里回「改 postpane」批准；已提交，PR #686；无需发布）
+
+- 时间：开工 `2026-12-12 09:41`。来由：磁盘瘦身清过的空间 94%（280.3 GB 中 262.5 GB）是本仓库各 worktree 的 `target/`，每个实际约 11 GB。
+- 改了哪些文件：`Cargo.toml` 加 `[profile.dev] debug = "line-tables-only"`，开发和测试编译只留行号；发布包（release）不变，装到 `/Applications` 的应用不受影响。
+- 动手前查过：`src/tooling/`、`scripts/`、`.agents/skills/postpane-round/scripts/install.sh`、`.github/workflows/ci.yml`、`docs/LESSONS.md`、`docs/DECIDED.md` 里没有依赖完整调试信息的东西（调试器看变量、符号化、崩溃报告）；DECIDED 里没有编译配置相关的已定内容。
+- 测试：`pnpm run check` 退出 0；`pnpm test` `全量测试汇总：6 套，失败 0 套`；`node --test tests/*.test.mjs` `ℹ pass 85` / `ℹ fail 0`。原样输出在 `evidence/2026-12-12-685-debug-line-tables/`。
+- 验证：`~/Sandbox/2026-12-12-postpane-debug-line-tables/` 下两份 GitHub 干净克隆（同为 `d1c5967d`，一份加这段配置），各从没有 `target` 起跑一次 `cargo test --workspace --no-run`（rustc 1.99.1）：改前 `du -sk target` 4033244（3.85 GB），改后 3187996（3.04 GB），少 0.81 GB、约 21%；主要省在 `target/debug/deps`（2887276 → 2076764）。编译时间不作数（同时在跑本 worktree 的全量测试）。panic 调用栈仍带文件名和行号：同配置的小程序 `RUST_BACKTRACE=1` 打出 `panicked at src/main.rs:1:14`，各帧 `at ./src/main.rs:1:14`（`panic-probe.txt`）。
+- 行为变化：开发编译出的程序在调试器里看不到局部变量和类型信息，只能看到函数名和行号；要看变量时临时用 `CARGO_PROFILE_DEV_DEBUG=full`（或 `true`）重编。
+- 截图：无界面改动。
+- 发布与回读：无需发布（只影响开发编译）。
+- 遗留：已有 worktree 的旧编译产物不会因为配置变更自动回收（Cargo 没有稳定的自动清理，改配置后重编只会新增产物，旧的仍留在 `target/` 里），之后的新编译才用精简调试信息，旧产物要另行清理（`cargo clean` 或磁盘瘦身）；多个 worktree 共用编译目录常浩还没定，本轮没碰。
+- 本轮新坑：无。
+
 ## ChatGPT 页面中途断线：半截回信不收、没发出去的话不记成已送、先重新加载再判「页面改版」（#669）（2026-12-11，Claude，常浩 2026-12-11 在「Personal AI OS·煤球怪」会话回「先修驿窗」，由那个会话开出本任务；2026-12-12 在本会话回「接着做到装机」；PR #670 已合并 `82c3407f`，已从 main 装机回读；插件 0.2.23 等常浩在 Chrome 里重新加载，真实合盖睡眠未测）
 
 - 时间：开工 `2026-12-11 21:05`（约数，按会话开始算）。来由：接力 `h1a26495611404` 的审查 ChatGPT 已回信且通过，驿窗先后报「30 分钟没回信」「ChatGPT 页面改版」，两条都不对。
