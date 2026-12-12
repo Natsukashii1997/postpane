@@ -672,7 +672,8 @@ fn backend(
     )?)
 }
 
-/// Settings, built again from its configuration when it was closed. Never on
+/// Settings, built from its configuration when it was closed or, as at
+/// launch, never created (#696). Never on
 /// the UI thread: Windows WebView2 creation can deadlock there.
 fn show_settings(app: &tauri::AppHandle) -> Result<(), String> {
     let windows = app.state::<AuxiliaryWindows>();
@@ -1117,6 +1118,40 @@ pub fn run_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings opens only when asked (#696): the app starts with the HUD
+    /// alone, and `show_settings` builds the window from this configuration.
+    #[test]
+    fn settings_is_configured_but_not_created_at_launch() {
+        let tauri =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src-tauri");
+        for file in [
+            "tauri.conf.json",
+            "tauri.macos.conf.json",
+            "tauri.windows.conf.json",
+            "tauri.linux.conf.json",
+        ] {
+            let text = std::fs::read_to_string(tauri.join(file)).unwrap();
+            let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // A platform file without `app.windows` inherits the main one; one
+            // that lists windows replaces them and must say the same.
+            let Some(windows) = config.get("app").and_then(|app| app.get("windows")) else {
+                assert_ne!(
+                    file, "tauri.conf.json",
+                    "the main configuration lists windows"
+                );
+                continue;
+            };
+            let windows = windows.as_array();
+            let windows = windows.unwrap_or_else(|| panic!("{file}: app.windows is not a list"));
+            let settings = windows.iter().find(|window| window["label"] == "main");
+            let settings = settings.unwrap_or_else(|| panic!("{file} has no Settings window"));
+            assert_eq!(
+                settings["create"], false,
+                "{file}: Settings opens at launch"
+            );
+        }
+    }
 
     #[test]
     fn a_poisoned_wake_lock_still_wakes_the_collector() {

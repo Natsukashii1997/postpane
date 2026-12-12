@@ -15,6 +15,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "PostPane \u2014 Settings",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
