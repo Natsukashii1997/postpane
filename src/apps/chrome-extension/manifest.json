@@ -12,7 +12,7 @@
     "128": "icons/128.png"
   },
   "action": {
-    "default_title": "驿窗 · ChatGPT 接力：正在连接驿窗",
+    "default_title": "驿窗 · ChatGPT 接力\n有问题：正在连接驿窗",
     "default_icon": {
       "16": "icons/16-gray.png",
       "32": "icons/32-gray.png",

@@ -91,7 +91,10 @@ function start({ refused = null } = {}) {
 
 test("the manifest has a toolbar button, grey until the worker says otherwise, and no new permission", () => {
   assert.deepEqual(manifest.action.default_icon, GRAY);
-  assert.match(manifest.action.default_title, /正在连接驿窗/);
+  assert.equal(
+    manifest.action.default_title,
+    `${manifest.name}\n有问题：正在连接驿窗`,
+  );
   assert.deepEqual(manifest.icons, COLOUR);
   assert.deepEqual(manifest.permissions, [
     "nativeMessaging",
