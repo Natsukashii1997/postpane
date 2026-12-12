@@ -1272,3 +1272,50 @@ test("a writing block whose text cannot be found is not read as the answer", asy
   );
   await two.close();
 });
+
+// #707 review round 2 P1-03, P2-03: the widget's own text is never the
+// answer, but what the answer says around it is; and a widget whose block
+// cannot be told is not read as an answer with its text left out.
+async function realWritingBetween() {
+  const two = await realWritingPage();
+  await two.evaluate(() => {
+    const widget = document.querySelector(
+      '[data-client-defined-widget="writing_block"]',
+    );
+    widget.insertAdjacentHTML("beforebegin", "<p>写作前的说明</p>");
+    widget.insertAdjacentHTML("afterend", "<p>写作后的说明</p>");
+  });
+  return two;
+}
+
+test("what the answer says around a writing widget is read with it", async () => {
+  const two = await realWritingBetween();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.ok(
+    reply.markdown.startsWith("写作前的说明\n\n# 正文一"),
+    reply.markdown,
+  );
+  assert.ok(
+    reply.markdown.endsWith("结论：需修改\n\n写作后的说明"),
+    reply.markdown,
+  );
+  assert.ok(!reply.markdown.includes("补足"), reply.markdown);
+  await two.close();
+});
+
+test("a writing widget whose block cannot be told is not read as the answer", async () => {
+  const two = await realWritingBetween();
+  await two.evaluate(() =>
+    document
+      .querySelector('[data-testid="chatgpt-writing-block"]')
+      .removeAttribute("data-testid"),
+  );
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.markdown, "");
+  assert.ok(
+    (await two.evaluate(() => PostPanePage.shape(document, true))).includes(
+      "writing",
+    ),
+  );
+  await two.close();
+});

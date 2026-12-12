@@ -137,10 +137,17 @@
       .map((block) => block.querySelector(SEL.writingText))
       .filter(Boolean);
   }
-  /** Whether a writing block in `node` has no text PostPane can find. */
+  /** Whether a writing block in `node` has no text PostPane can find, or a
+   * writing widget holds no block it can tell (#707 review round 2 P1-03):
+   * either way its answer is not known. A widget's own text, but for its
+   * block's, is never the answer (its suggestions; review round 2 P2-03). */
   function unreadWriting(node) {
-    return [...node.querySelectorAll(SEL.writing)].some(
-      (block) => !block.querySelector(SEL.writingText),
+    const widgets = [...node.querySelectorAll(SEL.writingWidget)];
+    return (
+      widgets.some((widget) => !widget.querySelector(SEL.writing)) ||
+      [...node.querySelectorAll(SEL.writing)].some(
+        (block) => !block.querySelector(SEL.writingText),
+      )
     );
   }
 
