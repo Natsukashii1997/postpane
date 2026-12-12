@@ -17,7 +17,8 @@ const systemStill = () => media()?.matches ?? false;
 
 /** Whether what moves should stand still: the side bar's 动画 switch is off
  * (motion's setting "always", which HUDGroundProvider sets round the side bar
- * and every picture of it) or the system asks for less motion. The system's choice is followed as it
+ * and every picture of it, and the hover panel for its own 动画 switches) or
+ * the system asks for less motion. Not still is "never", not "user". The system's choice is followed as it
  * changes: motion's own useReducedMotion reads it once, when it mounts. */
 export function useStill(): boolean {
   const forced = useContext(MotionConfigContext).reducedMotion === "always";

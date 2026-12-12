@@ -4,8 +4,8 @@
 //   ?scene=<key>  one scene (default: the first)
 //   ?panel        also open the hover panel beside the sidebar
 //   ?light        light paper
-//   ?still        report reduced motion, so a capture is never mid-animation (L-29);
-//                 window.systemStill(on) flips it later (#687)
+//   ?still        report reduced motion, so a capture is never mid-animation (L-29)
+//                 (window.systemStill(on) flips it later, #687)
 //   ?calm         the side bar's own 动画 switch off; window.calm(on) flips it (#687)
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -13,7 +13,6 @@ import "./preview.css";
 import { FormatProvider } from "@agent-hud/ui/format-context";
 import { HUDScene, HUDLogo } from "../src/HUDScene";
 import { SourceHoverPanel } from "../src/HoverPanel";
-import { HUDGroundProvider } from "../src/ground";
 import { defaultHUDConfig } from "../src/model";
 import { PanelServicesProvider } from "../src/PanelContext";
 import { openHandoffCard } from "../src/alerts/HandoffCard";
@@ -225,15 +224,13 @@ function Preview() {
                 overflow: "auto",
               }}
             >
-              <HUDGroundProvider look={config} still={calm}>
-                <SourceHoverPanel
-                  config={config}
-                  snapshot={current.snapshot}
-                  light={light}
-                  Logo={HUDLogo}
-                  active
-                />
-              </HUDGroundProvider>
+              <SourceHoverPanel
+                config={config}
+                snapshot={current.snapshot}
+                light={light}
+                Logo={HUDLogo}
+                active
+              />
             </div>
           )}
           <HUDScene

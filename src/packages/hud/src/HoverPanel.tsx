@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUpRight, Settings } from "lucide-react";
+import { MotionConfig } from "motion/react";
 import type { Quota, Snapshot } from "@agent-hud/protocol";
 import { Button } from "@agent-hud/ui/components/button";
 import { defaultHUDConfig, vendorKey, type HUDConfig } from "./model";
@@ -450,8 +451,11 @@ export const SourceHoverPanel = memo(function SourceHoverPanel({
       </footer>
     </div>
   );
-  // The panel's motion follows HUDGroundProvider round it (#687).
-  return panel;
+  return (
+    <MotionConfig reducedMotion={moves ? "never" : "always"}>
+      {panel}
+    </MotionConfig>
+  );
 });
 
 /** The footer's two links: settings, and the Statistics window. */
