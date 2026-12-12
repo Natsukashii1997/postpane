@@ -8,7 +8,7 @@
 - 原因：驿窗怀疑一段话没送进去时会请插件去对话里找（`find`），每次重读或每 2 分钟可再派一次，不等上一次回来；插件的回报（`found`）只带请求号，分不出是哪一次。早派出那次晚回来的「不在」会把已送到的一轮退回送审前，可能重发。插件的找话命令各跑各的、不排队，真会乱序。
 - 改了什么：驿窗派找话时编号（`find` 带 `look`），插件 0.2.24 起回报时原样带回；「在」哪一次回来都认，「不在」只认最近派出的那一次。两条路都改：页面落后的核对（`sending/book_vanished.rs`）和送审没确认送到的查找（`sending/book_finding.rs` `last_look`、`sending/desk_finding.rs`）。插件没带编号（还没重新加载）的照旧处理。插件 `background.js` 回报带回 `look`，版本 0.2.23 → 0.2.24。
 - 行为变化：两次找话同时在路上、早派出那次先回「不在」时，原来把这一轮退回、通知会话重送；现在不算，等最近那次的结果。
-- 测试：新增驿窗 3 条（`tests/finding.rs` `looks` 两条、`tests/cut_page.rs` 一条）、插件 1 条；驿窗两条反例去掉修复即红、插件那条改前即红。改了 1 条原有测试（`book_finding.rs` `a_look_past_a_mending_names_its_prompt` 的期望多了编号 1）。全量结果见下。
+- 测试：新增驿窗 3 条（`tests/finding.rs` `looks` 两条、`tests/cut_page.rs` 一条）、插件 1 条；驿窗两条反例去掉修复即红、插件那条改前即红。改了原有测试两处：`book_finding.rs` `a_look_past_a_mending_names_its_prompt` 的期望多了编号 1，`tests/driver.rs` 的替身跟着接口多一个参数（Codex 审过通过）。`pnpm run check` 通过；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 1431 条）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。另：开发中单独跑插件测试时第一遍挂过 1 条、没留日志，之后连跑两遍和全量都通过。
 - 验证：替身通过。真实环境要你把插件重新加载到 0.2.24，并且等两次找话真的同时在路上才看得到。
 - 截图：无界面改动。
 - 发布与回读：见 PR 合并后的补记。
