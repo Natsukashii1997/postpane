@@ -2,6 +2,17 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## ChatGPT「写作」块被当成输入框和编辑中的提问，页面一直不肯重新加载；拒绝时把原因带回驿窗（#702）（2026-12-12，Claude，常浩 2026-12-12 经工作台会话转达「按剩下的嫌疑定位并修」「拒绝原因要带回来」；未合并、未发布）
+
+- 时间：开工 `2026-12-12 21:45`。来由：#693 合盖实测（常浩同意并在电脑前按键叫醒）：三点里「醒来先重新加载再读」不通过，页面 5 次拒绝重新加载，接力到时限停下。
+- 查到的：在同一对话的新标签页里读 DOM（Claude in Chrome，只读）：回答放在「写作」块里，块内 `.ProseMirror[contenteditable="true"]` 排在输入框前面。`SEL.composer` 先找到它，`drafting` 读到的「输入框内容」是回答正文，「正在编辑」那条规则也命中它；`press()` 往这种对话送话会填进回答。连通性探测（`reachable`）本机实测 1–3 秒为主、偶尔超 5 秒，不是这次的原因。
+- 改了哪些文件：`page.js`：`SEL.writing`，`SEL.composer` 排除「写作」块，`drafting` 判「正在编辑」时跳过「写作」块；`content.js`：页面拒绝重新加载时回 `{reload: false, why}`（`in-use`/`elsewhere`/`writing`/`sending`/`draft`/`offline`/`stopped`）；`background.js`：`loadIdle` 带出原因（旧页面只回 false 记 `busy`，没回话 `silent`，加载后没报到 `not-back`），重读结果带 `heldBy`；`desk_undrawn.rs`：`heldBy` 写进 `turns.jsonl` 并记一行 `postpane.log`；插件版本 0.2.23 → 0.2.24。`docs/chatgpt-channel.md`、`docs/接力异常全表.md`（第 55 条）同步；新坑 L-107。
+- 测试：修前 `page.test.mjs` 写作块三条挂两条（`drafting` 为真、送话报 `draft`，`red.txt`），读回答那条本来就过；修后插件 308 条、驿窗接力 380 条全过；`pnpm run check` 退出 0；`pnpm test` `全量测试汇总：6 套，失败 0 套`；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。改了原有测试 9 处（拒绝重新加载的断言从「回 false」改成「回 false 并带原因」），交 Codex 审全部通过。证据 `evidence/2026-12-12-702-writing-block/`。
+- 验证：未装机；插件要常浩在 Chrome 扩展页重新加载后才生效。
+- 截图：无界面改动。
+- 发布与回读：未发布。
+- 本轮新坑：L-107。
+
 ## 接力：页面落后（最小化窗口只画到早几轮）时按「没画出回信」停下（#699）（2026-12-12，Claude，常浩 2026-12-12 回「都按推荐」：#544 先不关、查清 #699 再修；PR 见 #699，合并装机情况见本节「发布与回读」）
 
 - 时间：开工 `2026-12-12 20:35`。来由：#544 第 3 条复核时发现 12-12 03:03 `h1a2655f290108` 第 6 轮判「对不上」4 次、等满 30 分钟才停。

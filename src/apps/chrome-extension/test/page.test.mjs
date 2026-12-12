@@ -1111,3 +1111,68 @@ test(
     await copy.close();
   },
 );
+
+// #702 (#693 sleep test, 2026-12-12): ChatGPT showed a long answer in a
+// 「写作」 block, an editable ProseMirror inside the answer, before the
+// composer. Taken for the composer, the page held a draft and was never
+// loaded again; words to send would have gone into the answer.
+async function writingBlock() {
+  const two = await browser.newPage();
+  await two.setContent(fixture);
+  await two.evaluate(() => {
+    const answers = document.querySelectorAll(
+      '[data-chatgpt-search-unit-key$=":assistant"]',
+    );
+    const block = document.createElement("div");
+    block.innerHTML = `<div data-oai-writing-block-surface="" data-writing-block-variant="document" data-markdown-copy="" data-testid="chatgpt-writing-block">
+      <div><header><span><span>写作</span></span><button aria-label="复制"></button><button aria-label="打开编辑器"></button></header></div>
+      <div><div><div data-markdown-copy-content=""><div>
+        <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="开始写作"><h1>睡眠之后</h1><p>先重新加载再读。</p></div>
+      </div></div></div></div></div>`;
+    answers[answers.length - 1].appendChild(block);
+  });
+  await two.addScriptTag({ path: script });
+  return two;
+}
+
+test("a writing block in an answer is neither the composer nor a draft", async () => {
+  const two = await writingBlock();
+  assert.equal(
+    await two.evaluate(() => PostPanePage.drafting(document, [])),
+    false,
+  );
+  assert.equal(
+    await two.evaluate(() =>
+      PostPanePage.holdsOwn(document, ["睡眠之后先重新加载再读。"]),
+    ),
+    false,
+  );
+  const shape = await two.evaluate(() => PostPanePage.shape(document));
+  assert.ok(!shape.includes("composer"), JSON.stringify(shape));
+  await two.close();
+});
+
+test("words go into the composer, not into a writing block", async () => {
+  const two = await writingBlock();
+  const result = await two.evaluate(() =>
+    PostPanePage.submit(document, "请审核：第三轮"),
+  );
+  assert.deepEqual(result, { ok: true });
+  assert.equal(await two.evaluate(() => window.sent), "请审核：第三轮");
+  assert.ok(
+    !(await two.evaluate(() =>
+      document
+        .querySelector('[aria-label="开始写作"]')
+        .textContent.includes("第三轮"),
+    )),
+  );
+  await two.close();
+});
+
+test("an answer in a writing block is read as the answer", async () => {
+  const two = await writingBlock();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.ok(reply.markdown.includes("睡眠之后"), reply.markdown);
+  assert.ok(reply.markdown.includes("先重新加载再读。"), reply.markdown);
+  await two.close();
+});

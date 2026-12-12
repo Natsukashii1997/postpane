@@ -214,11 +214,19 @@ test("PostPane's own words in the box do not keep a page from being loaded again
     );
   const reload = (own) => ask(page, { op: "reload", conversation, own });
   await box("还没发的问题");
-  assert.equal(await reload(WORDS), false);
+  assert.deepEqual(await reload(WORDS), { reload: false, why: "draft" });
   await box(`${WORDS}，我又加了一句`);
-  assert.equal(await reload(WORDS), false, "his words after PostPane's");
+  assert.deepEqual(
+    await reload(WORDS),
+    { reload: false, why: "draft" },
+    "his words after PostPane's",
+  );
   await box(WORDS);
-  assert.equal(await reload(), false, "not known to be PostPane's");
+  assert.deepEqual(
+    await reload(),
+    { reload: false, why: "draft" },
+    "not known to be PostPane's",
+  );
   assert.equal(await asks(), 0, "held back by the words, not the network");
   // A file of his beside PostPane's words (chatgpt.com 2026-12-11): his.
   await page.evaluate(() =>
@@ -229,14 +237,18 @@ test("PostPane's own words in the box do not keep a page from being loaded again
         '<div data-composer-attachments data-visible-attachments=""><div><button type="button" aria-label="移除 a.txt"></button></div></div>',
       ),
   );
-  assert.equal(await reload(WORDS), false, "a file beside them");
+  assert.deepEqual(
+    await reload(WORDS),
+    { reload: false, why: "draft" },
+    "a file beside them",
+  );
   assert.equal(await asks(), 0);
   await page.evaluate(() =>
     document.querySelector("[data-composer-attachments] > *").remove(),
   );
   // Its own: only the network holds it back, and a page that cannot be
   // loaded is not let go of.
-  assert.equal(await reload(WORDS), false);
+  assert.deepEqual(await reload(WORDS), { reload: false, why: "offline" });
   assert.equal(await asks(), 1);
   assert.equal(
     await ask(page, { op: "closable", conversation, own: WORDS }),

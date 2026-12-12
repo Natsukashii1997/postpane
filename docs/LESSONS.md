@@ -865,3 +865,11 @@
 - 正确做法：测试里给事件盖的时间，读快照时要用 `crate::snapshot::PINNED_CLOCK` 把时钟钉在那一刻（`snapshot.rs` 注释里的约定），不靠真实时钟碰巧走够。复现这类偶发失败先把 HOME 指到空目录，让快照和 CI 一样快。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-682-chatgpt-reply-flake/`：`red-pinned.txt`（原测试把时钟钉在 `at`，必然挂在第 79 行那条断言，插了一行所以显示 80）、`red-stat.txt`（原测试，空 HOME，300 次挂 242 次）、`green-stat.txt`（改后，空 HOME，300 次 0 次）。
 - 升级：〔提醒〕未升级。
+
+## L-107 ChatGPT 把长文放进「写作」块，块里也是一个可编辑的 ProseMirror，排在输入框前面；插件认输入框、认「正在编辑」的写法都把它算了进去，页面一直不肯重新加载，查原因时还先去请常浩看页面（2026-12-12）
+
+- 现象：#693 合盖实测，醒来后 ChatGPT 把回答写完了，驿窗却一直读不到：插件 5 次重读都报 `stale`，页面拒绝重新加载，接力到时限停下。我先后请常浩看了三次页面（截图、输入框），才查到原因。
+- 根因：这次的回答在「写作」块（`[data-testid="chatgpt-writing-block"]`）里，块里是 `.ProseMirror[contenteditable="true"][aria-label="开始写作"]`。`page.js` 的 `SEL.composer` 就是 `.ProseMirror[contenteditable="true"]`，`querySelector` 先找到它：`drafting` 读到的「输入框内容」是回答正文，`[消息单元] [contenteditable="true"]` 又把它当成正在编辑的提问；`press()` 还会往它里面填字。页面拒绝重新加载时只回 `false`，驿窗不知道原因。
+- 正确做法：认网页元素的写法要排除页面里同类控件的其他用法（这里用 `:not([data-testid="chatgpt-writing-block"] *)`），新见到的页面结构先在真实页面上数一遍有几个命中。页面拒绝做某件事时把原因一起报回来（`heldBy`）。要看常浩浏览器里的页面时，先自己查：用 Claude in Chrome 在新标签页打开同一个对话读 DOM（只读，不碰他原来的标签页），或用电脑控制在后台截 Chrome 窗口；都不行才请他看，并且一次把要看的都问全。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-693-lid-sleep/`（`after-wake.txt`、`reachable-probe.txt`），`~/Library/Application Support/postpane/evidence/2026-12-12-702-writing-block/red.txt`（修前两条挂）；#693 评论、#702。
+- 升级：〔机检〕已升级（2026-12-12，#702）：`page.test.mjs` 写作块三条、`background.test.mjs`「a page not loaded again for a read says why」、`tests/undrawn.rs` `why_a_page_was_not_loaded_again_is_written_down_with_the_read`，都进必经检查 `check`。「先自己查页面再找常浩」那半条是〔提醒〕未升级。

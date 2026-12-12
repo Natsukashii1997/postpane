@@ -769,8 +769,9 @@ async function readAgain(conversation, anew = false) {
   // it shows what ChatGPT has. Not while it writes or holds Changhao's
   // words, nor without the network: then it is not known what is there.
   let held = false;
+  const why = {};
   if ((anew || doubtful(answer)) && !at.reloaded) {
-    held = !(await loadIdle(tabId, conversation, Date.now() + REACH_BY));
+    held = !(await loadIdle(tabId, conversation, Date.now() + REACH_BY, why));
     // Not loaded again for a read `anew`: whether it writes, it says still.
     if (!held || anew) answer = await (held ? ask() : settled());
     if (!held) at.reloaded = true;
@@ -783,6 +784,7 @@ async function readAgain(conversation, anew = false) {
   const missing = answer?.missing?.length && { missing: answer.missing };
   return {
     outcome: held && answer ? heldOutcome(answer) : outcomeOf(answer),
+    ...(held && why.why && { heldBy: why.why }),
     ...stood,
     fronted,
     ...(at.reloaded && { reloaded: true }),
@@ -882,21 +884,25 @@ async function find(conversation, request, after) {
  * draft (`reload`). Whether its new page reported, showing the
  * conversation, by `until`. A page that would not, or says nothing (gone
  * as it loads, or hung), is waited for as one loading. */
-async function loadIdle(tabId, conversation, until) {
+async function loadIdle(tabId, conversation, until, held = {}) {
   const listed = pages.get(tabId);
   pages.delete(tabId);
   const own = await ownWords(conversation);
   const said = await by(until, () =>
     chrome.tabs.sendMessage(tabId, { op: "reload", conversation, own }),
   );
-  if (said === false) {
+  // Not loaded again, and why (#702); a page from before that says only no.
+  if (said === false || said?.reload === false) {
+    held.why = said?.why ?? "busy";
     // As it was: its page is there still.
     if (listed && !pages.has(tabId)) pages.set(tabId, listed);
     return false;
   }
   const loaded = (p) => p.conversation === conversation;
   const page = await ready(tabId, until - Date.now(), loaded);
-  return !!page && Date.now() < until;
+  const back = !!page && Date.now() < until;
+  if (!back) held.why = said === undefined ? "silent" : "not-back";
+  return back;
 }
 
 /** The same of a page that was not to be loaded again: not to be gone by
