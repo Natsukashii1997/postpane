@@ -31,6 +31,7 @@ import { blockListed } from "./panel/agent-board";
 import { missingReadingNotice } from "./panel/account-labels";
 import { snapshotLanguage } from "@agent-hud/ui/format";
 import { useSpotlight } from "./panel/spotlight";
+import { useStill } from "./still";
 
 export { SOURCE_PANEL } from "./panel/theme";
 
@@ -76,8 +77,8 @@ export const SourceHoverPanel = memo(function SourceHoverPanel({
   const services = usePanelServices();
   const [draftError, setDraftError] = useState<string | null>(null);
   const panelElement = useRef<HTMLDivElement>(null),
-    [contentWidth, setContentWidth] = useState<number>();
-  const moves = config.animations && snapshot.settings.animations;
+    [contentWidth, setContentWidth] = useState<number>(),
+    moves = !useStill() && config.animations && snapshot.settings.animations;
   const { scroller, lit } = useSpotlight(spotlight, moves);
   useEffect(() => {
     const element = panelElement.current;
@@ -450,9 +451,8 @@ export const SourceHoverPanel = memo(function SourceHoverPanel({
       </footer>
     </div>
   );
-  // The panel's charts move as the HUD does: not with 动画 off or less motion.
   return (
-    <MotionConfig reducedMotion={moves ? "user" : "always"}>
+    <MotionConfig reducedMotion={moves ? "never" : "always"}>
       {panel}
     </MotionConfig>
   );

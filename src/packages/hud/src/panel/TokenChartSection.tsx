@@ -4,7 +4,6 @@ import {
   animate,
   motion,
   useMotionValue,
-  useReducedMotionConfig,
   useTransform,
   type Transition,
 } from "motion/react";
@@ -17,6 +16,7 @@ import { Button } from "@agent-hud/ui/components/button";
 import { formatTokens } from "../quota-metrics";
 import { sourcesForMark } from "../model";
 import { usePanelQuery } from "../PanelContext";
+import { useStill } from "../still";
 import {
   agentColor,
   paperAgentColor,
@@ -135,7 +135,7 @@ export function SourceTokenChart({
   // Still, everything is drawn at its value at once, with no frame to wait
   // for: motion applies even an instant change on the next frame, and a
   // picture's hidden window never draws one.
-  const still = Boolean(useReducedMotionConfig());
+  const still = useStill();
   const bars = known && points.some((point) => point.tokens > 0);
   const heights = points.map(
     (point) => `${Math.max(0, (point.tokens / peak) * 95)}%`,

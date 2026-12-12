@@ -5,6 +5,8 @@
 //   ?panel        also open the hover panel beside the sidebar
 //   ?light        light paper
 //   ?still        report reduced motion, so a capture is never mid-animation (L-29)
+//                 (window.systemStill(on) flips it later, #687)
+//   ?calm         the side bar's own 动画 switch off; window.calm(on) flips it (#687)
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./preview.css";
@@ -34,22 +36,33 @@ class SceneDate extends RealDate {
 globalThis.Date = SceneDate as DateConstructor;
 
 const params = new URLSearchParams(location.search);
-if (params.has("still")) {
-  const real = window.matchMedia.bind(window);
-  // A proxy keeps addEventListener and the rest: a spread copy drops them,
-  // and the bots then fall back to still pictures.
-  window.matchMedia = (q: string) => {
-    const list = real(q);
-    if (!q.includes("reduced-motion")) return list;
-    return new Proxy(list, {
-      get: (target, key) => {
-        if (key === "matches") return true;
-        const value = Reflect.get(target, key, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-  };
-}
+// The system's less-motion setting, as a page it can flip: ?still starts it
+// on, and window.systemStill(on) changes it as the system would, with its
+// change event (#687). Always this one list, as a browser keeps it.
+let systemStill = params.has("still");
+const heard = new Set<() => void>();
+const motionQuery = {
+  get matches() {
+    return systemStill;
+  },
+  media: "(prefers-reduced-motion: reduce)",
+  onchange: null,
+  addEventListener: (_: string, listener: () => void) => heard.add(listener),
+  removeEventListener: (_: string, listener: () => void) =>
+    heard.delete(listener),
+  addListener: (listener: () => void) => heard.add(listener),
+  removeListener: (listener: () => void) => heard.delete(listener),
+  dispatchEvent: () => true,
+} as unknown as MediaQueryList;
+const realMatchMedia = window.matchMedia.bind(window);
+window.matchMedia = (q: string) =>
+  q.includes("reduced-motion") ? motionQuery : realMatchMedia(q);
+Object.assign(window, {
+  systemStill: (on: boolean) => {
+    systemStill = on;
+    for (const listener of heard) listener();
+  },
+});
 
 const services = {
   openSession: async () => true,
@@ -71,6 +84,10 @@ function Preview() {
   const light = params.has("light");
   const panel = params.has("panel");
   const [height] = useState(() => window.innerHeight - 56);
+  // The side bar's own 动画 switch: ?calm starts it off, window.calm(on)
+  // flips it while the page runs (#687).
+  const [calm, setCalm] = useState(params.has("calm"));
+  useEffect(() => void Object.assign(window, { calm: setCalm }), []);
   // The scene's notices arrive just after the sidebar is up, as they would
   // live: the sidebar shows only news that comes after it first looked, so
   // handed in at once they would never show (#409, the receipts).
@@ -116,6 +133,7 @@ function Preview() {
     gapScale: 0.35,
     logoEdgeDistance: 2,
     botLogos: true,
+    animations: !calm,
     appearance: light ? "light" : "dark",
   } as typeof defaultHUDConfig;
   const button = (on: boolean) => ({

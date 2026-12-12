@@ -843,3 +843,17 @@
 - 正确做法：共用中间产物时，`.cargo/config.toml` 配 `rustc-workspace-wrapper` 写相对路径（`scripts/rustc-per-worktree.sh`，原样转交给 rustc）：每个工作目录解析成不同的绝对路径，cargo 把它算进本仓库 crate 的哈希，本仓库的 crate 各一份，第三方依赖仍共用。`pnpm run lint` 用 `CARGO_BUILD_BUILD_DIR=target` 让 clippy 用本工作目录的 `target/`。清理只删本工作目录的 `target/`（`rm -rf target`）或 `git worktree remove`，不跑 `cargo clean`。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`：`toy-none.log`（不加包装脚本，B 输出 `bin v=1`）、`toy-wrapper.log`（加了输出 `bin v=2`，共用目录里 `libw` 两份）、`red.txt`（新测试去掉包装脚本时 `actual: 'A'` / `expected: 'B'`）、`green.txt`（`ℹ pass 4`）、`experiment.log`（真仓库两份克隆）。
 - 升级：〔机检〕已升级（2026-12-12，#691）：`tests/shared-build-dir.test.mjs` 进 CI 必经检查（`node --test tests/*.test.mjs`），查包装脚本在、clippy 用自己的目录、CI 放回 `target/`，并用两份小工作区实编一次。`scripts/setup-worktree.sh` 不再接受共用构建目录、环境里有 `CARGO_TARGET_DIR` 就拒绝（`tests/setup-worktree.test.mjs`）；`pnpm test` 遇到 `RUSTC_WORKSPACE_WRAPPER` 或 `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` 就拒绝（`tests/test-all.test.mjs`）。`cargo clean` 那半条是〔文字〕：写进 AGENTS.md「规则」和驿窗一轮 SKILL.md 第 5 步（E-26，常浩 2026-12-12 批）。
+
+## L-105 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
+
+- 现象：常浩本机关掉「动画」后，系统合成进程从 18% 涨到 70%～90%，两次复现。另外系统的「减弱动态效果」在侧栏开着时改了，侧栏跟不上，要等重启。
+- 根因：
+  - 「动画」关掉只让侧栏根节点多了 `data-motion="reduce"`，配一条全局样式（动画、过渡都缩到 0.01ms）。小人画布（BotMark）用 `setTimeout` 逐帧改 `style.transform`、重画画布，只看系统设置，没看这个开关；那条全局样式反而让每次改 transform 都多跑一次过渡，比开着还耗。
+  - motion 14.3.0 的 `useReducedMotion()` 把系统设置存进 `useState` 后再也不更新（源码里作者留了 TODO）；`useReducedMotionConfig()` 和 `MotionConfig reducedMotion="user"` 都靠它，所以系统设置中途改了，用它们的地方都不跟。
+- 正确做法：
+  - 「要不要动」只在 `hud/src/still.ts` 的 `useStill()` 一处决定：侧栏的「动画」开关（`HUDGroundProvider` 的 `still` 下发成 motion 设置 `"always"`）或系统设置（`useSyncExternalStore` 订阅 `matchMedia` 的变化）。不动时传 `"always"`，动时传 `"never"`，不用 `"user"`。
+  - 用脚本逐帧改样式的部件，开关一律从 `useStill()` 拿；只改 CSS 属性管不到它们。
+  - 量「谁在让页面一直重画」：在同一个 WebKit 里开页面（`evidence/2026-12-12-gpu-why/harness/webkit-harness.swift`），按进程累计 CPU 时间差算占用，页面里用 `MutationObserver` 数每秒改了哪个元素的样式、用 `transitionrun` 事件数过渡，再逐项关掉看哪项降。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-gpu-why/`（真机 `A.json`～`F.json`，测量台 `harness/`）；`evidence/2026-12-12-687-idle-repaint/`（`runtime-red-dd5e878.txt`、`runtime-red-d8d413b.txt` 修前失败）。
+- 升级：〔机检〕已升级（2026-12-12，#687）：`hud/test/bot-motion-setting.test.ts` 禁止 hud 里 `still.ts` 以外直接用 `useReducedMotion`、`"user"`、`prefers-reduced-motion`；`hud/test/motion-runtime.test.ts` 在浏览器里验两种开关来回切换，都进必经检查 `check`。
+

@@ -243,7 +243,7 @@ export default function HUDPicture() {
           ) : (
             <>
               <div style={{ position: "relative", padding: 20 }}>
-                <HUDGroundProvider look={config}>
+                <HUDGroundProvider look={config} still={!config.animations}>
                   <SourceHoverPanel
                     config={config}
                     snapshot={filtered}

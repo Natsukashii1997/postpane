@@ -1,3 +1,5 @@
+import { useStill } from "../still";
+
 // A backlog line's mark (owner chose 丙 on 2026-11-28): its own icon in the
 // mark column, where a running row has its 3×3 dots and the waiting list its
 // agent's mark; never a tag. A ring stopped three quarters round, in violet,
@@ -10,12 +12,15 @@ export function BacklogMark({
   label: string;
   color: string;
 }) {
+  // Still wherever it is drawn, a panel outside the side bar too (#687).
+  const still = useStill();
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
       className="hud-backlog-stall"
+      data-still={still || undefined}
       style={{ width: 18, height: 18, display: "inline-block", color }}
     >
       <svg viewBox="0 0 18 18" width={18} height={18} fill="none" aria-hidden>
