@@ -69,6 +69,10 @@ pub struct Gate {
     /// #669). Of this run only: a read raises it again.
     #[serde(skip)]
     pub doubted: Option<super::vanished::Doubt>,
+    /// How many looks for doubted words went out, kept before each goes, so
+    /// no number comes again after a restart (#701, review of #704 P2-01).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub looked: u32,
     /// The check of the newest answer before it is mended (#669,
     /// `book_checked.rs`). Of this run only: checked again after a restart.
     #[serde(skip)]

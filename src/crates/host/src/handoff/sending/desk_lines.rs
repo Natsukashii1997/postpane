@@ -63,12 +63,12 @@ impl Lines for AppLines<'_> {
             .ok_or("The ChatGPT channel is unavailable")?;
         state.channel()?.watch(conversation, title)
     }
-    fn find(&self, conversation: &str, request: &str, after: Option<&str>) -> Result<(), String> {
+    fn find(&self, at: &str, request: &str, after: Option<&str>, look: u32) -> Result<(), String> {
         let state = self
             .0
             .try_state::<crate::chatgpt::ChatGpt>()
             .ok_or("The ChatGPT channel is unavailable")?;
-        state.channel()?.find(conversation, request, after)
+        state.channel()?.find(at, request, after, look)
     }
     fn ended(&self, ended: &agent_hud_runtime::chatgpt::Ended) {
         if let Some(state) = self.0.try_state::<crate::chatgpt::ChatGpt>() {
