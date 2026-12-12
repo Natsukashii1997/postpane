@@ -57,6 +57,8 @@ struct Fake {
     sent: RefCell<Vec<(String, String, String)>>,
     /// What happens while words are being sent.
     on_send: Option<Box<dyn Fn()>>,
+    /// What happens as the extension is asked to look for words (#701).
+    on_find: Option<Box<dyn Fn()>>,
     on_reply: Option<Box<dyn Fn()>>,
     /// What happens while a conversation is being opened.
     on_open: Option<Box<dyn Fn()>>,
@@ -72,6 +74,8 @@ struct Fake {
     requests: RefCell<Vec<String>>,
     /// The prompt each look for words was to look past (#509 round 1 P1-01).
     afters: RefCell<Vec<Option<String>>>,
+    /// The number each look for words went as (#701).
+    looks: RefCell<Vec<u32>>,
     /// How left words stand, as the plugin would say; None once gone.
     left_as: RefCell<Option<(String, Option<String>)>>,
     /// Leaving words fails.
@@ -192,11 +196,21 @@ impl Lines for Fake {
             .push(("watch".into(), conversation.into(), title.into()));
         Ok(())
     }
-    fn find(&self, conversation: &str, request: &str, after: Option<&str>) -> Result<(), String> {
+    fn find(
+        &self,
+        conversation: &str,
+        request: &str,
+        after: Option<&str>,
+        look: u32,
+    ) -> Result<(), String> {
         self.sent
             .borrow_mut()
             .push(("find".into(), conversation.into(), request.into()));
         self.afters.borrow_mut().push(after.map(str::to_owned));
+        self.looks.borrow_mut().push(look);
+        if let Some(during) = &self.on_find {
+            during();
+        }
         if self.find_fails.get() {
             return Err("The ChatGPT extension is not connected".into());
         }
@@ -687,7 +701,7 @@ impl Lines for Held {
     fn send(&self, _: &str, _: &str, _: &str) -> Result<Option<String>, SendFailed> {
         Err(SendFailed::Unsure("not here".into()))
     }
-    fn find(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
+    fn find(&self, _: &str, _: &str, _: Option<&str>, _: u32) -> Result<(), String> {
         Ok(())
     }
     fn watch(&self, _: &str, _: &str) -> Result<(), String> {

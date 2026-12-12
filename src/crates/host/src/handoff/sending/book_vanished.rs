@@ -6,7 +6,7 @@
 //! the doubt; the words are then looked for as ones never known to have gone
 //! in are (`book_finding.rs`), in a page loaded again, and only found
 //! absent there did they not go.
-use super::unsure::{Pending, TAG_CLOSE, TAG_OPEN};
+use super::unsure::{Heard, Pending, TAG_CLOSE, TAG_OPEN};
 use super::{Book, Cause, Handoff, Phase, Step, StepKind};
 
 /// Words doubted: the request they went as, and the prompt before them.
@@ -19,6 +19,10 @@ pub struct Doubt {
     asked: bool,
     /// A look found them there: the page is behind them (#699).
     there: bool,
+    /// The last look's number (#701), as `Gate::looked` counts them.
+    looks: u32,
+    /// Looks for them out (#701).
+    out: super::unsure::Looks,
 }
 
 /// The request the words of a step are named by, when they are.
@@ -58,27 +62,48 @@ impl Book {
             return false;
         }
         let same = |d: &&Doubt| d.request == request;
-        let seen = handoff.gate.doubted.as_ref().filter(same).map(|d| d.there);
-        if seen != Some(true) {
-            handoff.gate.doubted = Some(Doubt {
+        let kept = handoff.gate.doubted.take().filter(|d| same(&d));
+        let seen = kept.as_ref().map(|d| d.there);
+        handoff.gate.doubted = Some(match kept {
+            Some(doubt) if doubt.there => doubt,
+            Some(doubt) => Doubt {
+                after: newest.to_owned(),
+                asked: false,
+                ..doubt
+            },
+            None => Doubt {
                 request,
                 after: newest.to_owned(),
                 asked: false,
                 there: false,
-            });
-        }
+                looks: 0,
+                out: Default::default(),
+            },
+        });
         seen != Some(false)
     }
     /// The words to look for for a doubt, each once: its conversation, their
-    /// request and the prompt before them.
-    pub fn doubted(&mut self) -> Vec<(String, String, String)> {
+    /// request, the prompt before them and the look's number, counted on
+    /// the handoff (`Gate::looked`); the caller keeps the book before they go.
+    pub fn doubted(&mut self) -> Vec<(String, String, String, u32)> {
         let due = |handoff: &mut Handoff| {
             let doubt = handoff.gate.doubted.take().filter(|d| !d.asked)?;
             let still = handoff.waited_for() == Some(doubt.request.as_str());
             let conversation = handoff.chatgpt_conversation.clone().filter(|_| still)?;
-            let look = (conversation, doubt.request.clone(), doubt.after.clone());
+            handoff.gate.looked += 1;
+            let looks = handoff.gate.looked;
+            let mut out = doubt.out.clone();
+            out.sent(looks);
+            let look = (
+                conversation,
+                doubt.request.clone(),
+                doubt.after.clone(),
+                looks,
+            );
             handoff.gate.doubted = Some(Doubt {
                 asked: true,
+                looks,
+                out,
                 ..doubt
             });
             Some(look)
@@ -90,38 +115,46 @@ impl Book {
             .filter_map(due)
             .collect()
     }
+    /// Look `look` for the doubted words asked as `request` never reached
+    /// the extension: not out, so nothing waits on it; its number, kept in
+    /// `Gate::looked`, does not come again (#701, review of #704 round 4).
+    pub fn doubt_unsent(&mut self, request: &str, look: u32) {
+        let id = request.rsplit_once('~').map_or("", |(id, _)| id);
+        let doubt = self.live_mut(id).and_then(|h| h.gate.doubted.as_mut());
+        if let Some(doubt) = doubt.filter(|d| d.request == request) {
+            doubt.out.unsent(look);
+        }
+    }
     /// The look for the doubted words of `id`, asked as `request` in
-    /// `conversation`, has its answer (`outcome`): whether it was for them,
-    /// its last, waited on still. Once for each look. There, they are kept
-    /// as there (#699); absent, the doubt is done; a look that could not
-    /// read leaves it as it was (round 2 P1-02). Once found there, they stay
-    /// there: two looks may be out at once and answer in any order, and one
-    /// of absent coming after is not for these words (round 3 P1-03).
+    /// `conversation`, has its answer (`outcome`, of look `look`): none when
+    /// no look for them is out, or they are no longer waited on; else
+    /// whether they did not go. Found there by any look, they stay there
+    /// (#699 round 3 P1-03, #701); absent holds as `book_looks.rs` says
+    /// (review of #704 round 1 P1-01); a look that could not read leaves it
+    /// as it was (#699 round 2 P1-02).
     pub fn doubt_settled(
         &mut self,
         id: &str,
         conversation: &str,
         request: &str,
-        outcome: &str,
-    ) -> bool {
-        let Some(handoff) = self.get_mut(id) else {
-            return false;
-        };
-        let asked = |d: &mut Doubt| d.asked && d.request == request;
-        let Some(doubt) = handoff.gate.doubted.take_if(asked) else {
-            return false;
-        };
+        (outcome, look): (&str, Option<u32>),
+    ) -> Option<bool> {
+        let handoff = self.get_mut(id)?;
+        // Answered while a read made the look due again: still its look.
+        let looked = |d: &mut Doubt| d.request == request && (d.asked || d.looks > 0);
+        let mut doubt = handoff.gate.doubted.take_if(looked)?;
         let ours = handoff.chatgpt_conversation.as_deref() == Some(conversation)
             && handoff.waited_for() == Some(request);
-        if ours && doubt.there {
-            handoff.gate.doubted = Some(doubt);
-            return false;
+        if !ours {
+            return None;
         }
-        if ours && outcome != "absent" {
-            let there = doubt.there || outcome == "there";
-            handoff.gate.doubted = Some(Doubt { there, ..doubt });
+        let heard = doubt.out.heard(look, outcome, doubt.looks);
+        if heard == Heard::Absent && !doubt.there {
+            return Some(true);
         }
-        ours
+        doubt.there |= heard == Heard::There;
+        handoff.gate.doubted = Some(doubt);
+        Some(false)
     }
     /// The words asked as `request`, `id`'s last, are not in the
     /// conversation: they did not go, and their answer is not waited for. A

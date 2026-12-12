@@ -11,9 +11,7 @@
 //! gone in clears both.
 //!
 //! Word of a mending that comes late is taken as a review's is
-//! (`book_mending.rs`, #446).
-//!
-//! Every word sent into a conversation already holding a review begins with
+//! (`book_mending.rs`, #446). Every word sent into a conversation already holding a review begins with
 //! a line naming its request (round 4 P1-11): an earlier round's words, even
 //! the same for their first 600 characters, never pass for these.
 
@@ -29,6 +27,7 @@ pub use self::{
     finding::{FIND_AFTER_MS, FIND_EVERY_MS},
     mending::MEND_AGAIN_MS,
 };
+pub use finding::looks::{Heard, Looks};
 pub use finding::FIND_MOST;
 pub use mending::Word;
 
@@ -65,8 +64,7 @@ pub struct Pending {
     /// an answer to them, confirmed or not, is known as theirs (#356).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
-    /// The words' own fingerprint, the request line left out: the same
-    /// words again are not sent twice.
+    /// The words' fingerprint, request line left out: not sent twice.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
     /// Their step is on the card: `opening_out`'s, and old kept mendings'.
@@ -97,11 +95,12 @@ pub struct Pending {
     /// How word of them stands in this run (a mending's, #446).
     #[serde(skip)]
     pub word: Word,
+    /// Looks for them out in this run (#701).
+    #[serde(skip)]
+    pub looks: finding::looks::Looks,
     /// What was unsure before these were asked: put back when send was
-    /// never pressed for them (#466), or a look finds they did not go
-    /// (#509). Kept across restarts (#509 round 1 P1-04): an earlier
-    /// review answered and never known to have gone in sits here, and lost,
-    /// its answer could pass.
+    /// never pressed (#466) or a look finds they did not go (#509). Kept
+    /// across restarts (#509 round 1 P1-04): lost, its answer could pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Box<Pending>>,
 }
