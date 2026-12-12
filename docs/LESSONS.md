@@ -857,3 +857,11 @@
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-gpu-why/`（真机 `A.json`～`F.json`，测量台 `harness/`）；`evidence/2026-12-12-687-idle-repaint/`（`runtime-red-dd5e878.txt`、`runtime-red-d8d413b.txt` 修前失败）。
 - 升级：〔机检〕已升级（2026-12-12，#687）：`hud/test/bot-motion-setting.test.ts` 禁止 hud 里 `still.ts` 以外直接用 `useReducedMotion`、`"user"`、`prefers-reduced-motion`；`hud/test/motion-runtime.test.ts` 在浏览器里验两种开关来回切换，都进必经检查 `check`。
 
+## L-106 测试把第二封回信的时间写成「第一封 + 2 毫秒」，读快照时又用真实时钟，要真实时间先走过 2 毫秒才过；CI 上没有日志可读，快照不到 1 毫秒就读完，偶发失败被猜成「机器慢」（2026-12-12）
+
+- 现象：`agent-hud-core` 的 `tests::chatgpt::a_finished_chatgpt_turn_is_a_reply_with_its_prompt_and_whole_message` 在 CI 上偶发挂在「the second round is news」（run 48851919704、48920320027、48937619137、#683 的 48910981368），本机连跑都过。#682 原先推断「GitHub 的 macOS 机器慢时更容易触发」。
+- 根因：事件历史只把「结束时间不晚于现在」的回信算新消息（`island_events/turns.rs` 的 `fresh`），晚于现在的等时钟走到再算，不会丢。测试的第二封回信盖的是 `at + 2`，读快照用的是真实时钟（`wall_clock_ms`），所以要求从取 `at` 到第三次读快照至少过去 2 毫秒。本机 HOME 里有真实数据，一次快照要几百毫秒，永远够；CI 的 HOME 是空的，快照极快，前两次加起来常常不到 2 毫秒。CI 日志能对上：两次失败从第一封回信（事件里的 `at`）到这条测试报 FAILED 只隔 9 毫秒、13 毫秒，本机同一段要 300 到 1300 毫秒。所以是跑得太快才挂，不是太慢。
+- 补（同一轮）：在共用 `build-dir`（L-104）里用 `ls -t …/deps/agent_hud_core-* | head -1` 找测试程序，挑到的可能是编译中间文件 `.rcgu.o`，也可能是别的工作目录刚编的同名程序；这样连跑得出的失败次数不可信（本轮先得 81/100、再得 0/100）。测试程序路径要用 `cargo test --no-run` 输出里 `Executable unittests src/lib.rs (…)` 那一行。
+- 正确做法：测试里给事件盖的时间，读快照时要用 `crate::snapshot::PINNED_CLOCK` 把时钟钉在那一刻（`snapshot.rs` 注释里的约定），不靠真实时钟碰巧走够。复现这类偶发失败先把 HOME 指到空目录，让快照和 CI 一样快。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-682-chatgpt-reply-flake/`：`red-pinned.txt`（原测试把时钟钉在 `at`，必然挂在第 79 行那条断言，插了一行所以显示 80）、`red-stat.txt`（原测试，空 HOME，300 次挂 242 次）、`green-stat.txt`（改后，空 HOME，300 次 0 次）。
+- 升级：〔提醒〕未升级。

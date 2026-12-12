@@ -11,6 +11,13 @@ fn a_finished_chatgpt_turn_is_a_reply_with_its_prompt_and_whole_message() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     let reply = format!("# 方案\n\n{}", "长回复。".repeat(20_000));
     let at = Utc::now().timestamp_millis();
+    // Each snapshot is read at the moment its event was reported: a reply
+    // stamped after the snapshot's clock is not news yet, and with no logs
+    // to read, a render can take under a millisecond (#682).
+    let read_at = |core: &mut AgentHudCore, moment: i64| {
+        crate::snapshot::PINNED_CLOCK.set(Some(moment));
+        core.request("snapshot", json!({})).unwrap()
+    };
     core.ingest_hook_events(vec![HookEvent {
         source: "chatgpt".into(),
         session_id: "chatgpt:68a1-c0".into(),
@@ -24,7 +31,7 @@ fn a_finished_chatgpt_turn_is_a_reply_with_its_prompt_and_whole_message() {
             "navigationTarget": {"kind": "chatgpt-conversation", "id": "68a1-c0"},
         }),
     }]);
-    let snapshot = core.request("snapshot", json!({})).unwrap();
+    let snapshot = read_at(&mut core, at);
     let row = snapshot["sessions"]
         .as_array()
         .unwrap()
@@ -54,7 +61,7 @@ fn a_finished_chatgpt_turn_is_a_reply_with_its_prompt_and_whole_message() {
         at_ms: at + 1,
         data: json!({"turnId": "msg-1", "message": "again"}),
     }]);
-    let again = core.request("snapshot", json!({})).unwrap();
+    let again = read_at(&mut core, at + 1);
     let count = again["islandEvents"]["items"]
         .as_array()
         .unwrap()
@@ -70,7 +77,18 @@ fn a_finished_chatgpt_turn_is_a_reply_with_its_prompt_and_whole_message() {
         at_ms: at + 2,
         data: json!({"turnId": "msg-2", "prompt": "第二轮", "message": "结论：通过"}),
     }]);
-    let next = core.request("snapshot", json!({})).unwrap();
+    // Read a moment before its stamp it is not news yet, and not lost either.
+    let early = read_at(&mut core, at + 1);
+    assert!(
+        !early["islandEvents"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["turnId"] == "msg-2"),
+        "not news before its time: {}",
+        early["islandEvents"]
+    );
+    let next = read_at(&mut core, at + 2);
     let second = next["islandEvents"]["items"]
         .as_array()
         .unwrap()
