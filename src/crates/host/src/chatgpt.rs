@@ -22,6 +22,7 @@ pub(crate) fn page_part(code: &str) -> &str {
         "prompt-ids" => "提问编号",
         "answers" => "回答格子",
         "bubbles" => "提问文字",
+        "writing" => "写作块正文",
         other => other,
     }
 }

@@ -1220,3 +1220,55 @@ test("an answer in a writing block is read as the answer", async () => {
   assert.ok(reply.markdown.includes("先重新加载再读。"), reply.markdown);
   await two.close();
 });
+
+// #707 review P1-01: the real page (2026-12-12 23:54): the follow-up
+// suggestions sit beside the writing block in its widget, drawn twice, as
+// buttons and once more as plain text. Only the block's text is the answer.
+const realWriting = readFileSync(
+  new URL("fixtures/writing-block.html", here),
+  "utf8",
+);
+async function realWritingPage() {
+  const two = await browser.newPage();
+  await two.setContent(realWriting);
+  await two.addScriptTag({ path: script });
+  return two;
+}
+
+test("a writing block on the real page is read without its widget's suggestions", async () => {
+  const two = await realWritingPage();
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.messageId, "m9");
+  assert.ok(
+    reply.markdown.startsWith("# 正文一\n\n## 正文二\n\n正文三"),
+    reply.markdown,
+  );
+  assert.ok(reply.markdown.endsWith("结论：需修改"), reply.markdown);
+  for (const word of ["写作", "补足", "递进"])
+    assert.ok(!reply.markdown.includes(word), `${word}: ${reply.markdown}`);
+  assert.deepEqual(
+    await two.evaluate(() => PostPanePage.shape(document, true)),
+    [],
+  );
+  await two.close();
+});
+
+// #707 review P1-02: a writing block whose text cannot be found is not read
+// whole (its label and suggestions would be the answer again): the answer
+// is not told, and the page check names it.
+test("a writing block whose text cannot be found is not read as the answer", async () => {
+  const two = await realWritingPage();
+  await two.evaluate(() =>
+    document
+      .querySelector("[data-markdown-copy-content]")
+      .removeAttribute("data-markdown-copy-content"),
+  );
+  const reply = await two.evaluate(() => PostPanePage.lastReply(document));
+  assert.equal(reply.markdown, "");
+  assert.ok(
+    (await two.evaluate(() => PostPanePage.shape(document, true))).includes(
+      "writing",
+    ),
+  );
+  await two.close();
+});
