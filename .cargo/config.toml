@@ -1,2 +1,9 @@
 [build]
 target-dir = "target"
+# 所有工作目录共用一份编译中间产物（#691），每个工作目录的 target/ 只留最终程序。
+build-dir = "{cargo-cache-home}/build/postpane"
+# 本仓库自己的 crate 在不同工作目录里编出的中间产物哈希相同，cargo 只按修改时间判断要不要重编，
+# 共用中间产物时会拿到别的工作目录的代码、跑别人的测试程序（L-26、L-104）。
+# 包装脚本的相对路径在每个工作目录解析成不同的绝对路径，cargo 把它算进本仓库 crate 的哈希，
+# 于是本仓库的 crate 各工作目录各一份，第三方依赖仍共用。脚本本身原样转交给 rustc。
+rustc-workspace-wrapper = "scripts/rustc-per-worktree.sh"

@@ -39,7 +39,7 @@
 先 `source ~/.cargo/env`，并把 `~/.bun/bin` 放进 PATH。
 
 ```sh
-bash scripts/setup-worktree.sh           # 新目录备环境：先定构建目录，再 pnpm install、生成打包资源目录（不进仓库），顺序写死（L-01、L-34）；共用构建目录时把绝对路径当参数
+bash scripts/setup-worktree.sh           # 新目录备环境：先定构建目录，再 pnpm install、生成打包资源目录（不进仓库），顺序写死（L-01、L-34）；中间产物自动共用（#691）
 pnpm run check                           # 先查 src/ 下有没有没提交的文件（L-13、L-43），再格式、类型、构建、边界检查、cargo check
 pnpm test                                # Rust + 前端 + MCP + 插件 + Chrome 插件 + 注入脚本：六套都跑完再汇总，任何一套失败整体非零（L-47）
 pnpm --filter @agent-hud/desktop exec tauri build --bundles app   # 打包；不要用 --bundle（生成 DMG 时会自动启动应用）
@@ -97,7 +97,7 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 - agent-hud 插件转进会话的消息可能与实际状态不符，据此改动前先核实。
 - GitHub 检查 `check`（`.github/workflows/ci.yml`）每个 PR 必跑、main 要求通过；只允许 squash 合并（12-08 起，#663）。
 - 合并与装机（2026-12-02 改，施工方案第 4 节改动确认，常浩回「开工并放开例外」）：测试全过、另一家 AI 审查通过，会话交合并执行器合并（12-08 起），再拉齐主目录、装机，不再等常浩回话；只有碰到全局「先问清单」、已定内容要改、新的视觉方向才先问。来自 fork 或来源不明的 PR 不在本机跑测试、直接交常浩（agent-kit《工程流程》第 5 节）。
-- PR 合并后，马上在那个 worktree 里跑 `cargo clean`（或直接 `git worktree remove` 删掉整个 worktree），不把 6–9 GB 的 `target/` 留着；还要接着用这个 worktree 的除外。漏了的由磁盘瘦身兜底：PR 已合并、静置 2 小时、没在用的会被它清掉。
+- PR 合并后，不再用的 worktree 直接 `git worktree remove`，还要接着用的 `rm -rf target`；不跑 `cargo clean`，它会删掉各工作目录共用的中间产物（#691、L-104）。漏了的由磁盘瘦身兜底：PR 已合并、静置 2 小时、没在用的会被它清掉。
 
 ## AI 接入
 
