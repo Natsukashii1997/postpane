@@ -131,11 +131,14 @@ async function onHost(message) {
       break;
     }
     case "find": {
-      const { conversation, request, after } = message;
+      const { conversation, request, after, look } = message;
       const found = await using(conversation, () =>
         find(conversation, request, after),
       );
-      post({ type: "found", conversation, request, ...found });
+      // Which look this answers, as PostPane numbered it (#701): two may be
+      // out at once and answer in any order.
+      const which = Number.isInteger(look) && { look };
+      post({ type: "found", conversation, request, ...found, ...which });
       break;
     }
   }

@@ -11,18 +11,19 @@ impl Channel {
     /// Asks the extension whether the words sent as `request` are in
     /// `conversation` (#509): it loads the tab again and reads its prompts,
     /// past `after`, the last prompt known to have gone in before them.
-    /// What it found comes as `found`.
+    /// What it found comes as `found`, with `look` said back (#701).
     pub fn find(
         &self,
         conversation: &str,
         request: &str,
         after: Option<&str>,
+        look: u32,
     ) -> Result<(), String> {
         if !agent::conversation_id(conversation) {
             return Err(l10n::text("会话 id 不对", "Invalid conversation id"));
         }
         self.shared.post(
-            &json!({"type":"find","conversation":conversation,"request":request,"after":after}),
+            &json!({"type":"find","conversation":conversation,"request":request,"after":after,"look":look}),
         )
     }
     /// Puts a conversation the person named on the watched list (#598),

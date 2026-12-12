@@ -143,8 +143,16 @@ pub(crate) trait Lines {
     fn reread_anew(&self, conversation: &str) -> Result<(), String> {
         self.reread(conversation)
     }
-    /// Asks whether the words sent as `request` are in `conversation` (#509).
-    fn find(&self, conversation: &str, request: &str, after: Option<&str>) -> Result<(), String>;
+    /// Asks whether the words sent as `request` are in `conversation` (#509),
+    /// as look `look` of them: the extension says it back with what it
+    /// found, so an earlier look's answer coming late is known (#701).
+    fn find(
+        &self,
+        conversation: &str,
+        request: &str,
+        after: Option<&str>,
+        look: u32,
+    ) -> Result<(), String>;
     /// Tells the extension what ended, to close their tabs (#542); nothing
     /// where there is no extension.
     fn ended(&self, _ended: &agent_hud_runtime::chatgpt::Ended) {}

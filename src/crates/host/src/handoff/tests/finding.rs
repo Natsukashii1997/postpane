@@ -237,3 +237,65 @@ fn an_earlier_review_unsure_is_kept_across_a_restart() {
     let kept = desk.lock().get(&handoff.id).cloned().unwrap();
     assert_eq!(kept.status, Status::Open, "its answer did not pass");
 }
+
+/// #701: two looks for the same words may be out at once, and answer in
+/// any order. Absent counts only from the last look sent; an earlier one's,
+/// coming late, says nothing of now. There counts from any.
+mod looks {
+    use super::*;
+
+    fn found_look(desk: &Desk, request: &str, outcome: &str, look: u32, now: i64) -> bool {
+        desk.observe(
+            &json!({"type":"found","conversation":"c-new","request":request,"outcome":outcome,"look":look}),
+            now,
+        )
+    }
+
+    #[test]
+    fn an_earlier_looks_absent_coming_late_takes_nothing_back() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        assert_eq!(*lines.looks.borrow(), [1, 2]);
+        assert!(!found_look(
+            &desk,
+            &request,
+            "absent",
+            1,
+            first + FIND_EVERY_MS + 1
+        ));
+        let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(kept.unsure(), "the first look's absent is not now's");
+        assert!(found_look(
+            &desk,
+            &request,
+            "there",
+            2,
+            first + FIND_EVERY_MS + 2
+        ));
+        let after = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(!after.unsure() && after.auto);
+    }
+
+    #[test]
+    fn the_last_looks_absent_still_says_they_did_not_go() {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let (handoff, request) = unsure(&desk, &lines);
+        let first = 5 + FIND_AFTER_MS;
+        desk.reread(&lines, first);
+        desk.reread(&lines, first + FIND_EVERY_MS);
+        assert!(found_look(
+            &desk,
+            &request,
+            "absent",
+            2,
+            first + FIND_EVERY_MS + 1
+        ));
+        let after = desk.lock().get(&handoff.id).cloned().unwrap();
+        assert!(!after.unsure(), "not there: as before they were asked");
+    }
+}
