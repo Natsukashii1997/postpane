@@ -37,6 +37,7 @@ impl Desk {
         for (conversation, request, after, look) in doubted {
             if let Err(error) = lines.find(&conversation, &request, Some(&after), look) {
                 agent_hud_runtime::note!("{error}");
+                self.lock().doubt_unsent(&request, look);
             }
         }
     }

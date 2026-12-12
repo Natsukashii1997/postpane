@@ -115,6 +115,16 @@ impl Book {
             .filter_map(due)
             .collect()
     }
+    /// Look `look` for the doubted words asked as `request` never reached
+    /// the extension: not out, so nothing waits on it; its number, kept in
+    /// `Gate::looked`, does not come again (#701, review of #704 round 4).
+    pub fn doubt_unsent(&mut self, request: &str, look: u32) {
+        let id = request.rsplit_once('~').map_or("", |(id, _)| id);
+        let doubt = self.live_mut(id).and_then(|h| h.gate.doubted.as_mut());
+        if let Some(doubt) = doubt.filter(|d| d.request == request) {
+            doubt.out.unsent(look);
+        }
+    }
     /// The look for the doubted words of `id`, asked as `request` in
     /// `conversation`, has its answer (`outcome`, of look `look`): none when
     /// no look for them is out, or they are no longer waited on; else

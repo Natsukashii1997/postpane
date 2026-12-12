@@ -446,6 +446,25 @@ mod behind {
         assert!(sent_as(&lines, "find").is_empty());
     }
 
+    /// Review of #704 round 4 P1-03: a look that never reached the
+    /// extension is not out. The next look's absent is not left waiting on
+    /// it, and its number does not come again.
+    #[test]
+    fn a_look_never_sent_is_not_waited_for() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        lines.find_fails.set(true);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        lines.find_fails.set(false);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(&lines, 320_001);
+        assert_eq!(*lines.looks.borrow(), [1, 2], "no number twice");
+        assert!(desk.observe(&look(&request, "absent", 2), 320_002));
+        assert_eq!(kept(&desk).phase, Phase::Returned, "as before it was asked");
+    }
+
     /// A look's answer, as numbered.
     fn look(request: &str, outcome: &str, look: u32) -> Value {
         json!({"type":"found","conversation":"c-new","request":request,"outcome":outcome,"look":look})
