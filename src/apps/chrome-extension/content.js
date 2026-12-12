@@ -349,11 +349,20 @@
    * words of Changhao's in hand: loading it again or closing it loses
    * nothing (#509 round 1 P1-03, #542). `own`: the words PostPane last sent
    * there, which in the box are not his (#669). */
-  const idleFor = ({ conversation, own }) =>
-    page.conversationId(location.href) === conversation &&
-    !page.streaming(document) &&
-    !onTheWay() &&
-    !page.drafting(document, own ?? sentWords);
+  const idleFor = (command) => !busyWith(command);
+  /** Why this page is not idle for `conversation`, as `idleFor` tells:
+   * PostPane hears it, so a page that will not be loaded again says why
+   * (#702: on 2026-12-12 only a look at the page could tell). */
+  const busyWith = ({ conversation, own }) =>
+    page.conversationId(location.href) !== conversation
+      ? "elsewhere"
+      : page.streaming(document)
+        ? "writing"
+        : onTheWay()
+          ? "sending"
+          : page.drafting(document, own ?? sentWords)
+            ? "draft"
+            : null;
 
   /** Whether ChatGPT can be reached now: loaded again without it, the page
    * would be lost to an error page no script runs in (#669). Any answer
@@ -557,15 +566,23 @@
     // Loads this page again to look (#509 round 1 P1-03), only when it is
     // idle and ChatGPT can be reached: told and done in one go, so nothing
     // starts between the two.
+    // Not loaded again, it says why (#702).
     if (command.op === "reload") {
-      if (inUse() || !idleFor(command)) {
-        reply(false);
+      const why = inUse() ? "in-use" : busyWith(command);
+      if (why) {
+        reply({ reload: false, why });
         return false;
       }
       reachable().then((there) => {
-        const idle = there && !stopped && !inUse() && idleFor(command);
-        reply(idle);
-        if (idle) location.reload();
+        const why = !there
+          ? "offline"
+          : stopped
+            ? "stopped"
+            : inUse()
+              ? "in-use"
+              : busyWith(command);
+        reply(why ? { reload: false, why } : true);
+        if (!why) location.reload();
       });
       return true;
     }

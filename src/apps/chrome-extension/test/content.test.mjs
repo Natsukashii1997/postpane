@@ -1076,6 +1076,8 @@ test("asked whether words are there, a prompt not drawn yet is told", async () =
 // #509 round 1 P1-03: the page loads itself again to look only when it
 // shows the conversation, writes nothing and holds no words in hand.
 test("asked to load again to look, a page writing, holding a draft or showing another conversation does not", async () => {
+  // Not loaded again, it says why (#702).
+  const DRAFT = { reload: false, why: "draft" };
   const reload = (page, conversation) =>
     page.evaluate(
       (conversation) =>
@@ -1088,11 +1090,14 @@ test("asked to load again to look, a page writing, holding a draft or showing an
   const conversation = await page.evaluate(
     () => location.href.split("/c/")[1] ?? null,
   );
-  assert.equal(await reload(page, "another"), false);
+  assert.deepEqual(await reload(page, "another"), {
+    reload: false,
+    why: "elsewhere",
+  });
   await page.evaluate(() => {
     document.querySelector(".ProseMirror").textContent = "还没发的问题";
   });
-  assert.equal(await reload(page, conversation), false);
+  assert.deepEqual(await reload(page, conversation), DRAFT);
   await page.evaluate(() => {
     document.querySelector(".ProseMirror").textContent = "";
     document
@@ -1102,9 +1107,9 @@ test("asked to load again to look, a page writing, holding a draft or showing an
         '<div data-chatgpt-search-unit-key="t3:0:user"><textarea>改一下</textarea></div>',
       );
   });
-  assert.equal(
+  assert.deepEqual(
     await reload(page, conversation),
-    false,
+    DRAFT,
     "a prompt being edited",
   );
   // Round 2 P1-03: edited in an editable box of its turn.
@@ -1112,22 +1117,22 @@ test("asked to load again to look, a page writing, holding a draft or showing an
     document.querySelector("textarea").outerHTML =
       '<div contenteditable="true">改一下</div>';
   });
-  assert.equal(await reload(page, conversation), false, "edited in a box");
+  assert.deepEqual(await reload(page, conversation), DRAFT, "edited in a box");
   // Round 2 P1-03: send lit with the box empty, a file waiting beside it.
   await page.evaluate(() => {
     document.querySelector('main [contenteditable="true"]').remove();
     document.getElementById("slot").disabled = false;
   });
-  assert.equal(await reload(page, conversation), false, "a file waiting");
+  assert.deepEqual(await reload(page, conversation), DRAFT, "a file waiting");
   await page.evaluate(() => {
     document.getElementById("slot").disabled = true;
     const slot = document.getElementById("slot");
     slot.type = "button";
     slot.setAttribute("aria-label", "停止");
   });
-  assert.equal(
+  assert.deepEqual(
     await reload(page, conversation),
-    false,
+    { reload: false, why: "writing" },
     "an answer being written",
   );
   await page.close();
