@@ -45,8 +45,9 @@ impl Book {
     /// P1-01: past it the history must reach for the words to be absent):
     /// unsure, unanswered, out `FIND_AFTER_MS`, and not looked for within
     /// `FIND_EVERY_MS`. They are not looked for again till then; they
-    /// count once the extension was asked (`looked_once`, #524).
-    pub fn to_find(&mut self, now: i64) -> Vec<(String, String, Option<String>)> {
+    /// count once the extension was asked (`looked_once`, #524), each as
+    /// the look it would be counted as (#701).
+    pub fn to_find(&mut self, now: i64) -> Vec<(String, String, Option<String>, u32)> {
         let due = |handoff: &mut Handoff| {
             let conversation = handoff.chatgpt_conversation.clone()?;
             let after = handoff.steps.iter().rev().find_map(|s| s.asked_id.clone());
@@ -60,7 +61,7 @@ impl Book {
             let again = at == 0 || now - at >= FIND_EVERY_MS;
             (waited && again && times < FIND_MOST && !pending.lost).then(|| {
                 pending.looked.0 = now;
-                (conversation, pending.request.clone(), after)
+                (conversation, pending.request.clone(), after, times + 1)
             })
         };
         self.list
@@ -103,6 +104,15 @@ impl Book {
             changed = true;
         }
         changed
+    }
+    /// Whether look `look` for the review asked as `request` was the last
+    /// one counted for it, or the extension said no look (#701).
+    pub fn last_look(&self, id: &str, request: &str, look: Option<u32>) -> bool {
+        let last = self
+            .get(id)
+            .and_then(|h| h.unsure_of(request))
+            .map(|p| p.looked.1);
+        look.is_none_or(|look| last == Some(look))
     }
     /// Whether `request` is a review of `id`'s, in `conversation`, still
     /// unsure and unanswered: what a look for it may change.
@@ -287,7 +297,7 @@ mod tests {
         };
         assert!(book.ask_pending(&handoff.id, pending));
         let due = book.to_find(6 + FIND_AFTER_MS);
-        assert_eq!(due, [("c1".to_owned(), request, Some("p2".to_owned()))]);
+        assert_eq!(due, [("c1".to_owned(), request, Some("p2".to_owned()), 1)]);
     }
 
     #[test]

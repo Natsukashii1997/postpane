@@ -406,4 +406,29 @@ mod behind {
         desk.observe(&read("told", "p1"), 560_000);
         assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
     }
+
+    /// #701 (round 4 P1-04): the other order. An earlier look's absent comes
+    /// late, after a later look went out: it says nothing of now, and the
+    /// later look's there holds.
+    #[test]
+    fn an_earlier_looks_absent_does_not_take_the_round_back() {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let request = asked_unseen(&desk, &lines);
+        desk.observe(&read("told", "p1"), 200_000);
+        desk.reread(&lines, 200_001);
+        desk.observe(&read("told", "p1"), 320_000);
+        desk.reread(&lines, 320_001);
+        assert_eq!(*lines.looks.borrow(), [1, 2], "two looks out");
+        let before = kept(&desk);
+        let look = |outcome: &str, look: u32| json!({"type":"found","conversation":"c-new","request":request,"outcome":outcome,"look":look});
+        assert!(!desk.observe(&look("absent", 1), 320_002));
+        desk.observe(&look("there", 2), 320_003);
+        let after = kept(&desk);
+        assert_eq!(after.phase, Phase::Delivered, "not taken back");
+        assert_eq!(after.rounds, before.rounds);
+        desk.observe(&read("told", "p1"), 440_000);
+        desk.observe(&read("told", "p1"), 560_000);
+        assert_eq!(kept(&desk).halt.as_deref(), Some(undrawn_halt().as_str()));
+    }
 }

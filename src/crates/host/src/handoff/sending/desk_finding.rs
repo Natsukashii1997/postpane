@@ -18,8 +18,8 @@ impl Desk {
     /// counts, and is kept, once it was asked (#524).
     pub(in crate::handoff) fn find_unsure(&self, lines: &dyn Lines, now: i64) {
         let due = self.lock().to_find(now);
-        for (conversation, request, after) in due {
-            match lines.find(&conversation, &request, after.as_deref()) {
+        for (conversation, request, after, look) in due {
+            match lines.find(&conversation, &request, after.as_deref(), look) {
                 Ok(()) if self.lock().looked_once(&request) => self.change(|_| ()),
                 Ok(()) => {}
                 Err(error) => agent_hud_runtime::note!("{error}"),
@@ -28,8 +28,8 @@ impl Desk {
         // Known as gone in, and maybe not there after all (#669): once for
         // each read that says so.
         let doubted = self.lock().doubted();
-        for (conversation, request, after) in doubted {
-            if let Err(error) = lines.find(&conversation, &request, Some(&after)) {
+        for (conversation, request, after, look) in doubted {
+            if let Err(error) = lines.find(&conversation, &request, Some(&after), look) {
                 agent_hud_runtime::note!("{error}");
             }
         }
@@ -38,17 +38,19 @@ impl Desk {
     /// went in, as the prompt it names (round 1 P1-02): as word of them in
     /// this run makes it (`went_in`), or from what was kept with them. Absent, they did not go: the handoff is as
     /// before they were asked, the words kept to send are dropped, and the
-    /// same words may go again. Not told, nothing changes. Whether the card
+    /// same words may go again, unless an earlier look says so late (#701).
+    /// Not told, nothing changes. Whether the card
     /// changed.
     pub(in crate::handoff) fn heard_found(&self, message: &Value, now: i64) -> bool {
         let text = |key: &str| message[key].as_str().unwrap_or("");
         let (conversation, request) = (text("conversation"), text("request"));
         let asked_id = message["promptId"].as_str();
         let id = request.rsplit_once('~').map_or("", |(id, _)| id);
-        if self
-            .lock()
-            .doubt_settled(id, conversation, request, text("outcome"))
-        {
+        // Which look this answers (#701): an earlier one's absent, late, is
+        // not now's.
+        let look = message["look"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let answer = (text("outcome"), look);
+        if self.lock().doubt_settled(id, conversation, request, answer) {
             return text("outcome") == "absent" && self.vanished(id, request, now);
         }
         if !self.lock().looked_for(id, conversation, request) {
@@ -59,6 +61,7 @@ impl Desk {
                 self.went_in(request, now, asked_id)
                     || self.change(|book| book.found_late(id, request, asked_id, now))
             }
+            "absent" if !self.lock().last_look(id, request, look) => false,
             "absent" => {
                 self.asking().retain(|_, asking| asking.request != request);
                 self.change(|book| book.found_absent(id, request, &guard::found_absent(), now))

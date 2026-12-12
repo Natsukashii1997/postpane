@@ -19,6 +19,8 @@ pub struct Doubt {
     asked: bool,
     /// A look found them there: the page is behind them (#699).
     there: bool,
+    /// How many looks for them went out, the last one's number (#701).
+    looks: u32,
 }
 
 /// The request the words of a step are named by, when they are.
@@ -58,27 +60,36 @@ impl Book {
             return false;
         }
         let same = |d: &&Doubt| d.request == request;
-        let seen = handoff.gate.doubted.as_ref().filter(same).map(|d| d.there);
+        let kept = handoff.gate.doubted.as_ref().filter(same);
+        let (seen, looks) = (kept.map(|d| d.there), kept.map_or(0, |d| d.looks));
         if seen != Some(true) {
             handoff.gate.doubted = Some(Doubt {
                 request,
                 after: newest.to_owned(),
                 asked: false,
                 there: false,
+                looks,
             });
         }
         seen != Some(false)
     }
     /// The words to look for for a doubt, each once: its conversation, their
-    /// request and the prompt before them.
-    pub fn doubted(&mut self) -> Vec<(String, String, String)> {
+    /// request, the prompt before them and the look's number.
+    pub fn doubted(&mut self) -> Vec<(String, String, String, u32)> {
         let due = |handoff: &mut Handoff| {
             let doubt = handoff.gate.doubted.take().filter(|d| !d.asked)?;
             let still = handoff.waited_for() == Some(doubt.request.as_str());
             let conversation = handoff.chatgpt_conversation.clone().filter(|_| still)?;
-            let look = (conversation, doubt.request.clone(), doubt.after.clone());
+            let looks = doubt.looks + 1;
+            let look = (
+                conversation,
+                doubt.request.clone(),
+                doubt.after.clone(),
+                looks,
+            );
             handoff.gate.doubted = Some(Doubt {
                 asked: true,
+                looks,
                 ..doubt
             });
             Some(look)
@@ -96,13 +107,15 @@ impl Book {
     /// as there (#699); absent, the doubt is done; a look that could not
     /// read leaves it as it was (round 2 P1-02). Once found there, they stay
     /// there: two looks may be out at once and answer in any order, and one
-    /// of absent coming after is not for these words (round 3 P1-03).
+    /// of absent coming after is not for these words (round 3 P1-03). Absent
+    /// counts only from the last look sent (`look`, #701): an earlier one's,
+    /// late, says nothing of now. An extension that says no look is as before.
     pub fn doubt_settled(
         &mut self,
         id: &str,
         conversation: &str,
         request: &str,
-        outcome: &str,
+        (outcome, look): (&str, Option<u32>),
     ) -> bool {
         let Some(handoff) = self.get_mut(id) else {
             return false;
@@ -113,7 +126,8 @@ impl Book {
         };
         let ours = handoff.chatgpt_conversation.as_deref() == Some(conversation)
             && handoff.waited_for() == Some(request);
-        if ours && doubt.there {
+        let stale = outcome == "absent" && look.is_some_and(|look| look != doubt.looks);
+        if ours && (doubt.there || stale) {
             handoff.gate.doubted = Some(doubt);
             return false;
         }
