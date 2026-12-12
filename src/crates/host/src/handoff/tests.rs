@@ -21,6 +21,7 @@ mod letters;
 mod mend_late;
 mod mend_unsent;
 mod named;
+mod no_message_id;
 mod not_pressed;
 mod opening;
 mod page_changed;

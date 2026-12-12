@@ -88,7 +88,7 @@ impl Book {
         }
         match outcome {
             // Told again by the fresh page: longer, it took the half's place
-            // already (`filled_out`) and is checked as that.
+            // already (`again`) and is checked as that.
             "told" => {
                 check.whole = true;
                 false

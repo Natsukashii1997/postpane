@@ -1128,8 +1128,10 @@ impl Desk {
         self.change_if(
             |book| {
                 // The same answer again, whole (#669): whatever was asked
-                // since, it is the one before that.
-                let whole = book.filled_out(conversation, reply, message_id, at);
+                // since, it is the one before that. Told again: nothing.
+                let Some(whole) = book.again(conversation, reply, message_id, prompt_id, at) else {
+                    return false;
+                };
                 if !whole && !belongs::fits(book, conversation, prompt, prompt_id) {
                     return false;
                 }
