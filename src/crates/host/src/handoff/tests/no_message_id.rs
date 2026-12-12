@@ -108,8 +108,11 @@ fn an_answer_with_no_prompt_id_that_begins_otherwise_is_not_taken() {
     let handoff = opened(&desk, &lines);
     desk.lock().asked_as(&handoff.id, Some("p1"));
     assert!(desk.observe(&answered(WHOLE, "p1"), 3));
+    // Its prompt as the page shows the words sent, so only the book's own
+    // checks could turn it away.
     let other = json!({"type":"turn","phase":"complete","conversation":"c-new",
-        "reply":"## 另一份审查\n审查出口：通过\n结论：通过","prompt":"x","tab":1});
+        "reply":"## 另一份审查\n审查出口：通过\n结论：通过","prompt":asked(),"tab":1});
+    assert!(asked().is_some());
     assert!(!desk.observe(&other, 4));
     let after = kept(&desk);
     assert_eq!((after.counted(), replies(&after)), (1, 1));
