@@ -836,7 +836,15 @@
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-11-relay-cut-page/`（`real-page.md` 真实页面实测，`red-*.log` 修前失败）。
 - 升级：〔机检〕已升级（2026-12-11，#669）：`cut.test.mjs`、`chromium.test.mjs` 断线三条、`tests/cut_page.rs`，都进必经检查 `check`。
 
-## L-104 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
+## L-104 所有工作目录共用 cargo 的 `build-dir` 放中间产物，本仓库自己的 crate 照样串到别的工作目录（L-26 重演）；`cargo clean` 会把共用的那份整个删掉（2026-12-12）
+
+- 现象：#691 按磁盘瘦身的实测把 `build-dir` 指到 `~/.cargo/build/postpane`，原以为「最终程序各留各的 `target/`，就不会拿到别的分支的程序」。小工程实测：B 先改成输出 2，A 后编译，再编 B，B 的 `target/debug/w` 输出 1（A 的代码），B 跑的测试程序也是 A 编的。`cargo clippy` 同样：B 写了该报警的代码，不碰修改时间就不报。另外在任一工作目录里 `cargo clean`，共用目录整个被删。
+- 根因：同 L-26：本仓库的 crate 在不同目录编出的中间产物哈希相同，cargo 只按修改时间判断要不要重编；最终程序只是从共用的中间产物复制出来，复制的就是别人的代码；测试程序本身就在共用目录里运行。`cargo clippy` 用环境变量 `RUSTC_WORKSPACE_WRAPPER` 换成 clippy-driver，顶掉配置里的包装脚本。`cargo clean` 默认连 `build-dir` 一起删。
+- 正确做法：共用中间产物时，`.cargo/config.toml` 配 `rustc-workspace-wrapper` 写相对路径（`scripts/rustc-per-worktree.sh`，原样转交给 rustc）：每个工作目录解析成不同的绝对路径，cargo 把它算进本仓库 crate 的哈希，本仓库的 crate 各一份，第三方依赖仍共用。`pnpm run lint` 用 `CARGO_BUILD_BUILD_DIR=target` 让 clippy 用本工作目录的 `target/`。清理只删本工作目录的 `target/`（`rm -rf target`）或 `git worktree remove`，不跑 `cargo clean`。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`：`toy-none.log`（不加包装脚本，B 输出 `bin v=1`）、`toy-wrapper.log`（加了输出 `bin v=2`，共用目录里 `libw` 两份）、`red.txt`（新测试去掉包装脚本时 `actual: 'A'` / `expected: 'B'`）、`green.txt`（`ℹ pass 4`）、`experiment.log`（真仓库两份克隆）。
+- 升级：〔机检〕已升级（2026-12-12，#691）：`tests/shared-build-dir.test.mjs` 进 CI 必经检查（`node --test tests/*.test.mjs`），查包装脚本在、clippy 用自己的目录、CI 放回 `target/`，并用两份小工作区实编一次。`scripts/setup-worktree.sh` 不再接受共用构建目录、环境里有 `CARGO_TARGET_DIR` 就拒绝（`tests/setup-worktree.test.mjs`）；`pnpm test` 遇到 `RUSTC_WORKSPACE_WRAPPER` 或 `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` 就拒绝（`tests/test-all.test.mjs`）。`cargo clean` 那半条是〔文字〕：写进 AGENTS.md「规则」和驿窗一轮 SKILL.md 第 5 步（E-26，常浩 2026-12-12 批）。
+
+## L-105 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
 
 - 现象：常浩本机关掉「动画」后，系统合成进程从 18% 涨到 70%～90%，两次复现。另外系统的「减弱动态效果」在侧栏开着时改了，侧栏跟不上，要等重启。
 - 根因：
@@ -848,3 +856,4 @@
   - 量「谁在让页面一直重画」：在同一个 WebKit 里开页面（`evidence/2026-12-12-gpu-why/harness/webkit-harness.swift`），按进程累计 CPU 时间差算占用，页面里用 `MutationObserver` 数每秒改了哪个元素的样式、用 `transitionrun` 事件数过渡，再逐项关掉看哪项降。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-gpu-why/`（真机 `A.json`～`F.json`，测量台 `harness/`）；`evidence/2026-12-12-687-idle-repaint/`（`runtime-red-dd5e878.txt`、`runtime-red-d8d413b.txt` 修前失败）。
 - 升级：〔机检〕已升级（2026-12-12，#687）：`hud/test/bot-motion-setting.test.ts` 禁止 hud 里 `still.ts` 以外直接用 `useReducedMotion`、`"user"`、`prefers-reduced-motion`；`hud/test/motion-runtime.test.ts` 在浏览器里验两种开关来回切换，都进必经检查 `check`。
+

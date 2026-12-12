@@ -146,7 +146,7 @@
         "gh pr merge",
         "merge_act\\.py auto",
         "git worktree remove",
-        "cargo clean",
+        "rm -rf target",
         "worktree_sweep\\.py",
         "^Skill worktree-sweep",
         "git rebase",

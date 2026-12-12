@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SUITES, runSuites, summary } from "../src/tooling/test-all.mjs";
+import { SUITES, runSuites, summary, wrapperOverrides } from "../src/tooling/test-all.mjs";
 
 test("pnpm test 走汇总脚本，原来 && 串的五套加上注入脚本（#419）", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
@@ -73,4 +73,13 @@ test("一套测试超时后记失败并继续运行后续套，汇总写明超�
   assert.equal(failed, 1);
   assert.match(text, /失败（超时）\s+卡住的一套/);
   assert.match(text, /通过\s+后续一套/);
+});
+
+test("顶掉包装脚本的两个环境变量都认得出来（#691、L-104）", () => {
+  assert.deepEqual(wrapperOverrides({}), []);
+  assert.deepEqual(wrapperOverrides({ RUSTC_WORKSPACE_WRAPPER: "clippy-driver" }), ["RUSTC_WORKSPACE_WRAPPER"]);
+  assert.deepEqual(
+    wrapperOverrides({ CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER: "" }),
+    ["CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"],
+  );
 });
