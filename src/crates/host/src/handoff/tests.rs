@@ -7,11 +7,13 @@ mod background_run;
 mod book_states;
 mod codex;
 mod corrected;
+mod cut_page;
 mod driver;
 mod end_asked;
 mod ended_tabs;
 mod find_tell;
 mod finding;
+mod half_answer;
 mod held_back;
 mod late_after_close;
 mod letters;
@@ -23,6 +25,7 @@ mod opening;
 mod page_changed;
 mod read_again;
 mod read_older;
+mod resumed;
 mod review_gate;
 mod round_trip;
 mod save_failures;
@@ -97,6 +100,12 @@ struct Fake {
     heads: RefCell<HashMap<String, Result<String, String>>>,
     /// Passing a read-again on to the extension fails (#356).
     reread_fails: std::cell::Cell<bool>,
+    /// How long the machine slept since the app started (#669).
+    slept: std::cell::Cell<i64>,
+    /// The extension is away for now (`offline`: for good).
+    away: std::cell::Cell<bool>,
+    /// The extension can load a page again before it reads it (#669).
+    reads_anew: std::cell::Cell<bool>,
     /// Passing a look on to the extension fails (#524).
     find_fails: std::cell::Cell<bool>,
     /// What the extension was told ended each time (#542).
@@ -120,7 +129,10 @@ impl Fake {
 
 impl Lines for Fake {
     fn connected(&self) -> bool {
-        !self.offline
+        !self.offline && !self.away.get()
+    }
+    fn slept(&self) -> i64 {
+        self.slept.get()
     }
     fn open(
         &self,
@@ -195,6 +207,15 @@ impl Lines for Fake {
         if self.reread_fails.get() {
             return Err("The ChatGPT extension is not connected".into());
         }
+        Ok(())
+    }
+    fn reads_anew(&self) -> bool {
+        self.reads_anew.get()
+    }
+    fn reread_anew(&self, conversation: &str) -> Result<(), String> {
+        self.sent
+            .borrow_mut()
+            .push(("anew".into(), conversation.into(), String::new()));
         Ok(())
     }
     fn reaches(&self, _doer: &str, _session: &str) -> Result<(), String> {

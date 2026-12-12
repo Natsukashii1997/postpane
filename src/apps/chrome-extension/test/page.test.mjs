@@ -85,22 +85,82 @@ test("submit fills the composer, sends, and sees streaming start", async () => {
   );
 });
 
-// #410: words an earlier turn left in the box (a draft ChatGPT kept) go out
-// in front of the new ones unless the box is emptied first.
-test("submit empties a draft left in the composer before sending", async () => {
+// #410: words of PostPane's an earlier turn left in the box (a draft ChatGPT
+// kept) go out in front of the new ones unless the box is emptied first.
+test("words of PostPane's put in and not sent are emptied for the same ones again, a file beside them not", async () => {
+  const text = "【驿窗送审 h1~format5】\n补四行，写全";
+  const held = (page) =>
+    page.evaluate(() => document.querySelector(".ProseMirror").textContent);
+  // A piece of them, their request named whole, as a first try leaves it.
+  const again = await composer({ draft: "【驿窗送审 h1~format5】补四" });
+  assert.deepEqual(await send(again, text), { ok: true });
+  assert.equal(
+    (await again.evaluate(() => window.sent)).replace(/\s/g, ""),
+    text.replace(/\s/g, ""),
+  );
+  await again.close();
+  // With a file of Changhao's: nothing is emptied.
+  const filed = await composer({ draft: text });
+  await filed.evaluate(() =>
+    document
+      .querySelector("form")
+      .insertAdjacentHTML(
+        "afterbegin",
+        "<div data-composer-attachments><div></div></div>",
+      ),
+  );
+  assert.equal((await send(filed, text)).reason, "draft");
+  assert.equal(await held(filed), text);
+  await filed.close();
+});
+
+test("submit empties PostPane's own words left in the composer before sending", async () => {
   const fresh = await browser.newPage();
   await fresh.setContent(fixture);
   await fresh.addScriptTag({ path: script });
   await fresh.evaluate(() => {
     document.querySelector(".ProseMirror").textContent =
-      "上一轮的送审：第 2 轮复审";
+      "【驿窗送审 h1~send2】上一轮的送审：第 2 轮复审";
   });
   const result = await fresh.evaluate(() =>
-    PostPanePage.submit(document, "P1-05 专项复核"),
+    PostPanePage.submit(document, "P1-05 专项复核", Infinity, () => true, [
+      "【驿窗送审 h1~send2】上一轮的送审：第 2 轮复审",
+    ]),
   );
   assert.deepEqual(result, { ok: true });
   assert.equal(await fresh.evaluate(() => window.sent), "P1-05 专项复核");
   await fresh.close();
+});
+
+// Review PP670-P1-03: any other words in the box are Changhao's, and were
+// deleted for PostPane's to go in. They stay, and PostPane's do not go.
+test("a draft of Changhao's in the composer is kept, and nothing is sent", async () => {
+  for (const [draft, leftover] of [
+    ["我自己还没发的问题", false],
+    ["我自己还没发的问题", true],
+    // Quoting PostPane's words does not make them PostPane's; nor does
+    // beginning as they do, a request of PostPane's named or not.
+    ["看看这段：【驿窗送审 h1~send2】第 2 轮", false],
+    ["【驿窗送审 这几个字是什么意思？", false],
+    ["【驿窗送审 h1~send2】第 2 轮，我改了两句", false],
+    ["【驿窗送审 h1~form", false],
+    ["【驿窗", true],
+  ]) {
+    const fresh = await composer({ draft, leftover });
+    assert.deepEqual(await send(fresh, "【驿窗送审 h1~format5】\n补四行"), {
+      ok: false,
+      reason: "draft",
+      pressed: false,
+    });
+    assert.equal(
+      await fresh.evaluate(
+        () => document.querySelector(".ProseMirror").textContent,
+      ),
+      draft,
+    );
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    await fresh.close();
+  }
 });
 
 // #429: chatgpt.com turns one paste of between 8000 and 10000 characters into
@@ -169,8 +229,12 @@ const brief = (lines) =>
     { length: lines },
     (_, n) => `第 ${n} 行：送审说明，改了什么、为什么这样改。`,
   ).join("\n");
-const send = (page, text) =>
-  page.evaluate((text) => PostPanePage.submit(document, text), text);
+const send = (page, text, own) =>
+  page.evaluate(
+    ([text, own]) =>
+      PostPanePage.submit(document, text, Infinity, () => true, own),
+    [text, own],
+  );
 const attachments = (page) =>
   page.evaluate(() => document.querySelectorAll(".attachment").length);
 
@@ -594,7 +658,9 @@ test("the time up as the box is about to be changed, it is not changed", async (
             return done;
           };
         }
-        return PostPanePage.submit(document, text, until);
+        return PostPanePage.submit(document, text, until, () => true, [
+          "【驿窗送审 h1~send2】上一轮留下的",
+        ]);
       },
       ["P2-03 定向复核", step],
     );
@@ -603,10 +669,11 @@ test("the time up as the box is about to be changed, it is not changed", async (
   assert.deepEqual(await upAt(pasting, "selection"), untouched);
   assert.deepEqual(await state(pasting), [0, "", undefined]);
   await pasting.close();
-  // As a draft is selected to be taken out: it stays.
-  const drafted = await composer({ draft: "上一轮留下的草稿" });
+  // As PostPane's own words left are selected to be taken out: they stay.
+  const left = "【驿窗送审 h1~send2】上一轮留下的";
+  const drafted = await composer({ draft: left });
   assert.deepEqual(await upAt(drafted, "selectAll"), untouched);
-  assert.deepEqual(await state(drafted), [0, "上一轮留下的草稿", undefined]);
+  assert.deepEqual(await state(drafted), [0, left, undefined]);
   await drafted.close();
   // Paste not taken, as all is selected to type over: nothing is typed.
   const typed = await composer({ keep: 0 });
@@ -702,12 +769,13 @@ test("a long line is not cut between its CR and LF", async () => {
   await fresh.close();
 });
 
-test("a draft with an attachment left beside it is not sent along", async () => {
+test("words of PostPane's with an attachment left beside them are not sent along", async () => {
   const fresh = await composer({
-    draft: "上一轮的送审：第 2 轮复审",
+    draft: "【驿窗送审 h1~send2】上一轮的送审：第 2 轮复审",
     leftover: true,
   });
-  assert.deepEqual(await send(fresh, "P1-05 专项复核"), {
+  const own = ["【驿窗送审 h1~send2】上一轮的送审：第 2 轮复审"];
+  assert.deepEqual(await send(fresh, "P1-05 专项复核", own), {
     ok: false,
     reason: "composer-mismatch",
     pressed: false,

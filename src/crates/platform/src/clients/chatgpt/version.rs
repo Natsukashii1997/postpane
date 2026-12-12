@@ -34,6 +34,11 @@ pub fn note(reported: Option<&str>) -> Option<String> {
     note_to(reported, expected())
 }
 
+/// Whether `reported` is `wanted` or newer.
+pub(super) fn at_least(reported: Option<&str>, wanted: &str) -> bool {
+    matches!(compare(reported, wanted), "same" | "newer")
+}
+
 /// `fit` against `wanted`.
 fn compare(reported: Option<&str>, wanted: &str) -> &'static str {
     let parts = |version: &str| -> Option<Vec<u64>> {

@@ -374,6 +374,11 @@ fn failure_reasons_explain_the_next_action_without_raw_codes() {
             "The ChatGPT composer was not found",
         ),
         (
+            "draft",
+            "ChatGPT 输入框里有你没发出的字",
+            "The ChatGPT composer holds words you have not sent",
+        ),
+        (
             "busy",
             "ChatGPT 还在写回答",
             "ChatGPT is still writing an answer",

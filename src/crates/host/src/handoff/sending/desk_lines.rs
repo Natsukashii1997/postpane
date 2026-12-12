@@ -84,6 +84,18 @@ impl Lines for AppLines<'_> {
             .ok_or("The ChatGPT channel is unavailable")?;
         state.channel()?.reread(conversation)
     }
+    fn slept(&self) -> i64 {
+        super::reread::slept()
+    }
+    fn reads_anew(&self) -> bool {
+        let state = self.0.try_state::<crate::chatgpt::ChatGpt>();
+        state.is_some_and(|chatgpt| chatgpt.channel().is_ok_and(|channel| channel.reads_anew()))
+    }
+    fn reread_anew(&self, conversation: &str) -> Result<(), String> {
+        let state = self.0.try_state::<crate::chatgpt::ChatGpt>();
+        let state = state.ok_or("The ChatGPT channel is unavailable")?;
+        state.channel()?.reread_anew(conversation)
+    }
     fn reaches(&self, doer: &str, session: &str) -> Result<(), String> {
         if doer == CODEX {
             // Codex's queue takes words for a thread not open now and

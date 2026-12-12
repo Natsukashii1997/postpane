@@ -11,6 +11,10 @@ pub(super) fn refused(reason: &str) -> String {
             "没有找到 ChatGPT 输入框。请打开对应的 ChatGPT 标签页，确认已登录、页面已加载后重试。",
             "The ChatGPT composer was not found. Please open the corresponding ChatGPT tab, check that you are signed in and the page has loaded, then retry.",
         ),
+        "draft" => (
+            "ChatGPT 输入框里有你没发出的字，驿窗没有动它，这段话没有发送。请先把那段字发出或删掉，再重试。",
+            "The ChatGPT composer holds words you have not sent; PostPane left them, and these words were not sent. Please send or delete yours, then retry.",
+        ),
         "busy" => (
             "ChatGPT 还在写回答。请等这个会话写完后再重试。",
             "ChatGPT is still writing an answer. Please wait for this conversation to finish, then retry.",

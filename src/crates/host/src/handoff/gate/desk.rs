@@ -104,6 +104,10 @@ impl Desk {
         if handoff.next() != Some(book::Next::Format) || handoff.mending_waits(now) {
             return false;
         }
+        // A half of one ChatGPT is at still has no last lines either (#669).
+        if self.unfinished(lines, id, &conversation, now) {
+            return false;
+        }
         let request = format!("{id}~format{now}");
         // Named by its request, so an earlier ask's answer never passes for
         // this one's (round 4 P1-11).
@@ -151,6 +155,37 @@ impl Desk {
         // send gave its word: those turns are taken now (round 5 P1-17).
         self.caught_up(&conversation);
         done
+    }
+    /// Whether `id`'s newest answer, whose last lines do not hold, may be
+    /// the half of one (#669): its conversation is read in a page loaded
+    /// again first (`book_checked.rs`). Not with an extension that cannot.
+    pub(super) fn unfinished(
+        &self,
+        lines: &dyn Lines,
+        id: &str,
+        conversation: &str,
+        now: i64,
+    ) -> bool {
+        if !lines.reads_anew() {
+            return false;
+        }
+        let what = self.lock().check(id, now);
+        if what == book::Checked::Ask {
+            if let Err(error) = lines.reread_anew(conversation) {
+                agent_hud_runtime::note!("{error}");
+            }
+        }
+        what != book::Checked::Whole
+    }
+    /// That page was read, with `outcome`: an answer ChatGPT is at still, or
+    /// one it broke off, is taken back. Whether the card changed.
+    pub(super) fn heard_checked(&self, id: &str, outcome: &str, now: i64) -> bool {
+        let had = self.lock().get(id).and_then(|h| {
+            let text = h.last_reply()?.text.as_deref()?;
+            Some(text.chars().count())
+        });
+        let note = super::guard::half_taken_back(had.unwrap_or(0), outcome == "failed");
+        self.change_if(|book| book.checked(id, outcome, &note, now), |done| *done)
     }
     /// Whether a pass may end handoff `id`: the commit under review is still
     /// its pull request's. None when it may, or when it reviews no pull

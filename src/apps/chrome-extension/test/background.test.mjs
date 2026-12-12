@@ -948,7 +948,13 @@ test("reading again asks a tab without its history again, a few times", async ()
   });
   await new Promise((resolve) => setImmediate(resolve));
   await again.listeners.port({ type: "reread", conversation });
-  assert.equal(never.length, 6, "once and five more, then left to PostPane");
+  // Then loaded again (#669), which this page does not come back from, and
+  // left to PostPane.
+  assert.deepEqual(
+    never.map(([, op]) => op),
+    [...Array(6).fill("reread"), "reload"],
+    "once and five more",
+  );
 });
 
 // #410: ChatGPT draws nothing new in a tab in the background. An answer the
@@ -1269,6 +1275,13 @@ test("a read again says whether it was told, in front or not, still written, or 
     undrawn: true,
   };
   const told = { ok: true, streaming: false, told: true, loaded: true };
+  // Read so, loaded again once (#669), and read so still, in front too.
+  const again = (answer, outcome) => {
+    const tries = answer.loaded ? 1 : 6;
+    const asks = [...Array(tries).fill(answer), true];
+    return [[...asks, ...Array(tries + 3).fill(answer)], outcome, true];
+  };
+  const page = { type: "page", conversation, hidden: true, streaming: false };
   const cases = [
     [[told], "told", false],
     [[undrawn, undrawn, told], "told", true],
@@ -1283,41 +1296,31 @@ test("a read again says whether it was told, in front or not, still written, or 
       "waiting",
       false,
     ],
-    [
-      Array(10).fill({
-        ok: true,
-        streaming: false,
-        told: false,
-        loaded: false,
-      }),
+    again(
+      { ok: true, streaming: false, told: false, loaded: false },
       "unloaded",
-      false,
-    ],
+    ),
     // #548: a page that cannot find what PostPane reads says what, told or not.
-    [
-      Array(10).fill({
+    again(
+      {
         ok: true,
         streaming: false,
         told: false,
         loaded: false,
         missing: ["answers"],
-      }),
+      },
       "changed",
-      false,
-    ],
-    [
-      [
-        {
-          ok: true,
-          streaming: false,
-          told: true,
-          loaded: true,
-          missing: ["prompt-ids"],
-        },
-      ],
+    ),
+    again(
+      {
+        ok: true,
+        streaming: false,
+        told: true,
+        loaded: true,
+        missing: ["prompt-ids"],
+      },
       "changed",
-      false,
-    ],
+    ),
   ];
   for (const [answers, outcome, fronted] of cases) {
     const posted = [];
@@ -1326,6 +1329,7 @@ test("a read again says whether it was told, in front or not, still written, or 
       watched: [conversation],
       answers: [...answers],
       now: true,
+      onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
     });
     await new Promise((resolve) => setImmediate(resolve));
     await listeners.port({ type: "reread", conversation });
@@ -3479,21 +3483,26 @@ test("a page whose handle cannot prove the sign's token is not trusted", async (
   kit.docs[2] = "doc-2-new";
   // Another extension's sign; data.js absent; the page's own handle.
   kit.proofs["doc-2-new"] = "f".repeat(64);
+  // Each read is told before the next: how many turns of the loop its hash
+  // takes is the machine's (a slow one took more than `settle` waits).
+  const toldBy = async (n) => {
+    for (let i = 0; i < 2000 && kit.shadows().length < n; i++) await tick();
+  };
   kit.complete(2, SHADOWED, { promptId: P(1) });
-  await settle();
+  await toldBy(1);
   // No handle at all to prove it.
   kit.proofs["doc-2-new"] = null;
   kit.complete(2, SHADOWED, { promptId: P(2) });
-  await settle();
+  await toldBy(2);
   // A sign with a token of another form.
   delete kit.proofs["doc-2-new"];
   kit.marks["doc-2-new"] = "not a token";
   kit.complete(2, SHADOWED, { promptId: P(3) });
-  await settle();
+  await toldBy(3);
   // data.js's own sign and handle: trusted.
   kit.marks["doc-2-new"] = TOKEN;
   kit.complete(2, SHADOWED, { promptId: P(4) });
-  await settle();
+  await toldBy(4);
   assert.deepEqual(
     kit.shadows().map((told) => told.trusted),
     [false, false, false, true],
@@ -4947,4 +4956,283 @@ test("the self-check's question goes to the conversation's tab, and its answer b
     ok: false,
     error: "no-tab",
   });
+});
+
+// #669: a page gone bad (its history torn out, an answer cut off by the
+// machine sleeping) read the same however often it was asked, and was told
+// as ChatGPT's page having changed. It is loaded again once, and read.
+const read669 = async (
+  answers,
+  { watched = true, loads = true, active = true, before = [], more = {} } = {},
+) => {
+  const conversation = "6b1bcc2b-13ec-83ec-a5de-5cfd9bd3bd4e";
+  const [posted, reloaded, sent, fronted] = [[], [], [], []];
+  const tabs = [
+    {
+      id: 2,
+      url: `https://chatgpt.com/c/${conversation}`,
+      active,
+      windowId: 9,
+    },
+    {
+      id: 5,
+      url: "https://chatgpt.com/c/other",
+      active: !active,
+      windowId: 9,
+    },
+  ];
+  const page = { type: "page", conversation, hidden: true, streaming: false };
+  const { listeners } = load(tabs, {
+    posted,
+    reloaded,
+    sent,
+    fronted,
+    answers,
+    watched: watched ? [conversation] : [],
+    now: true,
+    onReload: (tabId) =>
+      loads && listeners.message(page, { tab: { id: tabId } }),
+    ...more,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  // PostPane is heard, so what is told goes to it at once.
+  const conversations = watched ? [conversation] : [];
+  await listeners.port({ type: "watch", conversations });
+  for (const step of before) await step(listeners, conversation);
+  if (!before.length) await listeners.port({ type: "reread", conversation });
+  for (let n = 0; n < 60; n++) await new Promise((r) => setImmediate(r));
+  return { found: readsOf(posted), posted, reloaded, sent, fronted };
+};
+const bad = {
+  ok: true,
+  streaming: false,
+  told: false,
+  loaded: false,
+  missing: ["answers"],
+};
+const told669 = { ok: true, streaming: false, told: true, loaded: true };
+const six = (answer) => Array(6).fill(answer);
+
+test("a page that cannot find what PostPane reads is loaded again before that is told", async () => {
+  const mended = await read669([...six(bad), true, told669]);
+  assert.deepEqual(mended.reloaded, [2], "loaded again, once");
+  assert.equal(mended.found.length, 1);
+  assert.deepEqual(
+    [
+      mended.found[0].outcome,
+      mended.found[0].reloaded,
+      mended.found[0].missing,
+    ],
+    ["told", true, undefined],
+  );
+  // Still without it: then it is ChatGPT's page that changed.
+  const changed = await read669([...six(bad), true, ...six(bad)]);
+  assert.deepEqual(changed.reloaded, [2]);
+  assert.deepEqual(
+    [changed.found[0].outcome, changed.found[0].missing],
+    ["changed", ["answers"]],
+  );
+  // Its history only not there (19:04 and 19:14 that day): the same.
+  const unloaded = { ...bad, missing: undefined };
+  const back = await read669([...six(unloaded), true, told669]);
+  assert.deepEqual([back.found[0].outcome, back.reloaded], ["told", [2]]);
+});
+
+test("a page not to be loaded again (a draft, no network) is not told as changed", async () => {
+  const held = await read669([...six(bad), false]);
+  assert.deepEqual(held.reloaded, []);
+  assert.deepEqual(
+    [held.found[0].outcome, held.found[0].missing],
+    ["stale", ["answers"]],
+  );
+  // Writing, it is waited on, as before.
+  const writing = await read669([
+    { ...bad, loaded: true, streaming: true },
+    false,
+  ]);
+  assert.equal(writing.found[0].outcome, "streaming");
+  // Told, with only the composer not drawn (a tab in the background, L-96):
+  // the answer is in, and nothing is loaded again for it.
+  const composer = await read669([{ ...told669, missing: ["composer"] }]);
+  assert.deepEqual(
+    [composer.found[0].outcome, composer.reloaded],
+    ["told", []],
+  );
+});
+
+// L-96: a tab loaded again in the background may draw nothing.
+test("loaded again in the background and drawing nothing, the tab is read in front", async () => {
+  const { found, fronted } = await read669(
+    [...six(bad), true, ...six(bad), told669],
+    { active: false },
+  );
+  assert.deepEqual([found[0].outcome, found[0].fronted], ["told", true]);
+  assert.deepEqual(fronted, [2, 5], "and the tab in front comes back");
+});
+
+test("an answer cut off is not told of a conversation waited on: its page is loaded again and read", async () => {
+  const cut = (conversation) => ({
+    type: "turn",
+    phase: "complete",
+    conversation,
+    prompt: "审",
+    promptId: "p1",
+    reply: "写到一半",
+    messageId: "m1",
+    cut: true,
+  });
+  const before = [
+    async (listeners, conversation) =>
+      listeners.message(cut(conversation), { tab: { id: 2 } }),
+  ];
+  const stale = { ...told669, told: false, stale: true, promptId: "p1" };
+  const waited = await read669([stale, true, told669], { before });
+  assert.deepEqual(
+    waited.posted.filter((m) => m.type === "turn"),
+    [],
+    "the half is not told",
+  );
+  assert.deepEqual(waited.reloaded, [2]);
+  assert.equal(waited.found[0].outcome, "told");
+  // No network yet: said so, and PostPane reads again later.
+  const off = await read669([stale, false], { before });
+  assert.deepEqual([off.found[0].outcome, off.reloaded], ["stale", []]);
+  assert.equal(off.found[0].promptId, "p1");
+  // Changhao's own chat, which nothing reads again: told as it is.
+  const his = await read669([], { before, watched: false });
+  assert.equal(his.posted.filter((m) => m.type === "turn").length, 1);
+  assert.deepEqual(his.reloaded, []);
+});
+
+test("words back in the box have their conversation read at once; PostPane's own do not hold it", async () => {
+  const words = "【驿窗送审 h1~format5】\n请只重写末尾四行";
+  const stale = { ...told669, told: false, stale: true, promptId: "p1" };
+  const { sent, found } = await read669(
+    [{ ok: true, promptId: "p2" }, stale, true, { ...told669, promptId: "p1" }],
+    {
+      before: [
+        async (listeners, conversation) => {
+          await listeners.port({
+            type: "send",
+            conversation,
+            text: words,
+            requestId: "h1~format5",
+          });
+          listeners.message(
+            { type: "stale", conversation },
+            { tab: { id: 2 } },
+          );
+        },
+      ],
+    },
+  );
+  const reload = sent.find(([, m]) => m.op === "reload");
+  assert.deepEqual(reload[1].own, [words]);
+  assert.deepEqual([found[0].outcome, found[0].promptId], ["told", "p1"]);
+});
+
+// Before ChatGPT is asked to mend an answer's last lines (#669): its page is
+// loaded again first, whatever it shows, and says so.
+test("a read anew loads the page again before it reads, and says what is there", async () => {
+  const anew = async (answers) => {
+    const read = await read669(answers, {
+      before: [
+        (listeners, conversation) =>
+          listeners.port({ type: "reread", conversation, anew: true }),
+      ],
+    });
+    const ops = read.sent.map(([, m]) => m.op);
+    return [read.found[0].outcome, read.found[0].anew, ops];
+  };
+  assert.deepEqual(await anew([true, told669]), [
+    "told",
+    true,
+    ["reload", "reread"],
+  ]);
+  const writing = { ...told669, told: false, streaming: true };
+  assert.equal((await anew([true, writing]))[0], "streaming");
+  // Writing again already, it is not loaded again, and that is the answer.
+  assert.equal((await anew([false, writing]))[0], "streaming");
+  const failed = { ok: true, streaming: false, told: false, failed: true };
+  assert.equal((await anew([true, failed]))[0], "failed");
+  assert.equal((await anew([false, told669]))[0], "stale");
+});
+
+// Review PP670-P2-01: answered, the words kept to know them by are let go.
+test("the words last sent are let go once they are answered", async () => {
+  const words = "【驿窗送审 h1~send5】第 2 轮";
+  const { sent } = await read669([{ ok: true }, true, told669], {
+    before: [
+      async (listeners, conversation) => {
+        await listeners.port({
+          type: "send",
+          conversation,
+          text: words,
+          requestId: "h1~send5",
+        });
+        listeners.message(
+          {
+            type: "turn",
+            phase: "complete",
+            conversation,
+            reply: "好",
+            messageId: "m1",
+          },
+          { tab: { id: 2 } },
+        );
+        for (let n = 0; n < 20; n++) await new Promise((r) => setImmediate(r));
+        await listeners.port({ type: "reread", conversation, anew: true });
+      },
+    ],
+  });
+  const reload = sent.find(([, m]) => m.op === "reload");
+  assert.deepEqual(reload[1].own, []);
+});
+
+// The same, read whole after the page was loaded again (round 3): known by
+// the prompt it answers; another prompt's answer read again lets nothing go.
+test("words answered as read again are let go by their prompt; not by an older one's answer", async () => {
+  const words = "【驿窗送审 h1~send5】第 2 轮";
+  for (const [promptId, own] of [
+    ["p2", []],
+    ["p1", [words]],
+  ]) {
+    const { sent } = await read669(
+      [{ ok: true, promptId: "p2" }, true, told669],
+      {
+        before: [
+          async (listeners, conversation) => {
+            const turns = () => new Promise((r) => setImmediate(r));
+            await listeners.port({
+              type: "send",
+              conversation,
+              text: words,
+              requestId: "h1~send5",
+            });
+            const turn = { type: "turn", phase: "complete", conversation };
+            listeners.message(
+              { ...turn, reply: "好", messageId: "m1", promptId, reread: true },
+              { tab: { id: 2 } },
+            );
+            for (let n = 0; n < 20; n++) await turns();
+            await listeners.port({ type: "reread", conversation, anew: true });
+          },
+        ],
+      },
+    );
+    const reload = sent.find(([, m]) => m.op === "reload");
+    assert.deepEqual(reload[1].own, own, promptId);
+  }
+});
+
+// Review PP670-P1-04, round 3: a page that may not be loaded again (a draft
+// of Changhao's in it) still shows that ChatGPT broke its answer off.
+test("an answer broken off is told failed though the page may not be loaded again", async () => {
+  const broke = { ...told669, told: false, stale: true, failed: true };
+  const { found, reloaded } = await read669([broke, false]);
+  assert.deepEqual([found[0].outcome, reloaded], ["failed", []]);
+  // Loaded again, what it shows then counts: ChatGPT may be at it still.
+  const writing = { ...told669, told: false, streaming: true };
+  const on = await read669([broke, true, writing]);
+  assert.equal(on.found[0].outcome, "streaming");
 });

@@ -7,7 +7,8 @@ impl Handoff {
     /// An answer in while the auto round trip is off: it goes back to the
     /// session all the same, once, saying the person decides what comes
     /// next. What `next` acts on goes as before; a try that could not reach
-    /// the session is not repeated by itself (the person's 「转回」 still can).
+    /// the session is not repeated by itself (the person's 「转回」 still can);
+    /// a failure from before the answer was whole (#669) is not of its going.
     pub fn held_answer(&self) -> bool {
         let since = self
             .steps
@@ -20,7 +21,7 @@ impl Handoff {
             && self.next().is_none()
             && !self.steps[since..]
                 .iter()
-                .any(|step| step.kind == StepKind::Fail)
+                .any(|step| step.kind == StepKind::Fail && step.at >= self.phase_at)
     }
     /// The auto round trip stopped itself last, not paused by the person.
     pub(super) fn stopped_by_itself(&self) -> bool {
