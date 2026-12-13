@@ -49,7 +49,7 @@
   "src/crates/host/src/hud/input.rs": 428,
   "src/crates/host/src/hud/linux.rs": 412,
   "src/crates/host/src/hud/macos.rs": 535,
-  "src/crates/host/src/hud/mod.rs": 441,
+  "src/crates/host/src/hud/mod.rs": 440,
   "src/crates/host/src/hud/plans.rs": 323,
   "src/crates/host/src/tray.rs": 436,
   "src/crates/hud/src/bots.rs": 635,

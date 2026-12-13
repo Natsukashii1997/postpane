@@ -329,12 +329,9 @@ fn configure(
     // Report the actual clamped logical size, rather than an impossible requested canvas.
     config.width = f64::from(whole.width) / scale;
     config.height = f64::from(whole.height) / scale;
-    let frame = state.depth.frame(
-        whole,
-        scale,
-        config.edge,
-        host::SHALLOW_WINDOWS && !keep_drag,
-    );
+    let shallow = host::SHALLOW_WINDOWS && !keep_drag;
+    let plan = state.depth.plan(whole, scale, config.edge, shallow);
+    let frame = plan.frame;
     state.depth.display = Some(display.clone());
     let window = match app.get_webview_window(&owner.label) {
         Some(window) => window,
@@ -378,6 +375,7 @@ fn configure(
         state.drag = None;
     }
     let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.mode)?;
+    state.depth.commit(&plan);
     let canvas = state.depth.canvas(placed, whole, scale);
     crate::activity::set(app, &owner.label, true);
     state.config = Some(config.clone());
@@ -407,6 +405,7 @@ fn configure(
             || (expected.y - placed.y).abs() > 0.5
             || (expected.width - placed.width).abs() > 0.5
             || (expected.height - placed.height).abs() > 0.5,
+        follows_depth: host::SHALLOW_WINDOWS,
     });
     // Existing rectangles own input after a resize as well. The initial show should request
     // ignoreCursor:true until React has measured its actual visible surfaces.

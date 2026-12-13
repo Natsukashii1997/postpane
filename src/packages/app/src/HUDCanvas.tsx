@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { HUDConfig } from "@agent-hud/hud/model";
 import type { NativeHUDGeometry } from "./lib/use-hud-geometry";
 import { useHUDDepth } from "./lib/use-hud-depth";
-import { inCanvas } from "./lib/hud-depth.ts";
+import { follows, inCanvas } from "./lib/hud-depth.ts";
 
 /** Where `element` is in the canvas's points, which the host's pointer uses:
  * the window may show only the part of the canvas next to the edge. */
@@ -27,7 +27,7 @@ export function HUDCanvas({
   children: ReactNode;
 }) {
   const edge = config.mode === "notch" ? "top" : config.edge;
-  useHUDDepth(edge, Boolean(geometry), drag);
+  useHUDDepth(edge, follows(geometry), drag);
   // Always the same element, so the sidebar is not drawn anew when the
   // first geometry arrives.
   return (

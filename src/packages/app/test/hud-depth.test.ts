@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DepthFollower,
+  follows,
   inCanvas,
   moving,
   paintsItself,
   reachFromEdge,
+  relevantChange,
   wantedDepth,
+  watchMotion,
 } from "../src/lib/hud-depth.ts";
 
 const box = (x: number, y: number, width: number, height: number) => ({
@@ -118,4 +122,179 @@ test("only what draws something of its own counts, never an empty wrapper", () =
     paintsItself("DIV", "", { ...paper, visibility: "hidden" }),
     false,
   );
+});
+
+/** Timers the test runs by hand. */
+function clock() {
+  let next = 1;
+  const due = new Map<number, { at: number; run: () => void }>();
+  let now = 0;
+  return {
+    set: (run: () => void, ms: number) => {
+      const id = next++;
+      due.set(id, { at: now + ms, run });
+      return id;
+    },
+    clear: (id: unknown) => void due.delete(id as number),
+    advance(ms: number) {
+      now += ms;
+      for (const [id, timer] of [...due].sort((a, b) => a[1].at - b[1].at))
+        if (timer.at <= now && due.delete(id)) timer.run();
+    },
+    pending: () => due.size,
+  };
+}
+
+/** A host whose answers the test hands out, in any order. */
+function host() {
+  const asked: { depth: number | null; done: () => void; fail: () => void }[] =
+    [];
+  return {
+    asked,
+    send: (depth: number | null) =>
+      new Promise<void>((done, fail) =>
+        asked.push({ depth, done, fail: () => fail(new Error("refused")) }),
+      ),
+  };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a widening wanted while a narrowing is on its way goes after it, so the newest wins (#725 P1-01)", async () => {
+  const timers = clock();
+  const native = host();
+  const follower = new DepthFollower({
+    send: native.send,
+    timers,
+    remeasure: () => follower.follow(192, true),
+    settleMs: 900,
+    retryMs: 500,
+  });
+  follower.follow(192, false);
+  assert.deepEqual(
+    native.asked.map((a) => a.depth),
+    [192],
+  );
+  // The pointer comes back before the host has narrowed: nothing is sent
+  // beside the request on its way, which could land after it.
+  follower.follow(null, false);
+  assert.equal(native.asked.length, 1);
+  native.asked[0]!.done();
+  await tick();
+  assert.deepEqual(
+    native.asked.map((a) => a.depth),
+    [192, null],
+  );
+  native.asked[1]!.done();
+  await tick();
+  assert.equal(follower.applied, null);
+});
+
+test("a request the host refused is sent again, even for the same depth (#725 P2-06)", async () => {
+  const timers = clock();
+  const native = host();
+  const follower = new DepthFollower({
+    send: native.send,
+    timers,
+    remeasure: () => {},
+    settleMs: 900,
+    retryMs: 500,
+  });
+  follower.follow(null, false);
+  native.asked[0]!.fail();
+  await tick();
+  assert.equal(follower.applied, undefined);
+  follower.follow(null, false);
+  assert.equal(native.asked.length, 1, "no second request before the retry");
+  timers.advance(500);
+  assert.deepEqual(
+    native.asked.map((a) => a.depth),
+    [null, null],
+  );
+  native.asked[1]!.done();
+  await tick();
+  assert.equal(follower.applied, null);
+});
+
+test("after a drag the window is whole and narrows only once the sidebar is still (#725 P2-02)", async () => {
+  const timers = clock();
+  const native = host();
+  let measured = 192;
+  const follower = new DepthFollower({
+    send: native.send,
+    timers,
+    remeasure: () => follower.follow(measured, true),
+    settleMs: 900,
+    retryMs: 500,
+    patient: true,
+  });
+  follower.follow(measured, false);
+  assert.equal(native.asked.length, 0);
+  timers.advance(899);
+  assert.equal(native.asked.length, 0);
+  timers.advance(1);
+  assert.deepEqual(
+    native.asked.map((a) => a.depth),
+    [192],
+  );
+  // The pointer coming back right after a drag widens at once.
+  const again = host();
+  const widening = new DepthFollower({
+    send: again.send,
+    timers: clock(),
+    remeasure: () => {},
+    settleMs: 900,
+    retryMs: 500,
+    patient: true,
+  });
+  widening.follow(null, false);
+  assert.deepEqual(
+    again.asked.map((a) => a.depth),
+    [null],
+  );
+});
+
+test("a CSS transition or animation starting wakes the depth, and its end too (#725 P2-04)", () => {
+  const target = new EventTarget();
+  const heard: string[] = [];
+  const stop = watchMotion(
+    target,
+    () => heard.push("start"),
+    () => heard.push("end"),
+  );
+  target.dispatchEvent(new Event("transitionrun"));
+  target.dispatchEvent(new Event("animationstart"));
+  target.dispatchEvent(new Event("transitionend"));
+  target.dispatchEvent(new Event("animationcancel"));
+  stop();
+  target.dispatchEvent(new Event("transitionrun"));
+  assert.deepEqual(heard, ["start", "start", "end", "end"]);
+});
+
+test("a bot's own pose on its canvas does not set the sidebar measuring (#725 P2-05)", () => {
+  const canvas = { tagName: "CANVAS" };
+  const tag = { tagName: "SPAN" };
+  assert.equal(
+    relevantChange({
+      type: "attributes",
+      attributeName: "style",
+      target: canvas,
+    }),
+    false,
+  );
+  assert.equal(
+    relevantChange({ type: "attributes", attributeName: "style", target: tag }),
+    true,
+  );
+  assert.equal(
+    relevantChange({ type: "childList", attributeName: null, target: canvas }),
+    true,
+  );
+});
+
+test("only a host whose windows follow the depth gets the depth asked (#725 P2-05)", () => {
+  assert.equal(follows(null), false);
+  assert.equal(follows({ followsDepth: false }), false);
+  assert.equal(follows({}), false);
+  assert.equal(follows({ followsDepth: true }), true);
 });

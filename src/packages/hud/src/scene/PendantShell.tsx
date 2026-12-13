@@ -1,5 +1,6 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PendantLayout, PendantRect } from "../app-pendant";
+import { pendantAnchor } from "./pendant-anchor";
 import { resume, settle } from "./settle";
 
 const SHADOW =
@@ -62,8 +63,13 @@ export function PendantShell({
       aria-label={name}
       aria-pressed={open}
       onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        onPress({ x: box.x, y: box.y, width: box.width, height: box.height });
+        const scene = event.currentTarget.closest(".hud-scene");
+        onPress(
+          pendantAnchor(
+            event.currentTarget.getBoundingClientRect(),
+            scene?.getBoundingClientRect(),
+          ),
+        );
       }}
       style={{
         position: "relative",

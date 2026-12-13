@@ -19,6 +19,9 @@ pub(super) struct Depth {
     /// What the page last asked: None before it asked, Some(None) for the
     /// whole canvas, Some(Some(points)) for that far from the edge.
     asked: Option<Option<f64>>,
+    /// The depth the window was last placed at, as `asked` reads; only a
+    /// placement that succeeded changes it, so a failed one is tried again.
+    applied: Option<Option<f64>>,
     /// Where the window's top-left lies in the canvas, in points.
     offset: (f64, f64),
     /// Whether the window covers the whole canvas now.
@@ -27,27 +30,50 @@ pub(super) struct Depth {
     pub(super) display: Option<Display>,
 }
 
+/// Where a window is to go, before it is placed there.
+pub(super) struct Plan {
+    /// The part of the canvas, in physical pixels.
+    pub(super) frame: Rect,
+    depth: Option<f64>,
+    offset: (f64, f64),
+}
+
 impl Depth {
-    /// The part of `canvas` (physical pixels) the window covers now. A host
+    /// The part of `canvas` (physical pixels) the window is to cover. A host
     /// without shallow windows, or a drag, which previews across the whole
-    /// canvas, always covers all of it.
-    pub(super) fn frame(&mut self, canvas: Rect, scale: f64, edge: Edge, shallow: bool) -> Rect {
+    /// canvas, always covers all of it. Nothing counts until `commit`.
+    pub(super) fn plan(&self, canvas: Rect, scale: f64, edge: Edge, shallow: bool) -> Plan {
         let depth = self
             .asked
             .unwrap_or(Some(STARTING_DEPTH))
-            .filter(|_| shallow)
-            .map(|depth| (depth * scale).round().max(1.0) as u32);
-        let frame = depth_frame(canvas, edge, depth);
-        self.whole = depth.is_none();
-        self.offset = (
+            .filter(|_| shallow);
+        let pixels = depth.map(|depth| (depth * scale).round().max(1.0) as u32);
+        let frame = depth_frame(canvas, edge, pixels);
+        let offset = (
             f64::from(frame.x - canvas.x) / scale,
             f64::from(frame.y - canvas.y) / scale,
         );
-        frame
+        Plan {
+            frame,
+            depth,
+            offset,
+        }
     }
 
-    /// The whole canvas in points, from where the window was `placed`.
+    /// The window was placed as `plan` said.
+    pub(super) fn commit(&mut self, plan: &Plan) {
+        self.applied = Some(plan.depth);
+        self.whole = plan.depth.is_none();
+        self.offset = plan.offset;
+    }
+
+    /// The whole canvas in points, from where the window was `placed`. A
+    /// whole window is the canvas its host placed, which may be wider than
+    /// planned: a Wayland layer HUD covers its whole output (#725 P1-02).
     pub(super) fn canvas(&self, placed: LogicalRect, canvas: Rect, scale: f64) -> LogicalRect {
+        if self.whole {
+            return placed;
+        }
         LogicalRect {
             x: placed.x - self.offset.0,
             y: placed.y - self.offset.1,
@@ -98,7 +124,7 @@ pub async fn hud_set_depth(
     tauri::async_runtime::spawn_blocking(move || {
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         shared.ensure_connected()?;
-        let same = state.depth.asked == Some(depth) && state.depth.whole == depth.is_none();
+        let same = state.depth.applied == Some(depth);
         state.depth.asked = Some(depth);
         // A hidden HUD, a drag or a host without shallow windows takes the
         // depth at its next configuration, if at all.
@@ -153,6 +179,28 @@ pub(super) fn page_size(
     ))
 }
 
+/// Where the canvas's top-left is on screen, in logical points: where the
+/// window is, less how far into the canvas it starts. Both are read under the
+/// owner's lock, which a depth change holds while it moves the window, so a
+/// pendant's panel never mixes a window from before with an offset from after
+/// (#725 P2-03).
+pub(crate) fn canvas_origin(window: &tauri::WebviewWindow) -> Result<(f64, f64), String> {
+    use tauri::Manager;
+    let windows = window.app_handle().state::<HudWindows>();
+    let shared = owner_for_window(&windows.0, window)?;
+    let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let at = window
+        .inner_position()
+        .map_err(|error| error.to_string())?
+        .to_logical::<f64>(scale);
+    Ok(from_window((at.x, at.y), state.depth.offset))
+}
+
+fn from_window(window: (f64, f64), offset: (f64, f64)) -> (f64, f64) {
+    (window.0 - offset.0, window.1 - offset.1)
+}
+
 /// The reported regions, which are in the canvas's points, in the window's
 /// own, as a host's input shape is.
 pub(super) fn window_regions(state: &HudState) -> Vec<InteractiveRegion> {
@@ -205,27 +253,33 @@ mod tests {
         assert_eq!(depth_frame(CANVAS, Edge::Bottom, Some(0)).height, 1);
     }
 
+    /// Plans and, as a successful placement does, commits.
+    fn placed(depth: &mut Depth, edge: Edge, shallow: bool) -> Rect {
+        let plan = depth.plan(CANVAS, 2.0, edge, shallow);
+        depth.commit(&plan);
+        plan.frame
+    }
+
     #[test]
     fn a_window_starts_shallow_and_follows_what_the_page_asks() {
         let mut depth = Depth::default();
         // Before the page says: the starting depth, 192 points at scale 2.
         assert_eq!(
-            sides(depth.frame(CANVAS, 2.0, Edge::Right, true)),
+            sides(placed(&mut depth, Edge::Right, true)),
             (2556, 0, 384, 1912)
         );
         assert_eq!(depth.offset, (748.0, 0.0));
         depth.asked = Some(Some(384.0));
         assert_eq!(
-            sides(depth.frame(CANVAS, 2.0, Edge::Right, true)),
+            sides(placed(&mut depth, Edge::Right, true)),
             (2172, 0, 768, 1912)
         );
         assert_eq!(depth.offset, (556.0, 0.0));
+        assert_eq!(depth.applied, Some(Some(384.0)));
         depth.asked = Some(None);
-        assert_eq!(
-            sides(depth.frame(CANVAS, 2.0, Edge::Right, true)),
-            sides(CANVAS)
-        );
+        assert_eq!(sides(placed(&mut depth, Edge::Right, true)), sides(CANVAS));
         assert_eq!(depth.offset, (0.0, 0.0));
+        assert_eq!(depth.applied, Some(None));
     }
 
     #[test]
@@ -234,10 +288,7 @@ mod tests {
             asked: Some(Some(96.0)),
             ..Depth::default()
         };
-        assert_eq!(
-            sides(depth.frame(CANVAS, 2.0, Edge::Right, false)),
-            sides(CANVAS)
-        );
+        assert_eq!(sides(placed(&mut depth, Edge::Right, false)), sides(CANVAS));
         assert_eq!(depth.offset, (0.0, 0.0));
     }
 
@@ -247,17 +298,60 @@ mod tests {
             asked: Some(Some(384.0)),
             ..Depth::default()
         };
-        depth.frame(CANVAS, 2.0, Edge::Right, true);
-        let placed = LogicalRect {
+        placed(&mut depth, Edge::Right, true);
+        let window = LogicalRect {
             x: 1086.0,
             y: 0.0,
             width: 384.0,
             height: 956.0,
         };
-        let canvas = depth.canvas(placed, CANVAS, 2.0);
+        let canvas = depth.canvas(window, CANVAS, 2.0);
         assert_eq!(
             (canvas.x, canvas.y, canvas.width, canvas.height),
             (530.0, 0.0, 940.0, 956.0)
         );
+    }
+
+    #[test]
+    fn a_whole_window_keeps_the_canvas_its_host_placed_even_wider_than_planned() {
+        // #725 P1-02: a Wayland layer HUD covers its whole output, wider than
+        // the planned 940-point column; its page must lay out on all of it.
+        let mut depth = Depth::default();
+        placed(&mut depth, Edge::Right, false);
+        let output = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let canvas = depth.canvas(output, CANVAS, 2.0);
+        assert_eq!(
+            (canvas.x, canvas.y, canvas.width, canvas.height),
+            (0.0, 0.0, 1920.0, 1080.0)
+        );
+    }
+
+    #[test]
+    fn a_plan_counts_only_once_the_window_was_placed() {
+        // #725 P2-06: a placement that failed leaves what was last applied, so
+        // the same depth asked again is tried again.
+        let mut depth = Depth::default();
+        placed(&mut depth, Edge::Right, true);
+        depth.asked = Some(None);
+        let plan = depth.plan(CANVAS, 2.0, Edge::Right, true);
+        assert_eq!(sides(plan.frame), sides(CANVAS));
+        assert_eq!(depth.applied, Some(Some(STARTING_DEPTH)));
+        assert_eq!(depth.offset, (748.0, 0.0));
+        assert!(!depth.whole);
+        depth.commit(&plan);
+        assert_eq!(depth.applied, Some(None));
+        assert!(depth.whole);
+    }
+
+    #[test]
+    fn the_canvas_starts_where_the_window_starts_less_its_offset() {
+        // #725 P2-03: a 192-point window at x 1278 shows a canvas from 530.
+        assert_eq!(from_window((1278.0, 0.0), (748.0, 0.0)), (530.0, 0.0));
+        assert_eq!(from_window((530.0, 0.0), (0.0, 0.0)), (530.0, 0.0));
     }
 }

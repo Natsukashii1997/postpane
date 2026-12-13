@@ -94,17 +94,14 @@ pub(crate) async fn disk_slim_status() -> DiskSlimStatus {
 }
 
 /// Opens or hides the app's panel beside the ball at `anchor` (points, in the
-/// calling HUD window's page).
+/// calling HUD window's canvas).
 #[tauri::command]
 pub(crate) async fn toggle_disk_slim(window: WebviewWindow, anchor: Rect) -> Result<(), String> {
-    let scale = window.scale_factor().map_err(|error| error.to_string())?;
-    let origin = window
-        .inner_position()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
+    // The anchor is in the canvas's points (#725 P2-03).
+    let origin = crate::hud::canvas_origin(&window)?;
     host::open_link(&toggle_link(Rect {
-        x: origin.x + anchor.x,
-        y: origin.y + anchor.y,
+        x: origin.0 + anchor.x,
+        y: origin.1 + anchor.y,
         ..anchor
     }))
 }

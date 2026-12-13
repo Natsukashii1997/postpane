@@ -22,6 +22,8 @@ export interface NativeHUDGeometry {
   canvas: NativeRect;
   notchInViewport: NativeRect | null;
   placementConstrained: boolean;
+  /** Whether the window at rest follows the depth the page asks (#720). */
+  followsDepth?: boolean;
 }
 export interface NativeHUDMonitor {
   screenId: string;
