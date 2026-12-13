@@ -566,7 +566,7 @@ fn handle_frame(shared: &Arc<Shared>, port: u16, frame_json: &Value) {
         state
             .resolved
             .retain(|_, seen| now.duration_since(*seen) < RESOLUTION_MEMORY);
-        if state.resolved.contains_key(&id) {
+        if state.resolved.contains_key(&id) || !shared.active.load(Ordering::Acquire) {
             return;
         }
         let ticket = shared.requests.register_native(

@@ -544,6 +544,19 @@ fn an_ask_answered_here_stops_waiting_though_its_file_stays() {
     assert!(folder.join("p1.json").exists(), "only the HUD's mark goes");
 }
 
+/// The HUD stops watching while a pass is under way, and an ask turns up
+/// just then: the late pass shows no card. Nothing would answer or settle it,
+/// and such a card no longer runs out on its own (#719).
+#[test]
+fn an_ask_that_turns_up_while_the_observer_stops_gets_no_card() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_channel, folder, requests, observer) = watched(temp.path()); // plain directory
+    fs::write(folder.join("q1.json"), question_ask("q1").to_string()).unwrap();
+    observer.pass_after_stop();
+    assert!(requests.views(crate::hooks::now_ms()).is_empty());
+    assert!(plugin_waiting(&requests).is_empty());
+}
+
 #[test]
 fn an_ask_whose_file_goes_stops_waiting() {
     let temp = tempfile::tempdir().unwrap();

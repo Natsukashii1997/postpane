@@ -111,12 +111,6 @@ impl Observer {
             worker: Some(worker),
         })
     }
-
-    /// One pass now, for tests.
-    #[cfg(test)]
-    pub(crate) fn pass(&self) {
-        pass(&self.shared, SystemTime::now());
-    }
 }
 
 impl Drop for Observer {
@@ -183,6 +177,11 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
     let mut started = Vec::new();
     {
         let mut known = shared.known.lock().unwrap_or_else(|p| p.into_inner());
+        // Stopping clears `active`, then takes this lock: a pass that gets here
+        // late shows nothing, so no card outlives its observer (#719).
+        if !shared.active.load(Ordering::Acquire) {
+            return;
+        }
         for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -362,4 +361,23 @@ fn deliver(shared: Arc<Shared>, ask: Ask, ticket: Ticket) {
     }
     drop(known);
     publish(&shared);
+}
+
+#[cfg(test)]
+mod testing {
+    use super::*;
+
+    impl Observer {
+        /// One pass now, for tests.
+        pub(crate) fn pass(&self) {
+            pass(&self.shared, SystemTime::now());
+        }
+        /// Stops the observer, then runs the pass a worker began before the
+        /// stop and reached the asks only after it.
+        pub(crate) fn pass_after_stop(self) {
+            let shared = self.shared.clone();
+            drop(self);
+            pass(&shared, SystemTime::now());
+        }
+    }
 }
