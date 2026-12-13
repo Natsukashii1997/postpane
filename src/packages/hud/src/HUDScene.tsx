@@ -1017,7 +1017,7 @@ export function HUDScene({
     strip,
     edge,
     metrics.logo,
-    { width: window.innerWidth, height: window.innerHeight },
+    screen,
     hung.length,
   ).map((layout, index) => ({ app: hung[index]!, layout }));
   return (

@@ -9,6 +9,7 @@ use std::{
 };
 use tauri::{Emitter, Manager, WebviewUrl};
 
+mod depth;
 mod displays;
 mod drag;
 mod input;
@@ -21,6 +22,7 @@ mod types;
 //   native_drag                          whether an edge drag can follow the button
 //   fixed_canvas                         whether the canvas stays put while a drag
 //                                          previews another edge or offset
+//   SHALLOW_WINDOWS                      whether a window at rest covers only its edge (depth.rs)
 //   panel_builder, place, shown          create, position and show a HUD window
 //   measure_screens, screen              display identity, notch and menu bar
 //   TextFocusOrigin, begin_text_focus,   the explicit keyboard-focus lease
@@ -43,6 +45,8 @@ mod host;
 #[path = "linux.rs"]
 mod host;
 
+pub use depth::hud_set_depth;
+pub(super) use depth::*;
 pub use displays::hud_monitors;
 pub(super) use displays::*;
 pub use drag::hud_drag_start;
@@ -72,6 +76,8 @@ struct HudState {
     config: Option<HudConfig>,
     drag: Option<DragState>,
     geometry: Option<HudGeometry>,
+    /// How far the window reaches from its edge, as the page last asked.
+    depth: Depth,
     pointer: Option<HudPointer>,
     pointer_emitted_at: Option<Instant>,
     text_focus: Option<String>,
@@ -106,31 +112,6 @@ impl Shared {
             Ok(())
         }
     }
-}
-
-pub(super) fn label_for_screen(screen_id: &str) -> String {
-    // Stable, injective and valid for Tauri labels even when a fallback ID contains ':'.
-    format!(
-        "hud-{}",
-        screen_id
-            .as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
-}
-
-fn query_screen(screen_id: &str) -> String {
-    screen_id
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
 }
 
 fn owner_for_window(
@@ -344,10 +325,17 @@ fn configure(
         return Err("The HUD monitor reported an invalid scale".into());
     }
     let measured = &display.measured;
-    let frame = edge_frame(monitor_bounds(monitor), scale, &config);
+    let whole = edge_frame(monitor_bounds(monitor), scale, &config);
     // Report the actual clamped logical size, rather than an impossible requested canvas.
-    config.width = f64::from(frame.width) / scale;
-    config.height = f64::from(frame.height) / scale;
+    config.width = f64::from(whole.width) / scale;
+    config.height = f64::from(whole.height) / scale;
+    let frame = state.depth.frame(
+        whole,
+        scale,
+        config.edge,
+        host::SHALLOW_WINDOWS && !keep_drag,
+    );
+    state.depth.display = Some(display.clone());
     let window = match app.get_webview_window(&owner.label) {
         Some(window) => window,
         None => {
@@ -389,7 +377,8 @@ fn configure(
     if !keep_drag {
         state.drag = None;
     }
-    let (actual, canvas) = host::place(&window, frame, scale, keep_drag, config.mode)?;
+    let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.mode)?;
+    let canvas = state.depth.canvas(placed, whole, scale);
     crate::activity::set(app, &owner.label, true);
     state.config = Some(config.clone());
     let expected = LogicalRect {
@@ -414,10 +403,10 @@ fn configure(
             width: notch.width,
             height: notch.height,
         }),
-        placement_constrained: (expected.x - canvas.x).abs() > 0.5
-            || (expected.y - canvas.y).abs() > 0.5
-            || (expected.width - canvas.width).abs() > 0.5
-            || (expected.height - canvas.height).abs() > 0.5,
+        placement_constrained: (expected.x - placed.x).abs() > 0.5
+            || (expected.y - placed.y).abs() > 0.5
+            || (expected.width - placed.width).abs() > 0.5
+            || (expected.height - placed.height).abs() > 0.5,
     });
     // Existing rectangles own input after a resize as well. The initial show should request
     // ignoreCursor:true until React has measured its actual visible surfaces.

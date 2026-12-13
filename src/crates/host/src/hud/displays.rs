@@ -1,5 +1,5 @@
 //! Display discovery, native screen matching, and edge-frame geometry.
-use super::{host, label_for_screen, Edge, HudConfig, HudMonitor, Rect, ScreenMeasurement};
+use super::{host, Edge, HudConfig, HudMonitor, Rect, ScreenMeasurement};
 
 #[tauri::command]
 pub async fn hud_monitors(app: tauri::AppHandle) -> Result<Vec<HudMonitor>, String> {
@@ -111,4 +111,29 @@ pub(super) fn edge_frame(bounds: Rect, scale: f64, config: &HudConfig) -> Rect {
         width,
         height,
     }
+}
+
+pub(super) fn label_for_screen(screen_id: &str) -> String {
+    // Stable, injective and valid for Tauri labels even when a fallback ID contains ':'.
+    format!(
+        "hud-{}",
+        screen_id
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+pub(super) fn query_screen(screen_id: &str) -> String {
+    screen_id
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
 }

@@ -4,9 +4,9 @@ use tauri::Emitter;
 
 use super::{
     apply_ignore_cursor, configure, edge_frame, emit_geometry, ensure_worker, global_pointer,
-    global_units_per_point, host, left_mouse_down, monitor_bounds, owner_for_window,
-    resolve_display, restore_input, Bounds, Display, DragEnd, DragPointer, DragRuns, Edge,
-    HudConfig, HudPlacement, HudState, HudWindows, InteractiveRegion, Mode, Point, Shared,
+    global_units_per_point, grow_for_drag, host, left_mouse_down, monitor_bounds, owner_for_window,
+    page_size, resolve_display, restore_input, Bounds, Display, DragEnd, DragPointer, DragRuns,
+    Edge, HudConfig, HudPlacement, HudState, HudWindows, InteractiveRegion, Mode, Point, Shared,
 };
 
 pub(super) struct DragState {
@@ -87,13 +87,7 @@ pub async fn hud_drag_start(
                 "The HUD placement changed before pickup; measure the current strip again".into(),
             );
         }
-        let viewport = window.inner_size().map_err(|error| error.to_string())?;
-        let scale = window.scale_factor().map_err(|error| error.to_string())?;
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err("The HUD window reported an invalid scale".into());
-        }
-        let width = f64::from(viewport.width) / scale;
-        let height = f64::from(viewport.height) / scale;
+        let (width, height) = page_size(&window, &state)?;
         if pointer.x < 0.0 || pointer.y < 0.0 || pointer.x > width || pointer.y > height {
             return Err("The pickup point must be inside the HUD viewport".into());
         }
@@ -125,7 +119,8 @@ pub async fn hud_drag_start(
             grab_fraction: (grip / run).clamp(0.0, 1.0),
             preview: None,
         });
-        let preview = match preview_drag(&app, &mut state, &shared, position) {
+        let grown = grow_for_drag(&app, &mut state, &shared);
+        let preview = match grown.and_then(|()| preview_drag(&app, &mut state, &shared, position)) {
             Ok(preview) => preview,
             Err(error) => {
                 if let Err(rollback) = restore_drag(&app, &mut state, &shared) {

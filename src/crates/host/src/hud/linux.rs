@@ -23,6 +23,7 @@ use tauri::WebviewUrl;
 
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";
+pub(super) const SHALLOW_WINDOWS: bool = false;
 
 /// Whether the compositor offers layer-shell; learned on the GTK thread when
 /// the first HUD is placed.
@@ -60,8 +61,7 @@ pub(super) fn native_drag() -> bool {
     layer_shell()
 }
 
-/// A layer HUD's canvas is its whole output, so a drag on one display never
-/// changes it.
+/// A layer HUD's canvas is its whole output, so a drag on one display never changes it.
 pub(super) fn fixed_canvas() -> bool {
     wayland_session() && LAYER_SHELL.load(Ordering::Acquire) == AVAILABLE
 }

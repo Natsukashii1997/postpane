@@ -4,8 +4,7 @@ use super::{
     base_limitations, monitor_bounds, HudCapabilities, LogicalRect, Point, PointerKeys, Rect,
     ScreenMeasurement, Shared,
 };
-use objc2::runtime::NSObjectProtocol;
-use objc2::{rc::Retained, MainThreadMarker, Message};
+use objc2::{rc::Retained, runtime::NSObjectProtocol, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSCursor, NSRunningApplication, NSScreen,
     NSStatusWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
@@ -13,8 +12,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRetained, CFUUID};
 use objc2_foundation::{ns_string, NSNumber, NSPoint};
-use std::ptr::NonNull;
 use std::{
+    ptr::NonNull,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -26,6 +25,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 /// NSEvent reports the pointer in one global point plane across displays.
 pub(super) const GLOBAL_POINTS: bool = true;
 pub(super) const COORDINATE_SPACE: &str = "global-logical-top-left";
+pub(super) const SHALLOW_WINDOWS: bool = true;
+#[path = "macos/web_view.rs"]
+mod web_view;
 
 pub(super) fn native_drag() -> bool {
     true
@@ -83,8 +85,7 @@ pub(super) fn place(
     Ok((actual, canvas))
 }
 
-/// The panel is ordered without Tao's show(), so the configuration says
-/// whether it is on screen.
+/// The panel is ordered without Tao's show(), so the configuration says whether it is on screen.
 pub(super) fn shown(_window: &tauri::WebviewWindow, configured_visible: bool) -> bool {
     configured_visible
 }
@@ -336,7 +337,7 @@ fn focus_web_view(window: &NSWindow) {
     let Some(content) = window.contentView() else {
         return;
     };
-    let Some(web) = web_view(&content) else {
+    let Some(web) = web_view::find(&content) else {
         return;
     };
     let held = window
@@ -346,13 +347,6 @@ fn focus_web_view(window: &NSWindow) {
     if !held {
         window.makeFirstResponder(Some(&web));
     }
-}
-
-fn web_view(view: &NSView) -> Option<Retained<NSView>> {
-    if view.isKindOfClass(objc2::class!(WKWebView)) {
-        return Some(view.retain());
-    }
-    view.subviews().iter().find_map(|child| web_view(&child))
 }
 
 pub(super) fn end_text_focus(
@@ -503,7 +497,7 @@ fn configure(
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         native.setHidesOnDeactivate(false);
-        native.setOpaque(false);
+        web_view::transparent(native);
         native.setExcludedFromWindowsMenu(true);
         native.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let primary = NSScreen::screens(marker)

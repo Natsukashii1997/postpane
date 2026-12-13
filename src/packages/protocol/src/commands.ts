@@ -24,6 +24,7 @@ export const COMMANDS = [
   "hud_monitors",
   "hud_geometry",
   "hud_report_regions",
+  "hud_set_depth",
   "hud_drag_start",
   "hud_text_focus",
   "hud_show_main",
