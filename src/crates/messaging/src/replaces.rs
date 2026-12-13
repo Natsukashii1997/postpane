@@ -1,13 +1,13 @@
 //! `send_message`'s `replaces` (#721, Open e12587fa): up to twenty of the
-//! caller's own earlier messages to the same session, each taken back
-//! before the new one goes, where it has not gone in yet. Only Agent HUD's
-//! Claude Code and DeepSeek Harness plugins can take one back (their
+//! caller's own earlier messages to the same session, each taken back once
+//! the new one went (or was held), where it has not gone in yet. Only Agent
+//! HUD's Claude Code and DeepSeek Harness plugins can take one back (their
 //! folders), and a held message is only Agent HUD's to drop; what Codex or
-//! Antigravity accepted stays in that client's queue. A message is taken
-//! back only once its plugin says so: a withdrawal left beside it and not
-//! confirmed within a few seconds is unknown, and keeps its round.
+//! Antigravity accepted stays in that client's queue. A message in a
+//! plugin's folder is taken back only once its plugin says so, which is not
+//! waited for (`withdraw`); until then it still counts. A new message that
+//! is refused, for whatever reason, takes nothing back.
 use super::*;
-use std::collections::BTreeSet;
 
 /// The most earlier messages one send may replace.
 pub(crate) const MOST: usize = 20;
@@ -59,20 +59,48 @@ fn say(zh: bool, chinese: &str, english: &str) -> String {
 }
 
 impl Messaging {
+    /// `send_message`. A refusal, for whatever reason, takes nothing back:
+    /// the messages `replaces` named are said to be as they stand, or kept
+    /// (#721 review round 2).
+    pub(crate) fn send(
+        &mut self,
+        caller: &Caller,
+        arguments: &Value,
+        host: &Host<'_>,
+        now: i64,
+    ) -> Result<Value> {
+        let mut answer = self.send_words(caller, arguments, host, now)?;
+        let zh = language(host.snapshot);
+        let ids = replaces::parse(arguments, zh).unwrap_or_default();
+        if answer["state"] == "refused" && answer["replaced"].is_null() && !ids.is_empty() {
+            let named = arguments["to"].as_str().filter(|to| !to.is_empty());
+            let named = named.map(str::to_owned).or_else(|| {
+                let parent = self.journal.find(arguments["reply_to"].as_str()?)?;
+                Some(parent.from.session_id.clone())
+            });
+            let target = named.as_deref().and_then(|to| find(host.snapshot, to));
+            let to = target.map_or(("", ""), |target| {
+                (
+                    target["source"].as_str().unwrap_or_default(),
+                    target["id"].as_str().unwrap_or_default(),
+                )
+            });
+            let plans = self.plan_replaces(&ids, (&caller.client, &caller.session_id), to);
+            answer["replaced"] = Self::untouched(&plans, zh);
+        }
+        Ok(answer)
+    }
+
     /// How each named message would be taken back, before anything is
-    /// touched: `certain` are held ones, whose rounds are free for sure;
-    /// `hopeful` wait in a plugin's folder, free only once it confirms. A
-    /// message is the caller's only by client and session both, and to the
-    /// recipient the same way (#721 review P1-08).
+    /// touched. A message is the caller's only by client and session both,
+    /// and to the recipient the same way (#721 review P1-08).
     pub(crate) fn plan_replaces(
         &self,
         ids: &[String],
         caller: (&str, &str),
         to: (&str, &str),
-    ) -> (Vec<(String, Plan)>, BTreeSet<String>, BTreeSet<String>) {
-        let (mut certain, mut hopeful) = (BTreeSet::new(), BTreeSet::new());
-        let plans = ids
-            .iter()
+    ) -> Vec<(String, Plan)> {
+        ids.iter()
             .map(|id| {
                 let plan = match self.journal.find(id) {
                     Some(message)
@@ -86,15 +114,9 @@ impl Messaging {
                     }
                     _ => Plan::Unknown,
                 };
-                match plan {
-                    Plan::Held => certain.insert(id.clone()),
-                    Plan::Folder => hopeful.insert(id.clone()),
-                    _ => false,
-                };
                 (id.clone(), plan)
             })
-            .collect();
-        (plans, certain, hopeful)
+            .collect()
     }
 
     fn plan_for(&self, message: &Message) -> Plan {
@@ -135,65 +157,43 @@ impl Messaging {
         }
     }
 
-    /// Takes back what `plans` says, for the message `by`, and says what
-    /// became of each (withdrawn, delivered, notDelivered, inClientQueue or
-    /// unknown, with the reason where there is one), with the messages
-    /// surely taken back.
-    pub(crate) fn take_back(
-        &mut self,
-        plans: Vec<(String, Plan)>,
-        by: &str,
-        zh: bool,
-    ) -> (Value, BTreeSet<String>) {
+    /// Takes back what `plans` says, once the message `by` was handed over
+    /// or held, never before (#721 review round 2): a new message that does
+    /// not go leaves the old ones as they were. Says what became of each:
+    /// withdrawn (held by Agent HUD and dropped, or its plugin already said
+    /// so), delivered, notDelivered, inClientQueue or unknown (a withdrawal
+    /// was left for its plugin to confirm), with the reason where there is
+    /// one.
+    pub(crate) fn take_back(&mut self, plans: Vec<(String, Plan)>, by: &str, zh: bool) -> Value {
         let gone = if zh {
             format!("已被 {by} 替换撤回。")
         } else {
             format!("Taken back for {by}.")
         };
-        let mut outcomes = Vec::new();
-        let mut asked = Vec::new();
-        for (id, plan) in plans {
-            let outcome = match plan {
-                Plan::Unknown => Some((
-                    "unknown",
-                    Some(say(
-                        zh,
-                        "不是你发给这个会话的消息。",
-                        "Not a message you sent to this session.",
-                    )),
-                )),
-                Plan::Held => {
-                    self.held.remove(&id);
-                    self.mark_withdrawn(&id, &gone);
-                    Some(("withdrawn", None))
-                }
-                Plan::Stands(outcome, reason) => Some((outcome, reason)),
-                Plan::Folder => match self.ask_withdrawal(&id) {
-                    Ok(()) => {
-                        asked.push(id.clone());
-                        None
-                    }
-                    Err(told) => Some(told),
-                },
-            };
-            outcomes.push((id, outcome));
-        }
-        let confirmed = self.await_withdrawals(&asked, zh);
-        let mut freed = BTreeSet::new();
-        let rows = outcomes
+        let rows = plans
             .into_iter()
-            .map(|(id, outcome)| {
-                let (outcome, reason) = outcome
-                    .or_else(|| confirmed.get(&id).cloned())
-                    .unwrap_or(("unknown", None));
-                if outcome == "withdrawn" {
-                    self.mark_withdrawn(&id, &gone);
-                    freed.insert(id.clone());
-                }
+            .map(|(id, plan)| {
+                let (outcome, reason) = match plan {
+                    Plan::Unknown => (
+                        "unknown",
+                        Some(say(
+                            zh,
+                            "不是你发给这个会话的消息。",
+                            "Not a message you sent to this session.",
+                        )),
+                    ),
+                    Plan::Held => {
+                        self.held.remove(&id);
+                        self.mark_withdrawn(&id, &gone);
+                        ("withdrawn", None)
+                    }
+                    Plan::Stands(outcome, reason) => (outcome, reason),
+                    Plan::Folder => self.ask_withdrawal(&id, by, zh),
+                };
                 json!({"id":id,"outcome":outcome,"reason":reason})
             })
             .collect();
-        (Value::Array(rows), freed)
+        Value::Array(rows)
     }
 
     /// What each named message is, when the new one was refused before

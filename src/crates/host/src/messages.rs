@@ -22,7 +22,7 @@ use std::{
 };
 use tauri::Manager;
 
-mod handoff;
+pub(crate) mod handoff;
 
 const LOOK: Duration = Duration::from_secs(5);
 
@@ -107,6 +107,12 @@ impl AgentMessages {
 
     /// One tool call from the relay: `{name, arguments, caller}`.
     pub(crate) fn call(&self, params: &Value) -> Result<Value, String> {
+        // The settings a call goes by are read once it is its turn, not
+        // before it waited behind another (#721 review round 2).
+        let mut messaging = self
+            .messaging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let snapshot = self.snapshot()?;
         let query = self.query();
         let fresh = || self.snapshot().ok().map(|now| now["settings"].clone());
@@ -116,10 +122,17 @@ impl AgentMessages {
             conversations: self.conversations.as_deref(),
             settings: Some(&fresh),
         };
+        messaging.call(params, &host, chrono::Utc::now().timestamp_millis())
+    }
+
+    /// A switch was turned off in Settings: what it held never goes (#721
+    /// review round 2). Called with no lock of the app's held.
+    pub(crate) fn turned_off(&self, key: &str) {
+        let language = agent_hud_runtime::l10n::text("zh", "en");
         self.messaging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .call(params, &host, chrono::Utc::now().timestamp_millis())
+            .settings_turned_off(key, &serde_json::json!({ "language": language }));
     }
 
     /// The 5-second look: the host's own senders' receipts and moves, and

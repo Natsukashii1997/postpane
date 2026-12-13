@@ -30,7 +30,7 @@ pub(crate) fn held_reason(zh: bool, why: &str) -> String {
     }
 }
 
-fn say(zh: bool, chinese: &str, english: &str) -> String {
+pub(crate) fn say(zh: bool, chinese: &str, english: &str) -> String {
     if zh { chinese } else { english }.to_owned()
 }
 
@@ -60,6 +60,33 @@ impl Messaging {
         self.journal.add(message);
     }
 
+    /// A switch was turned off, as the settings path saves it: what it held
+    /// never goes, even if it is turned on again before the next look (#721
+    /// review round 2). "Let agents message each other" lets all go, "Send
+    /// as me" what was held as the user's own words, a plugin's "Send
+    /// messages" what was held for that client.
+    pub fn settings_turned_off(&mut self, key: &str, snapshot: &Value) {
+        let zh = language(snapshot);
+        let why = match key {
+            "agentMessages" => words::off(zh),
+            "agentMessagesAsUser" => as_user_off(zh),
+            "claudeMessages" => CLAUDE_MESSAGES_OFF.to_owned(),
+            "deepseekMessages" => DEEPSEEK_MESSAGES_OFF.to_owned(),
+            _ => return,
+        };
+        for message in self.held_messages() {
+            let hit = match key {
+                "agentMessagesAsUser" => message.form == PromptForm::Own,
+                "claudeMessages" => message.to.client == "claude",
+                "deepseekMessages" => message.to.client == "deepseek",
+                _ => true,
+            };
+            if hit {
+                self.expire(message, why.clone());
+            }
+        }
+    }
+
     /// Whether any message is held: the host looks on for it.
     pub fn holding(&self) -> bool {
         self.journal.pending_held()
@@ -85,7 +112,7 @@ impl Messaging {
             .collect()
     }
 
-    fn expire(&mut self, mut message: Message, why: String) {
+    pub(crate) fn expire(&mut self, mut message: Message, why: String) {
         self.held.remove(&message.id);
         (message.state, message.reason) = ("expired".into(), Some(why));
         self.journal.replace(message);
@@ -120,35 +147,15 @@ impl Messaging {
                 changed = true;
                 continue;
             };
-            // The settings of this very moment: the look's snapshot may be
-            // older (#721 review P1-05).
-            let settings = host
-                .settings
-                .and_then(|now| now())
-                .unwrap_or_else(|| host.snapshot["settings"].clone());
-            self.preferences = Preferences::read(&settings);
             let to = (message.to.client.clone(), message.to.session_id.clone());
-            let refusal = if !self.preferences.enabled {
-                Some(words::off(zh))
-            } else if message.form == PromptForm::Own && !self.preferences.as_user {
-                Some(say(zh, "「以我的身份发送」已经关掉，按你本人身份扣着的消息不再补送。", "\"Send as me\" was turned off, so a message held as the user's own words no longer goes."))
-            } else if !self.holdable(&to.0) {
-                Some(self.reachable(&to.0, &to.1, &self.loaded(), zh).1)
-            } else if let Some(limit) = self
-                .preferences
-                .limit
-                .filter(|limit| message.count > *limit)
-            {
-                Some(words::limit(zh, limit))
-            } else if let Some(cap) = self.held_round_past_cap(&message) {
-                Some(words::review_limit(zh, cap))
-            } else {
-                match self.sender_moved_on(&message, &kept, host) {
+            let refusal = match self.refusal_now(&message, host, zh) {
+                Some(why) => Some(why),
+                None => match self.sender_moved_on(&message, &kept, host) {
                     Some(true) => Some(say(zh, "发件会话在这之后开了新的话题（你在里面说了话），扣着的旧消息作废，没有补送。", "Its sender's session moved on to something new (the user spoke there), so the held message was let go.")),
                     // Its sender's turn cannot be read now: look again later.
                     None => continue,
                     Some(false) => None,
-                }
+                },
             };
             if let Some(why) = refusal {
                 self.expire(message, why);
@@ -163,98 +170,12 @@ impl Messaging {
         }
         changed
     }
+}
 
-    /// The cross-AI review cap sending held `message` now would go past:
-    /// other rounds may have been spent in its chain while it waited.
-    fn held_round_past_cap(&self, message: &Message) -> Option<u32> {
-        let asker = self.left_of(&message.chain, &message.from.session_id);
-        if !same_session(&asker, &message.from.session_id)
-            || message.to.client == message.from.client
-        {
-            return None;
-        }
-        let rounds = self
-            .journal
-            .rounds(&message.chain, &asker, &Default::default());
-        self.review_cap_reached(Some(rounds + 1))
-    }
-
-    /// Whether the sender's turn left `message`'s chain since it was held:
-    /// its turn began again with other words that are no message of that
-    /// chain, as when the user spoke there (#721 review P2-02). None when
-    /// its turn cannot be read.
-    fn sender_moved_on(&self, message: &Message, kept: &Held, host: &Host<'_>) -> Option<bool> {
-        let sender = Caller {
-            client: message.from.client.clone(),
-            session_id: message.from.session_id.clone(),
-            turn_id: None,
-        };
-        let Some(now) = transcript::current_prompt(host, &sender) else {
-            // Unreadable then as now: nothing says it moved on, as a send
-            // that cannot read its caller's turn counts on (`next_pass`).
-            return kept.prompt.is_none().then_some(false);
-        };
-        if kept.prompt.as_ref() == Some(&now) {
-            return Some(false);
-        }
-        let in_chain = now.as_ref().is_some_and(|prompt| {
-            self.journal
-                .received(&sender.client, &sender.session_id)
-                .any(|got| got.chain == message.chain && transcript::is_message(prompt, got))
-        });
-        Some(!in_chain)
-    }
-
-    /// Hands held `message` over now, under its own id: it was never sent,
-    /// so no copy of it can be in the session already. Where the
-    /// recipient's transcript ends is read first, as a send does (#721
-    /// review P2-04).
-    fn rejoin(&mut self, mut message: Message, words: String, host: &Host<'_>, now: i64) {
-        self.held.remove(&message.id);
-        let client = message.to.client.clone();
-        message.cursor = match transcript::stored(host, &client) {
-            Some(_) => None,
-            None => transcript::end(host.query, &message.to.session_id),
-        };
-        let receipt = self.clients.send(SendRequest {
-            provider: provider(&client),
-            session_id: message.to.session_id.clone(),
-            request_id: message.request_id.clone(),
-            text: words,
-            form: message.form,
-            operation: Operation::Enqueue,
-            expected_turn_id: None,
-        });
-        if let Ok(receipt) = &receipt {
-            self.clients
-                .delivered(receipt, &surface(&message.from), now);
-        }
-        let (state, reason) = match &receipt {
-            Ok(receipt) => (
-                delivered_or_refused(receipt.state),
-                receipt.reason.as_deref().map(plain),
-            ),
-            Err(error) => ("refused", Some(plain(&error.to_string()))),
-        };
-        // Its answer is after this moment, not after its first try.
-        message.sent_at_ms = now;
-        (message.state, message.reason) = (state.into(), reason);
-        message.held = state == "refused";
-        self.journal.replace(message.clone());
-        let left = self.left_of(&message.chain, &message.from.session_id);
-        let from_left = same_session(&left, &message.from.session_id);
-        let recipient = party(host.snapshot, &client, &message.to.session_id);
-        (self.fly)(flight(
-            &message.from,
-            &recipient,
-            from_left,
-            false,
-            state == "refused",
-        ));
-        if state != "refused" {
-            let to = message.to.session_id.clone();
-            self.settle_parent(message.reply_to.as_deref(), &client, &to, &message.id);
-            self.tell(&message, host, now);
-        }
-    }
+pub(crate) fn as_user_off(zh: bool) -> String {
+    say(
+        zh,
+        "「以我的身份发送」已经关掉，按你本人身份扣着的消息不再补送。",
+        "'Send as me' was turned off, so a message held as the user's own words no longer goes.",
+    )
 }

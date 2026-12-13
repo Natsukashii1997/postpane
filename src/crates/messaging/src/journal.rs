@@ -128,18 +128,11 @@ impl Journal {
     }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
     /// began it, handed a session of another AI and was not refused. A
-    /// message held or taken back is no round (#721), nor one of `leaving`,
-    /// the messages a replacement is about to take back.
-    pub fn rounds(
-        &self,
-        chain: &str,
-        asker: &str,
-        leaving: &std::collections::BTreeSet<String>,
-    ) -> u32 {
+    /// message held or taken back is no round (#721).
+    pub fn rounds(&self, chain: &str, asker: &str) -> u32 {
         let rounds = self.messages.iter().filter(|message| {
             message.chain == chain
                 && !unsent(message)
-                && !leaving.contains(&message.id)
                 && message.to.client != message.from.client
                 && super::same_session(&message.from.session_id, asker)
         });
@@ -157,6 +150,16 @@ impl Journal {
                         "refused" | "expired" | "uncertain" | "withdrawn"
                     )
         })
+    }
+    /// The highest pass `chain` has got to among messages that went (#721
+    /// review round 2): a notice told later never counts below it.
+    pub fn top_count(&self, chain: &str) -> u32 {
+        self.messages
+            .iter()
+            .filter(|message| message.chain == chain && !unsent(message))
+            .map(|message| message.count)
+            .max()
+            .unwrap_or(0)
     }
     /// Whether any message is still held for its session's return.
     pub fn pending_held(&self) -> bool {

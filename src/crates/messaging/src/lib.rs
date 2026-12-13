@@ -19,6 +19,7 @@ mod journal;
 mod listing;
 mod outcome;
 mod preferences;
+mod rejoin;
 mod replaces;
 mod send;
 mod snapshot;
@@ -125,6 +126,9 @@ pub struct Messaging {
     /// The words of each held message, by its id, kept only in memory
     /// until its session comes back (#721).
     held: std::collections::BTreeMap<String, held::Held>,
+    /// Notices of held messages still to be told to their senders, in
+    /// memory only (`told`).
+    told: Vec<told::Notice>,
 }
 
 impl Messaging {
@@ -146,6 +150,7 @@ impl Messaging {
             follow,
             fly,
             held: Default::default(),
+            told: Vec::new(),
         }
     }
 
@@ -196,18 +201,23 @@ impl Messaging {
     /// Whether any message still waits for something maintenance does: its
     /// delivery to be captured, or its answer to be thrown back.
     pub fn waiting(&self) -> bool {
-        self.journal.pending()
+        self.journal.pending() || !self.told.is_empty()
     }
     pub fn maintain(&mut self, host: &Host<'_>, now: i64) {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
         let mut changed = self.journal.prune(now);
         changed |= self.maintain_held(host, now);
+        self.tell_waiting(host, now);
         changed |= self.fly_answers(host, now);
+        let mut withdrawn = Vec::new();
         for message in self.journal.messages_mut() {
             if message.kind != Kind::Send
                 || !matches!(message.to.client.as_str(), "claude" | "deepseek")
-                || !matches!(message.state.as_str(), "queued" | "taken" | "withdrawn")
+                || !matches!(
+                    message.state.as_str(),
+                    "queued" | "taken" | "withdrawing" | "withdrawn"
+                )
             {
                 continue;
             }
@@ -216,16 +226,21 @@ impl Messaging {
                 &message.to.session_id,
                 &message.request_id,
             ) {
-                let state = delivered(receipt.state).to_owned();
-                // Taken back stays so, unless the plugin had taken it first.
-                let withdrawn =
-                    message.state == "withdrawn" && !matches!(state.as_str(), "taken" | "started");
-                if state != message.state && !withdrawn {
-                    message.state = state;
-                    message.reason = receipt.reason.clone();
+                let state = withdraw::followed(&message.state, receipt.state);
+                if state != message.state {
+                    if state == "withdrawn" {
+                        withdrawn.push(message.id.clone());
+                    }
+                    message.state = state.to_owned();
+                    if !state.starts_with("withdraw") {
+                        message.reason = receipt.reason.clone();
+                    }
                     changed = true;
                 }
             }
+        }
+        for id in withdrawn {
+            self.unlink_reply(&id);
         }
         if changed {
             self.journal.save();

@@ -20,19 +20,18 @@ impl Messaging {
                 &message.to.session_id,
                 &message.request_id,
             ) {
-                let read = delivered(receipt.state);
-                // Taken back stays so, unless the plugin had taken it first.
-                if state != "withdrawn" || matches!(read, "taken" | "started") {
-                    state = read.to_owned();
+                let read = withdraw::followed(&state, receipt.state);
+                if read != state && !read.starts_with("withdraw") {
                     reason = receipt.reason.as_deref().map(plain);
                 }
+                state = read.to_owned();
             }
         }
         let mut answer = Value::Null;
         let mut ended_at = Value::Null;
         if !message.to.session_id.is_empty()
             && !message.held
-            && !matches!(state.as_str(), "refused" | "withdrawn")
+            && !matches!(state.as_str(), "refused" | "withdrawing" | "withdrawn")
         {
             if let Some(found) = transcript::answer(host, &message) {
                 message.turn = Some(found.turn.clone());
@@ -55,25 +54,29 @@ impl Messaging {
             state = "replied".into();
             reason = Some(words::replied(zh, reply));
         }
-        if state == "taken" || state == "queued" {
-            // A queued message whose session never took it within the plugin's hour.
-            if matches!(message.to.client.as_str(), "claude" | "deepseek")
-                && now - message.sent_at_ms > 3_600_000
-            {
-                state = "expired".into();
-                reason.get_or_insert_with(|| {
-                    if zh {
-                        "一小时内这个会话没有收下这条消息。".into()
-                    } else {
-                        "The session did not take this message within an hour.".into()
-                    }
-                });
-            }
+        // Not taken within its plugin's hour, and its plugin said nothing of
+        // expiry: not told undelivered, it may yet be (#721 review round 2).
+        // One taken is submitted once the session is idle, however long that
+        // takes: it stays taken.
+        if state == "queued"
+            && matches!(message.to.client.as_str(), "claude" | "deepseek")
+            && now - message.sent_at_ms > 3_600_000
+        {
+            state = "uncertain".into();
+            reason = Some(if zh {
+                "一小时内这个会话没有收下这条消息，插件也没说它过期：不确定，不要重发。".into()
+            } else {
+                "The session did not take this message within an hour and its plugin did not say it expired: unknown, do not send it again.".into()
+            });
         }
+        let withdrawn = state == "withdrawn" && message.state != "withdrawn";
         if state != message.state || reason != message.reason || message.turn.is_some() {
             message.state = state.clone();
             message.reason = reason.clone();
             self.journal.replace(message.clone());
+        }
+        if withdrawn {
+            self.unlink_reply(&message.id);
         }
         let to = find(host.snapshot, &message.to.session_id);
         Ok(json!({

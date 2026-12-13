@@ -2,7 +2,7 @@
 use super::*;
 
 impl Messaging {
-    pub(crate) fn send(
+    pub(crate) fn send_words(
         &mut self,
         caller: &Caller,
         arguments: &Value,
@@ -104,37 +104,19 @@ impl Messaging {
             }
             Ok(()) => {}
         }
-        let (plans, certain, hopeful) = self.plan_replaces(
+        let plans = self.plan_replaces(
             &replaces,
             (&caller.client, &caller.session_id),
             (client, to),
         );
-        let mut round = self.review_round(chain.as_deref(), &left, caller, client, &certain);
-        let mut replaced = None;
-        if self.review_cap_reached(round).is_some() {
-            let all = certain.union(&hopeful).cloned().collect();
-            let hope = self.review_round(chain.as_deref(), &left, caller, client, &all);
-            if hopeful.is_empty() || self.review_cap_reached(hope).is_some() {
-                (self.fly)(flight(&sender, &recipient, from_left, false, true));
-                let cap = self.review_cap_reached(round).unwrap_or_default();
-                let mut answer = refused(&words::review_limit(zh, cap));
-                if !replaces.is_empty() {
-                    answer["replaced"] = Self::untouched(&plans, zh);
-                }
-                return Ok(answer);
-            }
-            // Only a withdrawal its plugin confirmed frees the round it held.
-            let (rows, freed) = self.take_back(plans, &id, zh);
-            round = self.review_round(chain.as_deref(), &left, caller, client, &freed);
-            if let Some(cap) = self.review_cap_reached(round) {
-                (self.fly)(flight(&sender, &recipient, from_left, false, true));
-                let mut answer = refused(&words::review_limit(zh, cap));
-                answer["replaced"] = rows;
-                return Ok(answer);
-            }
-            replaced = Some(rows);
-        } else if !replaces.is_empty() {
-            replaced = Some(self.take_back(plans, &id, zh).0);
+        // A held or withdrawn message is no round; one only asked to be
+        // taken back still is. Nothing is taken back to make room (#721
+        // review round 2): a replacement past the cap is refused, and the
+        // old messages stay as they were.
+        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        if let Some(cap) = self.review_cap_reached(round) {
+            (self.fly)(flight(&sender, &recipient, from_left, false, true));
+            return Ok(refused(&words::review_limit(zh, cap)));
         }
         if let Some(reason) = held {
             let message = Message {
@@ -159,6 +141,8 @@ impl Messaging {
             };
             let prompt = transcript::current_prompt(host, caller);
             self.hold(message, delivered, prompt);
+            // Only once the new one is kept are the old ones taken back.
+            let replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(
                 json!({"id":id,"state":"held","delivered":false,"reason":reason,"pass":count,"round":round,"replaced":replaced}),
@@ -205,8 +189,11 @@ impl Messaging {
         // A reply that went back to its parent's sender settles the parent:
         // get_message says it was replied to, and this reply's plane is the
         // one back, so the end of the turn that sent it throws no second.
+        let mut replaced = None;
         if state != "refused" {
             self.settle_parent(reply_to, client, to, &id);
+            // The new words went: only now are the old ones taken back.
+            replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
         }
         (self.fly)(flight(
             &sender,
@@ -229,12 +216,11 @@ impl Messaging {
         asker: &str,
         caller: &Caller,
         to_client: &str,
-        leaving: &std::collections::BTreeSet<String>,
     ) -> Option<u32> {
         if !same_session(asker, &caller.session_id) || to_client == caller.client {
             return None;
         }
-        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker, leaving)) + 1)
+        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker)) + 1)
     }
 
     /// The cap `round` would go past, read from Settings each time (#631).

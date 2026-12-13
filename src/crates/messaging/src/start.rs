@@ -57,7 +57,7 @@ impl Messaging {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client, &Default::default());
+        let round = self.review_round(chain.as_deref(), &left, caller, client);
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::review_limit(zh, cap)));
