@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DepthFollower } from "../src/lib/depth-follower.ts";
 import {
-  DepthFollower,
   follows,
   inCanvas,
   moving,
@@ -141,115 +141,172 @@ function clock() {
       for (const [id, timer] of [...due].sort((a, b) => a[1].at - b[1].at))
         if (timer.at <= now && due.delete(id)) timer.run();
     },
-    pending: () => due.size,
   };
 }
 
-/** A host whose answers the test hands out, in any order. */
-function host() {
-  const asked: { depth: number | null; done: () => void; fail: () => void }[] =
-    [];
+type Reply = {
+  ticket: number;
+  depth: number | null;
+  known: boolean;
+  accepted: boolean;
+};
+
+/** A host as the real one keeps it: tickets, the newest accepted one, and
+ * the depth the window was placed at. Each request waits until the test
+ * answers it: placed, refused, or placed somewhere it could not confirm. */
+function host(depth: number | null, known = true) {
+  const state = { issued: 0, accepted: 0, depth, known };
+  const calls: {
+    depth: number | null;
+    ticket: number | null;
+    answer: (how?: "fail" | "unsure") => void;
+  }[] = [];
+  const reply = (accepted: boolean): Reply => ({
+    ticket: ++state.issued,
+    depth: state.depth,
+    known: state.known,
+    accepted,
+  });
   return {
-    asked,
-    send: (depth: number | null) =>
-      new Promise<void>((done, fail) =>
-        asked.push({ depth, done, fail: () => fail(new Error("refused")) }),
+    state,
+    calls,
+    request: (depth: number | null, ticket: number | null) =>
+      new Promise<Reply>((resolve, reject) =>
+        calls.push({
+          depth,
+          ticket,
+          answer: (how) => {
+            if (ticket === null) return resolve(reply(true));
+            if (ticket < state.accepted) return resolve(reply(false));
+            state.accepted = ticket;
+            if (how === "fail") {
+              state.known = false;
+              return reject(new Error("refused"));
+            }
+            state.depth = depth;
+            state.known = how !== "unsure";
+            resolve(reply(true));
+          },
+        }),
       ),
   };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("a widening wanted while a narrowing is on its way goes after it, so the newest wins (#725 P1-01)", async () => {
-  const timers = clock();
-  const native = host();
-  const follower = new DepthFollower({
-    send: native.send,
-    timers,
-    remeasure: () => follower.follow(192, true),
-    settleMs: 900,
-    retryMs: 500,
-  });
-  follower.follow(192, false);
-  assert.deepEqual(
-    native.asked.map((a) => a.depth),
-    [192],
-  );
-  // The pointer comes back before the host has narrowed: nothing is sent
-  // beside the request on its way, which could land after it.
-  follower.follow(null, false);
-  assert.equal(native.asked.length, 1);
-  native.asked[0]!.done();
-  await tick();
-  assert.deepEqual(
-    native.asked.map((a) => a.depth),
-    [192, null],
-  );
-  native.asked[1]!.done();
-  await tick();
-  assert.equal(follower.applied, null);
-});
-
-test("a request the host refused is sent again, even for the same depth (#725 P2-06)", async () => {
-  const timers = clock();
-  const native = host();
-  const follower = new DepthFollower({
-    send: native.send,
+function follower(native: ReturnType<typeof host>, timers = clock()) {
+  const it = new DepthFollower({
+    request: native.request,
     timers,
     remeasure: () => {},
     settleMs: 900,
     retryMs: 500,
+    retryMaxMs: 5000,
   });
-  follower.follow(null, false);
-  native.asked[0]!.fail();
+  it.start();
+  return { it, timers };
+}
+
+/** Answers the state question the follower starts with. */
+async function learned(native: ReturnType<typeof host>) {
+  native.calls.shift()!.answer();
   await tick();
-  assert.equal(follower.applied, undefined);
-  follower.follow(null, false);
-  assert.equal(native.asked.length, 1, "no second request before the retry");
+}
+
+test("a request another page overtook is refused by its ticket and sent again with a fresh one (#725 P1-01)", async () => {
+  const native = host(192);
+  const { it } = follower(native);
+  await learned(native);
+  // A sidebar page from before a reload had its widening accepted after
+  // this one took its ticket.
+  native.state.issued = 99;
+  native.state.accepted = 99;
+  it.follow(null, false);
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(native.state.depth, 192, "the overtaken request did nothing");
+  const again = native.calls.shift()!;
+  assert.equal(again.depth, null);
+  assert.ok(again.ticket! > 99);
+  again.answer();
+  await tick();
+  assert.equal(native.state.depth, null);
+  assert.equal(it.actual, null);
+});
+
+test("a placement the host could not confirm is placed again, the same depth too (#725 P2-06)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await learned(native);
+  it.follow(null, false);
+  native.calls.shift()!.answer("unsure");
+  await tick();
+  assert.equal(it.actual, undefined);
+  assert.equal(
+    native.calls.length,
+    0,
+    "not at once: it waits before trying again",
+  );
   timers.advance(500);
-  assert.deepEqual(
-    native.asked.map((a) => a.depth),
-    [null, null],
-  );
-  native.asked[1]!.done();
+  const again = native.calls.shift()!;
+  assert.equal(again.depth, null);
+  again.answer();
   await tick();
-  assert.equal(follower.applied, null);
+  assert.equal(it.actual, null);
 });
 
-test("after a drag the window is whole and narrows only once the sidebar is still (#725 P2-02)", async () => {
-  const timers = clock();
-  const native = host();
-  let measured = 192;
-  const follower = new DepthFollower({
-    send: native.send,
-    timers,
-    remeasure: () => follower.follow(measured, true),
-    settleMs: 900,
-    retryMs: 500,
-    patient: true,
-  });
-  follower.follow(measured, false);
-  assert.equal(native.asked.length, 0);
-  timers.advance(899);
-  assert.equal(native.asked.length, 0);
-  timers.advance(1);
+test("what the host says the window is decides: from 192 a wider 384 goes at once (#725 P2-02)", async () => {
+  // A drag cancelled: the host put the window back at 192.
+  const native = host(192);
+  const { it } = follower(native);
+  await learned(native);
+  it.follow(384, false);
   assert.deepEqual(
-    native.asked.map((a) => a.depth),
+    native.calls.map((call) => call.depth),
+    [384],
+  );
+});
+
+test("from a whole window, as after a drop, a narrowing waits for the sidebar to be still (#725 P2-02)", async () => {
+  const native = host(null);
+  const { it, timers } = follower(native);
+  await learned(native);
+  it.follow(192, false);
+  timers.advance(899);
+  assert.equal(native.calls.length, 0);
+  // The settle measures again and finds the same.
+  it.follow(192, true);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
     [192],
   );
-  // The pointer coming back right after a drag widens at once.
-  const again = host();
-  const widening = new DepthFollower({
-    send: again.send,
-    timers: clock(),
-    remeasure: () => {},
-    settleMs: 900,
-    retryMs: 500,
-    patient: true,
-  });
-  widening.follow(null, false);
+});
+
+test("a target refused again and again waits longer each time, up to 5 s; a new wider one goes at once (#725 P2-07)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await learned(native);
+  it.follow(384, false);
+  const waits: number[] = [];
+  for (let round = 0; round < 6; round++) {
+    native.calls.shift()!.answer("fail");
+    await tick();
+    let waited = 0;
+    while (native.calls.length === 0 && waited < 10000) {
+      timers.advance(100);
+      waited += 100;
+      // The same target measured again does not cut the wait short.
+      it.follow(384, false);
+    }
+    waits.push(waited);
+  }
+  assert.deepEqual(waits, [500, 1000, 2000, 4000, 5000, 5000]);
+  native.calls.shift()!.answer("fail");
+  await tick();
+  // The panel starts to open: the whole canvas goes now, not after the wait.
+  it.follow(null, false);
   assert.deepEqual(
-    again.asked.map((a) => a.depth),
+    native.calls.map((call) => call.depth),
     [null],
   );
 });

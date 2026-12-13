@@ -332,7 +332,6 @@ fn configure(
     let shallow = host::SHALLOW_WINDOWS && !keep_drag;
     let plan = state.depth.plan(whole, scale, config.edge, shallow);
     let frame = plan.frame;
-    state.depth.display = Some(display.clone());
     let window = match app.get_webview_window(&owner.label) {
         Some(window) => window,
         None => {
@@ -374,8 +373,9 @@ fn configure(
     if !keep_drag {
         state.drag = None;
     }
+    state.depth.placing(Some(&display));
     let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.mode)?;
-    state.depth.commit(&plan);
+    state.depth.placed(&plan, placed, whole, scale, config.edge);
     let canvas = state.depth.canvas(placed, whole, scale);
     crate::activity::set(app, &owner.label, true);
     state.config = Some(config.clone());

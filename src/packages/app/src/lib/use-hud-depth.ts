@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { HUDEdge } from "@agent-hud/hud/model";
 import { call } from "./native.ts";
+import { DepthFollower, type DepthReply } from "./depth-follower.ts";
 import {
-  DepthFollower,
   moving,
   paintsItself,
   reachFromEdge,
@@ -17,8 +17,10 @@ import {
 const SETTLE_MS = 900;
 /** How often a sidebar in motion is looked at again until it stops. */
 const MOTION_MS = 200;
-/** How long after a refused request the depth is asked again. */
+/** How long after a refused request the depth is asked again, at first and
+ * at most: each refusal of the same depth doubles the wait. */
 const RETRY_MS = 500;
+const RETRY_MAX_MS = 5000;
 
 /** Everything drawn on the sidebar now: each element that paints something
  * of its own. The measuring copy and screen-reader text draw nothing. */
@@ -44,25 +46,22 @@ function drawn(scene: HTMLElement): Box[] {
 /** Keeps the sidebar's window only as deep as what it draws (#720). It grows
  * at once, to the whole canvas the moment the pointer starts to open the
  * panel, while anything slides or flies, and for a drag; it shrinks only after
- * the sidebar has been still for a moment (`DepthFollower`). After a drag,
- * counted by `generation`, the host may hold the whole canvas: a first
- * narrowing then waits for the sidebar to be still too. */
+ * the sidebar has been still for a moment. The host says where the window
+ * is (`DepthFollower`); after a drag, counted by `generation`, the follower
+ * asks it again. */
 export function useHUDDepth(
   edge: HUDEdge,
   enabled: boolean,
   generation: number,
 ) {
-  const lastGeneration = useRef(generation);
   useEffect(() => {
-    const patient = lastGeneration.current !== generation;
-    lastGeneration.current = generation;
     if (!enabled || !isTauri()) return;
     let again: ReturnType<typeof setTimeout> | null = null;
     let frame = 0;
     let disposed = false;
     const follower = new DepthFollower({
-      send: (depth) =>
-        call("hud_set_depth", { depth }).catch((error) => {
+      request: (depth, ticket) =>
+        call<DepthReply>("hud_set_depth", { depth, ticket }).catch((error) => {
           if (!disposed) console.error("HUD depth update failed", error);
           throw error;
         }),
@@ -76,7 +75,7 @@ export function useHUDDepth(
       },
       settleMs: SETTLE_MS,
       retryMs: RETRY_MS,
-      patient,
+      retryMaxMs: RETRY_MAX_MS,
     });
     const measure = (settled: boolean) => {
       const scene = document.querySelector<HTMLElement>(".hud-scene");
@@ -132,6 +131,7 @@ export function useHUDDepth(
     // the sidebar measure again.
     const stopMotion = watchMotion(document, () => measure(false), queue);
     window.addEventListener("resize", queue);
+    follower.start();
     queue();
     return () => {
       disposed = true;
