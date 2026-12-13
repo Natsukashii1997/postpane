@@ -138,7 +138,7 @@ impl AgentHudCore {
                         active.insert(req_id, (key, ticket));
                     }
                     None => {
-                        // Shown already, or put away by its wait running out.
+                        // Shown already, or answered and put away.
                         self.requests.refresh_native(&req_id, view);
                         if let Some(kept) = self.claude_desktop.asks.remove(&req_id) {
                             active.insert(req_id, kept);
