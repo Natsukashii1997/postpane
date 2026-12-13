@@ -69,14 +69,14 @@ impl Messaging {
                 "The session did not take this message within an hour and its plugin did not say it expired: unknown, do not send it again.".into()
             });
         }
-        let withdrawn = state == "withdrawn" && message.state != "withdrawn";
+        let settled = (state != message.state).then(|| state.clone());
         if state != message.state || reason != message.reason || message.turn.is_some() {
             message.state = state.clone();
             message.reason = reason.clone();
             self.journal.replace(message.clone());
         }
-        if withdrawn {
-            self.unlink_reply(&message.id);
+        if let Some(state) = settled {
+            self.settled_unsent(&message.id, &state);
         }
         let to = find(host.snapshot, &message.to.session_id);
         Ok(json!({

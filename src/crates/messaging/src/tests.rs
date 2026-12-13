@@ -3363,6 +3363,206 @@ fn a_reply_taken_back_is_no_longer_the_reply() {
     assert_ne!(read["state"], "replied", "{read}");
 }
 
+#[test]
+fn a_message_its_plugin_took_is_still_taken_once_its_file_is_cleared_and_an_hour_passed() {
+    // #721 review round 3, R3-P1-01: the real path. The plugin takes it and
+    // clears its file a minute on; the receipts are kept up meanwhile; an
+    // hour later nothing may call it expired.
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let sent = world.send(("codex", CODEX), QUIET, "Run the tests");
+    let id = sent["id"].as_str().unwrap().to_owned();
+    let file = world.channel.join(format!("prompts/{QUIET}/{id}.json"));
+    std::fs::write(&file, br#"{"takenAt":1}"#).unwrap();
+    world
+        .clients
+        .maintain(std::time::SystemTime::now())
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(2 * 3600);
+    world.clients.maintain(later).unwrap();
+    let read = world.get(&json!(id));
+    assert_eq!(read["state"], "taken", "{read}");
+    assert_eq!(read["delivered"], true);
+    let again = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"to":QUIET,"text":"Again","replaces":[id]}),
+    );
+    assert_eq!(again["replaced"][0]["outcome"], "delivered", "{again}");
+}
+
+#[test]
+fn a_message_asked_to_be_taken_back_reads_unknown_until_its_plugin_answers() {
+    // #721 review round 3, R3-P1-02.
+    let mut world = World::on();
+    world.check_in(QUIET);
+    let first = world.send(("codex", CODEX), QUIET, "Run the tests");
+    let first = first["id"].as_str().unwrap().to_owned();
+    world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"to":QUIET,"text":"Run only the unit tests","replaces":[first]}),
+    );
+    let read = world.get(&json!(first));
+    assert_eq!(read["state"], "withdrawing", "{read}");
+    assert!(read["delivered"].is_null(), "{read}");
+    assert!(
+        !read["reason"].as_str().unwrap().contains("Taken back"),
+        "{read}"
+    );
+    // The plugin took it first: it goes in, and says so.
+    std::fs::write(
+        world.channel.join(format!("prompts/{QUIET}/{first}.json")),
+        br#"{"takenAt":1}"#,
+    )
+    .unwrap();
+    let read = world.get(&json!(first));
+    assert_eq!(read["state"], "taken", "{read}");
+    assert_eq!(read["delivered"], true);
+}
+
+#[test]
+fn a_replacement_whose_outcome_is_uncertain_takes_nothing_back() {
+    // #721 review round 3, R3-P1-05: only words surely handed over (or
+    // held) take the old ones back.
+    let mut world = World::on();
+    world.transcripts.prompt(CODEX, "u0", "Ask Quiet");
+    let held = world.send(("codex", CODEX), QUIET, "First try");
+    let held = held["id"].as_str().unwrap().to_owned();
+    world.check_in(QUIET);
+    world.clients.lose_next_outcome();
+    let again = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"to":QUIET,"text":"Second try","replaces":[held]}),
+    );
+    assert_eq!(again["state"], "uncertain", "{again}");
+    assert_eq!(again["replaced"][0]["outcome"], "kept", "{again}");
+    assert_eq!(world.messaging.journal.find(&held).unwrap().state, "held");
+}
+
+#[test]
+fn a_reply_cancelled_after_its_plugin_took_it_is_no_longer_the_reply() {
+    // #721 review round 3, R3-P2-01: taken in between, then cancelled (the
+    // plugin's second look), or refused late: either way it never went in.
+    for last in [
+        &br#"{"takenAt":1,"cancelledAt":2}"#[..],
+        &br#"{"takenAt":1,"refused":"dropped"}"#[..],
+    ] {
+        let mut world = World::on();
+        let asked = quiet_received(&mut world);
+        let first = world.call(
+            Some(("claude", QUIET)),
+            "send_message",
+            json!({"reply_to":asked,"text":"Looks fine"}),
+        );
+        let first = first["id"].as_str().unwrap().to_owned();
+        world.call(
+            Some(("claude", QUIET)),
+            "send_message",
+            json!({"to":CLAUDE,"text":"Something else","replaces":[first]}),
+        );
+        let file = world.channel.join(format!("prompts/{CLAUDE}/{first}.json"));
+        std::fs::write(&file, br#"{"takenAt":1}"#).unwrap();
+        assert_eq!(world.get(&json!(first))["state"], "taken");
+        std::fs::write(&file, last).unwrap();
+        world.get(&json!(first));
+        let read = world.get(&json!(asked));
+        assert!(read["reply"].is_null(), "{read}");
+    }
+}
+
+#[test]
+fn a_held_message_whose_sender_shows_no_prompt_waits() {
+    // #721 review round 3, R3-P2-06: a turn with no words to read is no
+    // evidence its sender stayed on the same matter.
+    let mut world = World::on();
+    world.transcripts.reply(CODEX, "r0", "Working on it");
+    let held = world.send(("codex", CODEX), QUIET, "Are you there?");
+    let id = held["id"].as_str().unwrap().to_owned();
+    world.check_in(QUIET);
+    world.maintain(SENT_AT + 10_000);
+    assert!(!world
+        .channel
+        .join(format!("prompts/{QUIET}/{id}.json"))
+        .exists());
+    assert_eq!(world.get(&json!(id))["state"], "held");
+}
+
+#[test]
+fn the_tools_say_old_messages_are_taken_back_after_and_not_surely() {
+    // #721 review round 3, R3-P2-07.
+    let tools = Messaging::tools(true).to_string();
+    assert!(!tools.contains("take back first"), "{tools}");
+    assert!(tools.contains("not guaranteed"), "{tools}");
+    assert!(
+        !tools.contains("your session gets a short notice"),
+        "{tools}"
+    );
+}
+
+#[test]
+fn turning_messages_off_drops_the_notices_still_waiting() {
+    // #721 review round 3, R3-P1-06.
+    let mut world = World::on();
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Quiet");
+    let held = world.send(("claude", CLAUDE), QUIET, "Are you there?");
+    let id = held["id"].as_str().unwrap().to_owned();
+    std::fs::remove_file(world.channel.join(format!("sessions/{CLAUDE}.json"))).unwrap();
+    world.check_in(QUIET);
+    world.maintain(SENT_AT + 10_000);
+    assert_eq!(world.messaging.told.len(), 1, "a notice waits for Claude");
+    world
+        .messaging
+        .settings_turned_off("agentMessages", &world.snapshot);
+    assert!(world.messaging.told.is_empty());
+    world.check_in(CLAUDE);
+    world.maintain(SENT_AT + 15_000);
+    let told = std::fs::read_dir(world.channel.join(format!("prompts/{CLAUDE}")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .any(|words| words.contains(&id));
+    assert!(!told);
+}
+
+#[test]
+fn a_held_message_goes_in_at_the_pass_its_chain_has_got_to() {
+    // #721 review round 3, R3-P2-05: the chain went on to its limit while
+    // the message was held; its recipient's answer is past the limit too.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: Some(4),
+        ..Default::default()
+    });
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+    world.send(("claude", CLAUDE), CODEX, "pass 1");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x1", &words);
+    let held = world.send(("codex", CODEX), QUIET, "pass 2, held");
+    let held = held["id"].as_str().unwrap().to_owned();
+    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+    let back = back["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &back);
+    world.transcripts.prompt(CLAUDE, "c1", &words);
+    world.send(("claude", CLAUDE), CODEX, "pass 3");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x2", &words);
+    world.send(("codex", CODEX), CLAUDE, "pass 4");
+    world.check_in(QUIET);
+    world.maintain(SENT_AT + 10_000);
+    let words = world.claude_words(QUIET, &held);
+    world.transcripts.prompt(QUIET, "q1", &words);
+    let answer = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"reply_to":held,"text":"Done"}),
+    );
+    assert_eq!(answer["state"], "refused", "past the limit of 4: {answer}");
+}
+
 impl Preferences {
     /// The app's settings that say these choices.
     fn settings(&self) -> Value {

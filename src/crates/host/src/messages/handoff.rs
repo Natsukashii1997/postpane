@@ -77,7 +77,9 @@ pub(crate) fn outcome(
     };
     match (receipt.state.as_str(), receipt.session_id.clone()) {
         ("started", Some(session)) => Ok(Started::Yes(session)),
-        ("uncertain", _) => Ok(Started::Unsure(reason())),
+        // Its session is known: it started, only its outcome was not saved.
+        ("uncertain", Some(session)) => Ok(Started::Yes(session)),
+        ("uncertain", None) => Ok(Started::Unsure(reason())),
         _ => Err(start_failure(reason())),
     }
 }
@@ -122,6 +124,12 @@ mod signed_out_tests {
             outcome(&receipt("uncertain", None)),
             Ok(Started::Unsure(_))
         ));
+        // Its session is known: it started, only its outcome was not saved
+        // (#721 review round 3, R3-P2-02). Followed like any other.
+        assert_eq!(
+            outcome(&receipt("uncertain", Some("s2"))),
+            Ok(Started::Yes("s2".into()))
+        );
         assert!(outcome(&receipt("rejected", None)).is_err());
     }
 

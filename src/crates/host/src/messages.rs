@@ -125,6 +125,16 @@ impl AgentMessages {
         messaging.call(params, &host, chrono::Utc::now().timestamp_millis())
     }
 
+    /// The messaging switch a Settings write turns off, if it does.
+    pub(crate) fn switch_off(method: &str, params: &Value) -> Option<String> {
+        let key = params["key"].as_str()?;
+        let switch = matches!(
+            key,
+            "agentMessages" | "agentMessagesAsUser" | "claudeMessages" | "deepseekMessages"
+        );
+        (method == "set_setting" && switch && params["value"] == false).then(|| key.to_owned())
+    }
+
     /// A switch was turned off in Settings: what it held never goes (#721
     /// review round 2). Called with no lock of the app's held.
     pub(crate) fn turned_off(&self, key: &str) {
@@ -145,14 +155,16 @@ impl AgentMessages {
                 .unwrap_or_else(PoisonError::into_inner)
                 .hand_off_stopped(&own.starts, |session| own.clients.waits_for(session));
         }
-        let Ok(snapshot) = self.snapshot() else {
-            return;
-        };
-        let enabled = Preferences::read(&snapshot["settings"]).enabled;
+        // The settings are read once it is the look's turn, not before it
+        // waited behind a call (#721 review round 3).
         let mut messaging = self
             .messaging
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let Ok(snapshot) = self.snapshot() else {
+            return;
+        };
+        let enabled = Preferences::read(&snapshot["settings"]).enabled;
         // Turned off: what is held never goes, even if turned on again (#721).
         if !enabled {
             messaging.let_held_go(&snapshot);
@@ -263,4 +275,34 @@ fn own_delivery(
         conversations: None,
     };
     Ok((delivery, Some(own)))
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::AgentMessages;
+    use serde_json::json;
+
+    #[test]
+    fn settings_turning_a_messaging_switch_off_reach_messaging() {
+        // #721 review round 3: the host's wiring, as the app's settings
+        // command decides it.
+        for key in [
+            "agentMessages",
+            "agentMessagesAsUser",
+            "claudeMessages",
+            "deepseekMessages",
+        ] {
+            let off = json!({"key":key,"value":false});
+            assert_eq!(
+                AgentMessages::switch_off("set_setting", &off).as_deref(),
+                Some(key)
+            );
+            let on = json!({"key":key,"value":true});
+            assert_eq!(AgentMessages::switch_off("set_setting", &on), None);
+        }
+        let other = json!({"key":"hudTools","value":false});
+        assert_eq!(AgentMessages::switch_off("set_setting", &other), None);
+        let read = json!({"key":"agentMessages","value":false});
+        assert_eq!(AgentMessages::switch_off("snapshot", &read), None);
+    }
 }

@@ -39,7 +39,14 @@ impl LocalClients {
             deepseek: None,
             timeout,
             deliveries: None,
+            lose_outcome: Default::default(),
         })
+    }
+    /// Tests only: the next send's outcome is not saved (#721).
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn lose_next_outcome(&self) {
+        self.lose_outcome
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     pub fn with_antigravity_transport(
         mut self,

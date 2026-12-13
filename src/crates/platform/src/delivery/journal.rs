@@ -99,7 +99,12 @@ impl LocalClients {
             return Ok(None);
         };
         let receipt = self.refresh_receipt(latest, file, now)?;
-        Ok((!maintained(&receipt)).then_some(receipt.at_ms))
+        // Taken or uncertain an hour on, no plugin moves it any more.
+        let stale = matches!(
+            receipt.state,
+            DeliveryState::Taken | DeliveryState::Uncertain
+        ) && millis(now).saturating_sub(receipt.at_ms) > 3_600_000;
+        Ok((!maintained(&receipt) || stale).then_some(receipt.at_ms))
     }
     pub(super) fn refresh_receipt(
         &self,
@@ -121,7 +126,14 @@ impl LocalClients {
                     attempt.receipt.reason = reason;
                     write_attempt(file, &attempt, false)?;
                 }
-            } else if millis(now).saturating_sub(attempt.receipt.at_ms) > 3_600_000 {
+            } else if attempt.receipt.state == DeliveryState::Waiting
+                && millis(now).saturating_sub(attempt.receipt.at_ms) > 3_600_000
+            {
+                // Words never taken whose file is gone an hour on expired.
+                // Taken ones are submitted once the session is idle, and
+                // their file is cleared a minute after they were taken: gone,
+                // they stay taken (#721 review round 3); an uncertain one
+                // stays uncertain.
                 attempt.receipt.state = DeliveryState::Expired;
                 write_attempt(file, &attempt, false)?;
             }

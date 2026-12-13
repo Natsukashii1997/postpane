@@ -225,6 +225,9 @@ pub struct LocalClients {
     /// The folder whose hook inbox records which of Agent HUD's surfaces
     /// sent each prompt (`delivered`); none records nothing.
     deliveries: Option<PathBuf>,
+    /// Tests only: the next send's outcome cannot be saved, so it reads
+    /// uncertain, as when the disk filled up after the client took it.
+    lose_outcome: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn valid_name(value: &str) -> bool {

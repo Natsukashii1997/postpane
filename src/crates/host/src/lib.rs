@@ -606,15 +606,15 @@ async fn native_request(
         let mut backend = backend.lock().unwrap_or_else(PoisonError::into_inner);
         // Success and failure notifications share this serial application owner.
         let edited=if method=="set_setting"{params["key"].as_str().map(str::to_owned)}else{None};
-        let switched_off=method=="set_setting" && params["value"]==false;
+        let switched_off=messages::AgentMessages::switch_off(&method,&params);
         let result=backend.request(&app,&method,params);
         // A newly enabled client's logs are read by the next collection pass.
         if result.is_ok() && method=="set_provider" {wake_collector(&wake, DATA);}
         // A messaging switch turned off lets what it held go (#721), told
         // once the app's lock is let go: messaging reads the app under its own.
-        let messages=backend.messages.clone().filter(|_| result.is_ok() && switched_off);
+        let messages=backend.messages.clone().filter(|_| result.is_ok());
         drop(backend);
-        if let (Some(messages),Some(key))=(messages,edited.as_deref()){messages.turned_off(key);}
+        if let (Some(messages),Some(key))=(messages,switched_off){messages.turned_off(&key);}
         if result.is_ok(){if let Some(key)=edited{if let Some(view)=app.state::<presentation::Presentation>().manual_app_edit(&key){coordinator::presentation_changed(&app,&view);}}}
         result
     })

@@ -228,9 +228,7 @@ impl Messaging {
             ) {
                 let state = withdraw::followed(&message.state, receipt.state);
                 if state != message.state {
-                    if state == "withdrawn" {
-                        withdrawn.push(message.id.clone());
-                    }
+                    withdrawn.push((message.id.clone(), state));
                     message.state = state.to_owned();
                     if !state.starts_with("withdraw") {
                         message.reason = receipt.reason.clone();
@@ -239,8 +237,8 @@ impl Messaging {
                 }
             }
         }
-        for id in withdrawn {
-            self.unlink_reply(&id);
+        for (id, state) in withdrawn {
+            self.settled_unsent(&id, state);
         }
         if changed {
             self.journal.save();

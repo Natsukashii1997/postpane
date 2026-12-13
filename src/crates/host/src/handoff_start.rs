@@ -96,8 +96,8 @@ pub(crate) fn failed(card: &HandoffStart, reason: &str) -> String {
 pub(crate) fn unsure(card: &HandoffStart, reason: &str) -> String {
     format!(
         "【驿窗】常浩在驿窗侧栏点了交接卡「{title}」的「开始」，驿窗在后台开新会话时没能确认开没开成：{reason}。\
-         新会话可能已经开了：不要再调用 start_session，这张卡也先别撤；请用一句话告诉常浩结果没能确认，\
-         请他先到 Claude 桌面应用里找有没有这个新会话，没有再点这张卡开始，不要再开第二次。",
+         新会话可能已经在后台跑：不要再调用 start_session，这张卡也先别撤；请用一句话告诉常浩结果没能确认、先别重开，\
+         后台会话第一轮停下后才会出现在 Claude 桌面应用里，过一阵还找不到再在 Claude 里点这张卡开始，不要再开第二次。",
         title = card.title
     )
 }
@@ -134,6 +134,8 @@ mod tests {
         let told = unsure(&card(), "The start's outcome could not be saved");
         assert!(!told.contains("没能在后台开出新会话"), "{told}");
         assert!(told.contains("不要再开"), "{told}");
+        // It may still be running in the background (#721 review round 3).
+        assert!(told.contains("先别重开"), "{told}");
         assert!(told.contains("could not be saved"), "{told}");
     }
 }

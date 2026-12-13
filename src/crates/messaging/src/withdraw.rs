@@ -16,6 +16,18 @@ pub(crate) fn say(zh: bool, chinese: &str, english: &str) -> String {
 /// taken it first.
 pub(crate) fn followed(current: &str, receipt: DeliveryState) -> &'static str {
     let read = delivered(receipt);
+    // Only a withdrawal Agent HUD left is ever cancelled; once taken, words
+    // are submitted whenever the session is idle and never expire.
+    if receipt == DeliveryState::Cancelled {
+        return "withdrawn";
+    }
+    if matches!(current, "taken" | "started") && read == "expired" {
+        return if current == "taken" {
+            "taken"
+        } else {
+            "started"
+        };
+    }
     match current {
         "withdrawing" => match receipt {
             DeliveryState::Cancelled => "withdrawn",
@@ -54,9 +66,10 @@ impl Messaging {
                 }
                 DeliveryState::CancelRequested => {
                     let mut message = message;
-                    (message.state, message.reason) = ("withdrawing".into(), Some(gone(zh, by)));
+                    let pending = say(zh, "撤回请求已经留下，等插件确认；用 get_message 查这条，确认撤回后显示 withdrawn，被插件抢先收下则显示 taken 或 started。", "A withdrawal was left for its plugin to confirm; read this message with get_message: withdrawn once confirmed, taken or started if the plugin took it first.");
+                    (message.state, message.reason) = ("withdrawing".into(), Some(pending.clone()));
                     self.journal.replace(message);
-                    ("unknown", Some(say(zh, "撤回请求已经留下，等插件确认；用 get_message 查这条，确认撤回后显示 withdrawn，被插件抢先收下则显示 taken 或 started。", "A withdrawal was left for its plugin to confirm; read this message with get_message: withdrawn once confirmed, taken or started if the plugin took it first.")))
+                    ("unknown", Some(pending))
                 }
                 state => match delivered(state) {
                     "taken" | "started" => ("delivered", None),
@@ -68,6 +81,14 @@ impl Messaging {
             Err(delivery::Failure::Unsupported(reason)) => ("delivered", Some(plain(&reason))),
             // No file to read, or none could be written: nobody can say.
             Err(error) => ("unknown", Some(plain(&error.to_string()))),
+        }
+    }
+
+    /// A message that is no longer on its way after all (withdrawn,
+    /// refused, expired): no longer anyone's reply.
+    pub(crate) fn settled_unsent(&mut self, id: &str, state: &str) {
+        if matches!(state, "withdrawn" | "refused" | "expired") {
+            self.unlink_reply(id);
         }
     }
 

@@ -128,7 +128,10 @@ impl LocalClients {
         // The transport has already been called. If recording its result fails,
         // we cannot safely report a refusal: a recipient may have taken it.
         // The initial journal entry was written as uncertain before the call.
-        if write_attempt(&file, &attempt, false).is_err() {
+        let lost = self
+            .lose_outcome
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        if lost || write_attempt(&file, &attempt, false).is_err() {
             receipt.state = DeliveryState::Uncertain;
             receipt.reason =
                 Some("Submission outcome could not be saved; do not retry automatically".into());

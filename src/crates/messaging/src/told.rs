@@ -54,6 +54,20 @@ impl Messaging {
     fn told_now(&mut self, notice: &Notice, host: &Host<'_>, now: i64) -> bool {
         let message = &notice.message;
         let zh = language(host.snapshot);
+        // Under the settings of this very moment: turned off, it is let go.
+        let settings = host
+            .settings
+            .and_then(|now| now())
+            .unwrap_or_else(|| host.snapshot["settings"].clone());
+        let now_on = Preferences::read(&settings);
+        let allowed = match message.from.client.as_str() {
+            "claude" => now_on.claude,
+            "deepseek" => now_on.deepseek,
+            _ => true,
+        };
+        if !now_on.enabled || !allowed {
+            return true;
+        }
         let Some(sender) = find(host.snapshot, &message.from.session_id)
             .filter(|session| session["source"] == message.from.client.as_str())
             .and_then(|session| session["id"].as_str())

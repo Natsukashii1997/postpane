@@ -192,8 +192,16 @@ impl Messaging {
         let mut replaced = None;
         if state != "refused" {
             self.settle_parent(reply_to, client, to, &id);
-            // The new words went: only now are the old ones taken back.
-            replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
+        }
+        // The new words surely went: only now are the old ones taken back.
+        // Uncertain, both may be there or neither: nothing is taken back
+        // (#721 review round 3).
+        if !replaces.is_empty() {
+            replaced = Some(if matches!(state, "queued" | "taken" | "started") {
+                self.take_back(plans, &id, zh)
+            } else {
+                Self::untouched(&plans, zh)
+            });
         }
         (self.fly)(flight(
             &sender,

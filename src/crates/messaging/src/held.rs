@@ -74,6 +74,14 @@ impl Messaging {
             "deepseekMessages" => DEEPSEEK_MESSAGES_OFF.to_owned(),
             _ => return,
         };
+        // Notices still to be told go too: each would start a turn (#721
+        // review round 3).
+        self.told.retain(|notice| match key {
+            "agentMessages" => false,
+            "claudeMessages" => notice.message.from.client != "claude",
+            "deepseekMessages" => notice.message.from.client != "deepseek",
+            _ => true,
+        });
         for message in self.held_messages() {
             let hit = match key {
                 "agentMessagesAsUser" => message.form == PromptForm::Own,

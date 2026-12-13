@@ -75,6 +75,9 @@ impl Messaging {
         // Unreadable now is not known to be the same turn: it waits until
         // it can be read, or its day ends (#721 review round 2).
         let now = transcript::current_prompt(host, &sender)?;
+        // A turn with no words to read is no evidence either (#721 review
+        // round 3).
+        now.as_ref()?;
         if kept.prompt.as_ref() == Some(&now) {
             return Some(false);
         }
@@ -128,8 +131,13 @@ impl Messaging {
         self.clients
             .delivered(&receipt, &surface(&message.from), now);
         let state = delivered_or_refused(receipt.state);
-        // Its answer is after this moment, not after its first try.
+        // Its answer is after this moment, not after its first try; and it
+        // goes in at the pass its chain has got to while it waited, so its
+        // recipient counts on from there (#721 review round 3).
         message.sent_at_ms = now;
+        if state != "refused" {
+            message.count = message.count.max(self.journal.top_count(&message.chain));
+        }
         message.cursor = cursor;
         (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));
         message.held = state == "refused";
