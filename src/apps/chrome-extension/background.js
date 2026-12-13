@@ -929,9 +929,10 @@ function outcomeOf(answer) {
   if (answer.streaming) return "streaming";
   // ChatGPT broke this answer off with an error (#669).
   if (answer.failed) return "failed";
-  // Nothing of the conversation drawn in a page not shown (#717, 2026-12-13:
-  // loaded again in a minimized window, put in front of it as well): what it
-  // lacks says nothing of ChatGPT's page. Not loaded yet, it is read again.
+  // A page not shown whose newest turn is not known to be in (`loaded`:
+  // neither answered nor written; #717, 2026-12-13: loaded again in a
+  // minimized window, put in front of it as well, it drew nothing): what it
+  // lacks says nothing of ChatGPT's page. Shown, the same reads `changed`.
   if (answer.loaded === false && answer.away) return "unloaded";
   // The page cannot find what PostPane reads (#548), loaded again as well:
   // whatever else it said rests on reading it.

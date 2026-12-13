@@ -5126,6 +5126,17 @@ test("loaded again and drawing nothing in a window not shown, the page is not to
     },
   );
   assert.equal(changed.found[0].outcome, "changed");
+  // Not shown when read and loaded again, shown once put in front of its
+  // window, and still without them (#718 review P2-01): what is read in
+  // front decides, so a page that really changed is not let by as unloaded.
+  const fronted = await read669(
+    [...six(away), true, ...six(away), ...six(shown)],
+    { active: false },
+  );
+  assert.deepEqual(
+    [fronted.found[0].outcome, fronted.found[0].fronted, fronted.fronted],
+    ["changed", true, [2, 5]],
+  );
   // Drawn but not shown (its turns there), what it lacks still counts.
   const drawn = { ...bad, loaded: true, missing: ["answers"], away: true };
   const lacking = await read669([drawn, true, ...six(drawn)]);
