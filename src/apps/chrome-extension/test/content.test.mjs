@@ -1718,3 +1718,24 @@ test("asked to read again, a page with no turns of the conversation tells they a
   assert.equal(answer.loaded, false);
   assert.deepEqual(answer.missing, ["turns"]);
 });
+
+// #717: loaded again in a minimized window (2026-12-13, #693's third sleep),
+// the page drew nothing at all. It says it is not shown, so what it lacks is
+// not taken for ChatGPT's page having changed.
+test("asked to read again, a page not shown says so with what it lacks", async () => {
+  const page = await open(
+    `Object.defineProperty(document, "visibilityState", { get: () => "hidden" });
+    for (const node of document.querySelectorAll("[data-turn-key]")) node.remove();`,
+  );
+  const answer = await reread(page);
+  assert.deepEqual(
+    [answer.loaded, answer.missing, answer.away],
+    [false, ["turns"], true],
+  );
+  // Shown, it does not.
+  const shown = await open(() => {
+    for (const node of document.querySelectorAll("[data-turn-key]"))
+      node.remove();
+  });
+  assert.equal((await reread(shown)).away, undefined);
+});

@@ -5100,6 +5100,50 @@ test("loaded again in the background and drawing nothing, the tab is read in fro
   assert.deepEqual(fronted, [2, 5], "and the tab in front comes back");
 });
 
+// #717 (2026-12-13, #693's third sleep): loaded again in a minimized window,
+// the page drew nothing, put in front of its window as well, and was told as
+// ChatGPT's page having changed. Two such reads stop the round trip. A page
+// not shown that draws nothing of the conversation says nothing of the page.
+test("loaded again and drawing nothing in a window not shown, the page is not told as changed", async () => {
+  const away = { ...bad, missing: ["composer", "turns"], away: true };
+  const { found, reloaded } = await read669(
+    [...six(away), true, ...six(away), ...six(away)],
+    {
+      active: false,
+    },
+  );
+  assert.deepEqual(reloaded, [2]);
+  assert.deepEqual(
+    [found[0].outcome, found[0].missing, found[0].reloaded],
+    ["unloaded", ["composer", "turns"], true],
+  );
+  // Shown and still without them: ChatGPT's page changed, as before.
+  const shown = { ...away, away: undefined };
+  const changed = await read669(
+    [...six(shown), true, ...six(shown), ...six(shown)],
+    {
+      active: false,
+    },
+  );
+  assert.equal(changed.found[0].outcome, "changed");
+  // Not shown when read and loaded again, shown once put in front of its
+  // window, and still without them (#718 review P2-01): what is read in
+  // front decides, so a page that really changed is not let by as unloaded.
+  const fronted = await read669(
+    [...six(away), true, ...six(away), ...six(shown)],
+    { active: false },
+  );
+  assert.deepEqual(
+    [fronted.found[0].outcome, fronted.found[0].fronted, fronted.fronted],
+    ["changed", true, [2, 5]],
+  );
+  // Drawn but not shown (its turns there), what it lacks still counts.
+  const drawn = { ...bad, loaded: true, missing: ["answers"], away: true };
+  const lacking = await read669([drawn, true, ...six(drawn)]);
+  assert.deepEqual(lacking.reloaded, [2]);
+  assert.equal(lacking.found[0].outcome, "changed");
+});
+
 test("an answer cut off is not told of a conversation waited on: its page is loaded again and read", async () => {
   const cut = (conversation) => ({
     type: "turn",
