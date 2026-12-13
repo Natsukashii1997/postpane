@@ -53,11 +53,11 @@ pub(super) fn place(
     frame: Rect,
     scale: f64,
     keep_drag: bool,
-    mode: super::types::Mode,
+    placing: super::Placing,
 ) -> Result<(Rect, LogicalRect), String> {
     let canvas = configure(
         window,
-        mode,
+        placing,
         LogicalRect {
             x: f64::from(frame.x) / scale,
             y: f64::from(frame.y) / scale,
@@ -468,7 +468,7 @@ pub(super) fn measure_screens(app: &tauri::AppHandle) -> Result<Vec<ScreenMeasur
 
 fn configure(
     window: &tauri::WebviewWindow,
-    mode: super::types::Mode,
+    placing: super::Placing,
     requested: LogicalRect,
 ) -> Result<LogicalRect, String> {
     let retained_window = window.clone();
@@ -485,7 +485,7 @@ fn configure(
         native.setLevel(NSStatusWindowLevel + 1);
         // Mission Control hides Simple's dock with the other apps' windows;
         // the notch HUDs stay put on every desktop (agent-hud-native-open #135).
-        let placement = if mode == super::types::Mode::Simple {
+        let placement = if placing.mode == super::types::Mode::Simple {
             NSWindowCollectionBehavior::Transient
         } else {
             NSWindowCollectionBehavior::Stationary
@@ -497,7 +497,7 @@ fn configure(
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         native.setHidesOnDeactivate(false);
-        web_view::transparent(native);
+        web_view::transparent(native, placing.edge);
         native.setExcludedFromWindowsMenu(true);
         native.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let primary = NSScreen::screens(marker)
@@ -524,7 +524,7 @@ fn configure(
             // may still win; the caller reports that fact instead of guessing a menu offset.
             native.setFrame_display(target, false);
         }
-        let content = native.contentRectForFrameRect(native.frame());
+        let content = web_view::pin(native, placing.canvas, primary_top);
         Ok(LogicalRect {
             x: content.origin.x,
             y: primary_top - content.origin.y - content.size.height,

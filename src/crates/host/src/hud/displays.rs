@@ -1,5 +1,5 @@
 //! Display discovery, native screen matching, and edge-frame geometry.
-use super::{host, Edge, HudConfig, HudMonitor, Rect, ScreenMeasurement};
+use super::{host, Edge, HudConfig, HudMonitor, Mode, Rect, ScreenMeasurement};
 
 #[tauri::command]
 pub async fn hud_monitors(app: tauri::AppHandle) -> Result<Vec<HudMonitor>, String> {
@@ -87,6 +87,27 @@ pub(super) fn monitor_bounds(monitor: &tauri::Monitor) -> Rect {
         y: monitor.position().y,
         width: monitor.size().width,
         height: monitor.size().height,
+    }
+}
+
+/// What a host places a HUD window by besides its frame: the HUD's mode, its
+/// edge and the whole canvas (physical pixels). On a Mac the page always
+/// covers the whole canvas however much of it the window shows, so a window
+/// that grows or shrinks never lays the page out or paints it anew (#720).
+#[derive(Clone, Copy)]
+pub struct Placing {
+    pub(super) mode: Mode,
+    pub(super) edge: Edge,
+    pub(super) canvas: Rect,
+}
+
+impl HudConfig {
+    pub(super) fn placing(&self, canvas: Rect) -> Placing {
+        Placing {
+            mode: self.mode,
+            edge: self.edge,
+            canvas,
+        }
     }
 }
 

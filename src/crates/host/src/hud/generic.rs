@@ -22,7 +22,7 @@ pub(super) fn place(
     frame: Rect,
     scale: f64,
     _keep_drag: bool,
-    _mode: super::types::Mode,
+    _placing: super::Placing,
 ) -> Result<(Rect, LogicalRect), String> {
     window
         .set_size(PhysicalSize::new(frame.width, frame.height))

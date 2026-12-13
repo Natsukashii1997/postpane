@@ -115,7 +115,7 @@ pub(super) fn place(
     frame: Rect,
     scale: f64,
     keep_drag: bool,
-    mode: super::types::Mode,
+    mode: super::Placing,
 ) -> Result<(Rect, LogicalRect), String> {
     if !layer_shell() {
         return super::generic::place(window, frame, scale, keep_drag, mode);

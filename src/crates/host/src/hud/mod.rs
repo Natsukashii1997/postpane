@@ -374,7 +374,7 @@ fn configure(
         state.drag = None;
     }
     state.depth.placing(Some(&display));
-    let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.mode)?;
+    let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.placing(whole))?;
     state.depth.placed(&plan, placed, whole, scale, config.edge);
     let canvas = state.depth.canvas(placed, whole, scale);
     crate::activity::set(app, &owner.label, true);
