@@ -1,5 +1,5 @@
 //! The HUD's WKWebView inside its panel.
-use super::super::{Edge, Rect};
+use super::super::{Edge, LogicalRect};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{class, msg_send, sel, Message};
@@ -39,21 +39,15 @@ pub(super) fn transparent(window: &NSWindow, edge: Edge) {
 }
 
 /// After the window moved: the web view covers exactly the whole `canvas`
-/// (physical pixels), wherever the window ends; the window only clips it.
-/// Returns the window's content rectangle, in AppKit's screen points.
-pub(super) fn pin(window: &NSWindow, canvas: Rect, primary_top: f64) -> NSRect {
+/// (points, converted with the window frame's own scale, #725 P2-10),
+/// wherever the window ends; the window only clips it. Returns the window's
+/// content rectangle, in AppKit's screen points.
+pub(super) fn pin(window: &NSWindow, canvas: LogicalRect, primary_top: f64) -> NSRect {
     let content = window.contentRectForFrameRect(window.frame());
     let Some(web) = window.contentView().and_then(|view| find(&view)) else {
         return content;
     };
-    let scale = window.backingScaleFactor();
-    let points = |value: i32| f64::from(value) / scale;
-    let canvas = (
-        points(canvas.x),
-        points(canvas.y),
-        f64::from(canvas.width) / scale,
-        f64::from(canvas.height) / scale,
-    );
+    let canvas = (canvas.x, canvas.y, canvas.width, canvas.height);
     let (origin, size) = (content.origin, content.size);
     let at = (origin.x, origin.y, size.width, size.height);
     let (x, y, width, height) = page_frame(canvas, at, primary_top);

@@ -329,8 +329,8 @@ fn configure(
     // Report the actual clamped logical size, rather than an impossible requested canvas.
     config.width = f64::from(whole.width) / scale;
     config.height = f64::from(whole.height) / scale;
-    let shallow = host::SHALLOW_WINDOWS && !keep_drag;
-    let plan = state.depth.plan(whole, scale, config.edge, shallow);
+    let host_drag = (host::SHALLOW_WINDOWS, keep_drag);
+    let plan = state.depth.plan(whole, scale, config.edge, host_drag);
     let frame = plan.frame;
     let window = match app.get_webview_window(&owner.label) {
         Some(window) => window,
@@ -374,9 +374,9 @@ fn configure(
         state.drag = None;
     }
     state.depth.placing(Some(&display));
-    let (actual, placed) = host::place(&window, frame, scale, keep_drag, config.placing(whole))?;
-    state.depth.placed(&plan, placed, whole, scale, config.edge);
-    let canvas = state.depth.canvas(placed, whole, scale);
+    let (actual, got) = host::place(&window, frame, scale, keep_drag, config.place(whole, scale))?;
+    state.depth.placed(&plan, got, whole, scale, config.edge);
+    let canvas = state.depth.canvas(got, whole, scale);
     crate::activity::set(app, &owner.label, true);
     state.config = Some(config.clone());
     let expected = LogicalRect {
@@ -401,11 +401,11 @@ fn configure(
             width: notch.width,
             height: notch.height,
         }),
-        placement_constrained: (expected.x - placed.x).abs() > 0.5
-            || (expected.y - placed.y).abs() > 0.5
-            || (expected.width - placed.width).abs() > 0.5
-            || (expected.height - placed.height).abs() > 0.5,
-        follows_depth: host::SHALLOW_WINDOWS,
+        placement_constrained: (expected.x - got.x).abs() > 0.5
+            || (expected.y - got.y).abs() > 0.5
+            || (expected.width - got.width).abs() > 0.5
+            || (expected.height - got.height).abs() > 0.5,
+        depth: state.depth.report(host::SHALLOW_WINDOWS),
     });
     // Existing rectangles own input after a resize as well. The initial show should request
     // ignoreCursor:true until React has measured its actual visible surfaces.

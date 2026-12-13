@@ -171,7 +171,7 @@ export function relevantChange(record: {
 /** Whether this host's window at rest follows the depth the page asks; on
  * any other the page asks none and watches nothing (#725 P2-05). */
 export function follows(
-  geometry: { followsDepth?: boolean } | null | undefined,
+  geometry: { depth?: { follows: boolean } } | null | undefined,
 ): boolean {
-  return Boolean(geometry?.followsDepth);
+  return Boolean(geometry?.depth?.follows);
 }

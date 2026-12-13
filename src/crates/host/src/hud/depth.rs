@@ -5,23 +5,25 @@
 //! sheet's buttons while any window above overlaps them, transparent or not.
 use std::sync::PoisonError;
 
-use super::{configure, host, owner_for_window, HudState, HudWindows, InteractiveRegion, Shared};
+use super::{
+    configure, host, owner_for_window, resolve_display, HudState, HudWindows, InteractiveRegion,
+    Shared,
+};
 
 mod model;
 pub(super) use model::*;
 
 /// `depth` in points from the window's edge, None for the whole canvas: the
 /// page asks for the whole canvas the moment the pointer starts to open the
-/// panel, and for its strip and what is out beside it at rest. Without a
-/// `ticket` it only asks where the window is. Every answer says where the
-/// window is and gives the next ticket; a request older than the newest
-/// accepted one is refused and changes nothing (#725).
+/// panel, and for its strip and what is out beside it at rest. Without an
+/// `epoch` a new page instance claims the window, which voids every request
+/// of an earlier one (#725 P1-01). Every answer says where the window is.
 #[tauri::command]
 pub async fn hud_set_depth(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     depth: Option<f64>,
-    ticket: Option<u64>,
+    epoch: Option<u64>,
     windows: tauri::State<'_, HudWindows>,
 ) -> Result<DepthState, String> {
     let shared = owner_for_window(&windows.0, &window)?;
@@ -31,28 +33,35 @@ pub async fn hud_set_depth(
     tauri::async_runtime::spawn_blocking(move || {
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         shared.ensure_connected()?;
-        let Some(ticket) = ticket else {
-            return Ok(state.depth.state(true));
+        let Some(epoch) = epoch else {
+            let epoch = state.depth.claim();
+            return Ok(state.depth.state(epoch, true));
         };
-        if !state.depth.accept(ticket) {
-            return Ok(state.depth.state(false));
+        if !state.depth.writes(epoch) {
+            return Ok(state.depth.state(epoch, false));
         }
         state.depth.asked = Some(depth);
         // A hidden HUD, a drag or a host without shallow windows takes the
         // depth at its next configuration, if at all.
         let config = state.config.clone().filter(|config| config.visible);
         let display = state.depth.display.clone();
-        let (Some(config), Some(display)) = (config, display) else {
-            return Ok(state.depth.state(true));
+        let (Some(config), Some(mut display)) = (config, display) else {
+            return Ok(state.depth.state(epoch, true));
         };
         let same = state.depth.applied == Applied::Known(depth);
         if !same && state.drag.is_none() && host::SHALLOW_WINDOWS {
+            // A display whose scale changed since it was measured is measured
+            // again, so the window and its pinned page share one scale.
+            let scale = window.scale_factor().map_err(|error| error.to_string())?;
+            if (scale - display.monitor.scale_factor()).abs() > 0.001 {
+                display = resolve_display(&app, &config)?;
+            }
             state.depth.asking = true;
             let placed = configure(&app, config, &mut state, &shared, display, false);
             state.depth.asking = false;
             placed?;
         }
-        let answer = state.depth.state(true);
+        let answer = state.depth.state(epoch, true);
         drop(state);
         shared.changed.notify_all();
         Ok(answer)

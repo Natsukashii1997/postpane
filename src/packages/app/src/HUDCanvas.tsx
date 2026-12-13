@@ -27,7 +27,7 @@ export function HUDCanvas({
   children: ReactNode;
 }) {
   const edge = config.mode === "notch" ? "top" : config.edge;
-  useHUDDepth(edge, follows(geometry), drag);
+  useHUDDepth(edge, follows(geometry), drag, geometry?.depth);
   // Always the same element, so the sidebar is not drawn anew when the
   // first geometry arrives.
   return (

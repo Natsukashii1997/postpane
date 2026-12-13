@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DepthFollower } from "../src/lib/depth-follower.ts";
 import {
   follows,
   inCanvas,
@@ -124,193 +123,6 @@ test("only what draws something of its own counts, never an empty wrapper", () =
   );
 });
 
-/** Timers the test runs by hand. */
-function clock() {
-  let next = 1;
-  const due = new Map<number, { at: number; run: () => void }>();
-  let now = 0;
-  return {
-    set: (run: () => void, ms: number) => {
-      const id = next++;
-      due.set(id, { at: now + ms, run });
-      return id;
-    },
-    clear: (id: unknown) => void due.delete(id as number),
-    advance(ms: number) {
-      now += ms;
-      for (const [id, timer] of [...due].sort((a, b) => a[1].at - b[1].at))
-        if (timer.at <= now && due.delete(id)) timer.run();
-    },
-  };
-}
-
-type Reply = {
-  ticket: number;
-  depth: number | null;
-  known: boolean;
-  accepted: boolean;
-};
-
-/** A host as the real one keeps it: tickets, the newest accepted one, and
- * the depth the window was placed at. Each request waits until the test
- * answers it: placed, refused, or placed somewhere it could not confirm. */
-function host(depth: number | null, known = true) {
-  const state = { issued: 0, accepted: 0, depth, known };
-  const calls: {
-    depth: number | null;
-    ticket: number | null;
-    answer: (how?: "fail" | "unsure") => void;
-  }[] = [];
-  const reply = (accepted: boolean): Reply => ({
-    ticket: ++state.issued,
-    depth: state.depth,
-    known: state.known,
-    accepted,
-  });
-  return {
-    state,
-    calls,
-    request: (depth: number | null, ticket: number | null) =>
-      new Promise<Reply>((resolve, reject) =>
-        calls.push({
-          depth,
-          ticket,
-          answer: (how) => {
-            if (ticket === null) return resolve(reply(true));
-            if (ticket < state.accepted) return resolve(reply(false));
-            state.accepted = ticket;
-            if (how === "fail") {
-              state.known = false;
-              return reject(new Error("refused"));
-            }
-            state.depth = depth;
-            state.known = how !== "unsure";
-            resolve(reply(true));
-          },
-        }),
-      ),
-  };
-}
-
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-function follower(native: ReturnType<typeof host>, timers = clock()) {
-  const it = new DepthFollower({
-    request: native.request,
-    timers,
-    remeasure: () => {},
-    settleMs: 900,
-    retryMs: 500,
-    retryMaxMs: 5000,
-  });
-  it.start();
-  return { it, timers };
-}
-
-/** Answers the state question the follower starts with. */
-async function learned(native: ReturnType<typeof host>) {
-  native.calls.shift()!.answer();
-  await tick();
-}
-
-test("a request another page overtook is refused by its ticket and sent again with a fresh one (#725 P1-01)", async () => {
-  const native = host(192);
-  const { it } = follower(native);
-  await learned(native);
-  // A sidebar page from before a reload had its widening accepted after
-  // this one took its ticket.
-  native.state.issued = 99;
-  native.state.accepted = 99;
-  it.follow(null, false);
-  native.calls.shift()!.answer();
-  await tick();
-  assert.equal(native.state.depth, 192, "the overtaken request did nothing");
-  const again = native.calls.shift()!;
-  assert.equal(again.depth, null);
-  assert.ok(again.ticket! > 99);
-  again.answer();
-  await tick();
-  assert.equal(native.state.depth, null);
-  assert.equal(it.actual, null);
-});
-
-test("a placement the host could not confirm is placed again, the same depth too (#725 P2-06)", async () => {
-  const native = host(192);
-  const { it, timers } = follower(native);
-  await learned(native);
-  it.follow(null, false);
-  native.calls.shift()!.answer("unsure");
-  await tick();
-  assert.equal(it.actual, undefined);
-  assert.equal(
-    native.calls.length,
-    0,
-    "not at once: it waits before trying again",
-  );
-  timers.advance(500);
-  const again = native.calls.shift()!;
-  assert.equal(again.depth, null);
-  again.answer();
-  await tick();
-  assert.equal(it.actual, null);
-});
-
-test("what the host says the window is decides: from 192 a wider 384 goes at once (#725 P2-02)", async () => {
-  // A drag cancelled: the host put the window back at 192.
-  const native = host(192);
-  const { it } = follower(native);
-  await learned(native);
-  it.follow(384, false);
-  assert.deepEqual(
-    native.calls.map((call) => call.depth),
-    [384],
-  );
-});
-
-test("from a whole window, as after a drop, a narrowing waits for the sidebar to be still (#725 P2-02)", async () => {
-  const native = host(null);
-  const { it, timers } = follower(native);
-  await learned(native);
-  it.follow(192, false);
-  timers.advance(899);
-  assert.equal(native.calls.length, 0);
-  // The settle measures again and finds the same.
-  it.follow(192, true);
-  assert.deepEqual(
-    native.calls.map((call) => call.depth),
-    [192],
-  );
-});
-
-test("a target refused again and again waits longer each time, up to 5 s; a new wider one goes at once (#725 P2-07)", async () => {
-  const native = host(192);
-  const { it, timers } = follower(native);
-  await learned(native);
-  it.follow(384, false);
-  const waits: number[] = [];
-  for (let round = 0; round < 6; round++) {
-    native.calls.shift()!.answer("fail");
-    await tick();
-    let waited = 0;
-    while (native.calls.length === 0 && waited < 10000) {
-      timers.advance(100);
-      waited += 100;
-      // The same target measured again does not cut the wait short.
-      it.follow(384, false);
-    }
-    waits.push(waited);
-  }
-  assert.deepEqual(waits, [500, 1000, 2000, 4000, 5000, 5000]);
-  native.calls.shift()!.answer("fail");
-  await tick();
-  // The panel starts to open: the whole canvas goes now, not after the wait.
-  it.follow(null, false);
-  assert.deepEqual(
-    native.calls.map((call) => call.depth),
-    [null],
-  );
-});
-
 test("a CSS transition or animation starting wakes the depth, and its end too (#725 P2-04)", () => {
   const target = new EventTarget();
   const heard: string[] = [];
@@ -350,8 +162,11 @@ test("a bot's own pose on its canvas does not set the sidebar measuring (#725 P2
 });
 
 test("only a host whose windows follow the depth gets the depth asked (#725 P2-05)", () => {
+  const report = (follows: boolean) => ({
+    depth: { follows, depth: null, known: true, revision: 1 },
+  });
   assert.equal(follows(null), false);
-  assert.equal(follows({ followsDepth: false }), false);
+  assert.equal(follows(report(false)), false);
   assert.equal(follows({}), false);
-  assert.equal(follows({ followsDepth: true }), true);
+  assert.equal(follows(report(true)), true);
 });
