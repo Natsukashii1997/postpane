@@ -17,6 +17,8 @@ mod path_adapter;
 #[path = "log_files_unix.rs"]
 mod path_adapter;
 pub(super) use path_adapter::native_path;
+mod stamp;
+pub(super) use stamp::stamp;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FileStamp {
@@ -261,48 +263,6 @@ fn walk_root(
     }
 }
 
-pub(super) fn stamp(path: &Path, source: &'static str, metadata: &fs::Metadata) -> FileStamp {
-    let related = if source == "grok-bot" {
-        path.parent()
-            .map(|dir| super::grok_cache::path(dir, super::grok_cache::ACCOUNT_KEY))
-    } else if source == "antigravity" {
-        path.parent().and_then(Path::parent).map(|dir| {
-            dir.join("annotations")
-                .join(path.file_stem().unwrap_or_default())
-                .with_extension("pbtxt")
-        })
-    } else {
-        agent_hud_agents::transcript::kept_names::kept_name_file(path, source)
-    };
-    let related_meta = related.and_then(|p| fs::metadata(p).ok());
-    FileStamp {
-        source,
-        length: if super::source_db::accepts(path, source) {
-            metadata.len().saturating_add(
-                fs::metadata(format!("{}-wal", path.to_string_lossy()))
-                    .map(|m| m.len())
-                    .unwrap_or(0),
-            )
-        } else if source == "codex" && super::compressed::is_archive(path) {
-            super::compressed::text_length(path).unwrap_or(metadata.len())
-        } else {
-            metadata.len()
-        },
-        modified: metadata
-            .modified()
-            .ok()
-            .into_iter()
-            .chain(if super::source_db::accepts(path, source) {
-                fs::metadata(format!("{}-wal", path.to_string_lossy()))
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-            } else {
-                None
-            })
-            .chain(related_meta.and_then(|m| m.modified().ok()))
-            .max(),
-    }
-}
 fn accepts(path: &Path, roots: &[(PathBuf, &'static str)]) -> bool {
     roots
         .iter()
@@ -583,6 +543,29 @@ fn real_name(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opening a client's database read-only leaves an empty write-ahead log
+    /// beside it: no write, so no change, or every launch and every
+    /// reconcile reads the whole database again (#719, upstream `6f2d6ae6`).
+    /// A write-ahead log with writes in it is a change.
+    #[test]
+    fn an_empty_write_ahead_log_is_no_change_to_its_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(".hermes/state.db");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"db").unwrap();
+        let read = |path: &Path| {
+            let stamp = stamp(path, "hermes", &fs::metadata(path).unwrap());
+            (stamp.length, stamp.modified)
+        };
+        let before = read(&path);
+        std::thread::sleep(Duration::from_millis(30));
+        let wal = temp.path().join(".hermes/state.db-wal");
+        fs::write(&wal, b"").unwrap();
+        assert_eq!(read(&path), before, "an empty write-ahead log");
+        fs::write(&wal, b"writes").unwrap();
+        assert_ne!(read(&path), before, "a write-ahead log with writes");
+    }
 
     /// The stat-only look between passes reads no file and changes nothing:
     /// it says whether a held log no longer matches the listing.

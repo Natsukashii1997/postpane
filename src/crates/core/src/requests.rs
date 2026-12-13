@@ -10,6 +10,8 @@ use std::{
 };
 
 mod native_waiting;
+mod validate;
+use validate::validate_native_decision;
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -135,7 +137,10 @@ impl Requests {
             if state.dismissed.contains(&id) || state.pending.iter().any(|p| p.id == id) {
                 return None;
             }
-            let deadline_ms = held_until(now_ms, state.hold_ms);
+            // The client asks in its own window and keeps waiting there: the
+            // card leaves when its adapter settles it, not with the hooks'
+            // wait time (#719, upstream `5b651b16`).
+            let deadline_ms = i64::MAX;
             view["id"] = Value::String(id.clone());
             state.pending.push_back(Pending {
                 id: id.clone(),
@@ -273,9 +278,6 @@ impl Requests {
             while index < state.pending.len() {
                 if state.pending[index].deadline_ms <= now_ms {
                     let item = state.pending.remove(index).expect("pending index exists");
-                    if matches!(&item.content, Content::Native(_)) {
-                        state.dismissed.insert(item.id.clone());
-                    }
                     expired.push(item);
                 } else {
                     index += 1;
@@ -330,7 +332,9 @@ impl Requests {
             } else {
                 state.hold_ms = hold_ms;
                 for item in &mut state.pending {
-                    item.deadline_ms = held_until(item.created_ms, hold_ms);
+                    if matches!(item.content, Content::Hook(_)) {
+                        item.deadline_ms = held_until(item.created_ms, hold_ms);
+                    }
                 }
                 true
             }
@@ -353,6 +357,7 @@ impl Requests {
             .pending
             .iter()
             .map(|item| item.deadline_ms)
+            .filter(|&deadline| deadline != i64::MAX)
             .chain(deliveries)
             .min()
     }
@@ -539,83 +544,46 @@ impl Requests {
     }
 }
 
-fn validate_native_decision(view: &Value, decision: &Value) -> Result<(), String> {
-    let kind = decision
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or("Decision kind is required")?;
-    let request = view
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("permission");
-    let allowed = match kind {
-        "leave" => true,
-        "allow" | "deny" => request == "permission",
-        "always" => {
-            request == "permission"
-                && view.get("allowsAlways").and_then(Value::as_bool) == Some(true)
-        }
-        "answer" if request == "question" && view["answersQuestion"] != false => {
-            return validate_native_answers(view, decision)
-        }
-        "approve_plan" => {
-            request == "plan"
-                && view["answersPlan"] != false
-                && decision.get("acceptEdits").is_none_or(Value::is_boolean)
-        }
-        "keep_planning" => {
-            request == "plan"
-                && view["answersPlan"] != false
-                && decision.get("message").is_none_or(Value::is_string)
-        }
-        _ => false,
-    };
-    if allowed {
-        Ok(())
-    } else {
-        Err("This decision is not supported by this request".into())
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-fn validate_native_answers(view: &Value, decision: &Value) -> Result<(), String> {
-    let answers = decision["answers"]
-        .as_object()
-        .ok_or("Answers must be an object")?;
-    let questions = view["questions"]
-        .as_array()
-        .ok_or("This request has no questions")?;
-    for (key, answer) in answers {
-        let question = questions
-            .iter()
-            .find(|question| question["answerKey"] == *key)
-            .ok_or("Unknown answer key")?;
-        let answer = answer.as_object().ok_or("Answer must be an object")?;
-        let selected = match answer.get("selected") {
-            Some(value) => value
-                .as_array()
-                .ok_or("Selected options must be an array")?
-                .iter()
-                .map(|value| value.as_str().ok_or("Selected options must be strings"))
-                .collect::<Result<Vec<_>, _>>()?,
-            None => vec![],
-        };
-        let options = question["options"].as_array();
-        if selected.iter().any(|selected| {
-            !options
-                .is_some_and(|options| options.iter().any(|option| option["label"] == *selected))
-        }) {
-            return Err("Unknown question option".into());
-        }
-        if question["multiSelect"] != true && selected.len() > 1 {
-            return Err("This question allows one choice".into());
-        }
-        let custom = match answer.get("custom") {
-            None | Some(Value::Null) => "",
-            Some(value) => value.as_str().ok_or("Custom answer must be text")?,
-        };
-        if selected.is_empty() && custom.trim().is_empty() {
-            return Err("Answer cannot be empty".into());
-        }
+    /// Codex Desktop, Antigravity and DeepSeek ask in their own window and
+    /// keep waiting there: the card outlasts the wait time and leaves when
+    /// its adapter settles it (#719, upstream `5b651b16`). A hook's card
+    /// still leaves when the wait runs out.
+    #[test]
+    fn a_card_asked_in_the_clients_own_window_stays_until_its_adapter_settles_it() {
+        let requests = Requests::default();
+        requests.set_hold_ms(60_000);
+        let view = json!({"source":"codex","sessionId":"t","kind":"permission"});
+        let ticket = requests.register_native("q".into(), view, 0).unwrap();
+        let day = 24 * 3_600_000;
+        requests.expire(day);
+        assert_eq!(requests.views(day).len(), 1, "still asked after a day");
+        assert!(ticket.response.try_recv().is_err());
+        assert_eq!(requests.next_deadline(), None, "no wake for it");
+        requests.set_hold_ms(120_000);
+        requests.expire(day);
+        assert_eq!(requests.views(day).len(), 1, "a new wait time is for hooks");
+        requests.settle_native("q");
+        assert!(requests.views(day).is_empty());
     }
-    Ok(())
+
+    #[test]
+    fn a_hooks_card_still_leaves_when_the_wait_runs_out() {
+        let requests = Requests::default();
+        requests.set_hold_ms(60_000);
+        let request: Request = serde_json::from_value(json!({
+            "source":"claude","sessionId":"s","kind":"permission",
+            "requiresUserReviewer":false,"summary":"ls","suggestions":[],"questions":[]
+        }))
+        .unwrap();
+        let ticket = requests.register(request, 0);
+        assert_eq!(requests.next_deadline(), Some(60_000));
+        requests.expire(60_000);
+        assert!(requests.views(60_000).is_empty());
+        assert_eq!(ticket.response.try_recv().unwrap(), None);
+    }
 }
