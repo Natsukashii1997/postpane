@@ -51,6 +51,9 @@ type FollowerOptions = {
  * P1-01). One request is on its way at a time; a failure is tried again
  * after a wait that doubles up to `retryMaxMs`, `retryLimit` times, unless the
  * target changed meanwhile, which goes at once (#725 P2-07). */
+/** The page's live follower: the one started last and not stopped. */
+let live: DepthFollower | null = null;
+
 export class DepthFollower {
   /** Where the host last said the window is; undefined while not known. */
   actual: number | null | undefined;
@@ -72,14 +75,19 @@ export class DepthFollower {
     this.options = options;
   }
 
-  /** Claims the window; a claim that fails is tried again. */
+  /** Claims the window; a claim that fails is tried again. This instance
+   * is the page's live one until it stops or a newer one starts. */
   start(wait = this.options.retryMs) {
     if (this.inert()) return;
+    live = this;
+    this.epoch = null;
+    this.target = undefined;
     this.options.request(null, null).then(
       (reply) => {
+        if (this.inert()) return;
         this.epoch = reply.epoch;
-        this.heard(reply);
-        if (this.last) this.follow(this.last.depth, this.last.settled);
+        this.heard(reply, true);
+        this.refollow();
       },
       () => {
         if (this.inert()) return;
@@ -95,27 +103,47 @@ export class DepthFollower {
    * newer report re-decides what was measured last: the host may have
    * placed the window on its own (#725 P2-08). */
   hostSaid(report: DepthReport) {
-    if (!this.heard(report)) return;
+    if (!this.heard(report, false)) return;
     // The host moved the window: what was wanted before is compared anew,
     // and a target that kept failing may be tried again.
     if (!this.sending) this.target = undefined;
     if (this.failed && this.retry === null) this.failed = null;
-    if (this.last) this.follow(this.last.depth, this.last.settled);
+    this.refollow();
   }
 
-  /** Takes a report unless it is older than one already taken. */
-  private heard(report: DepthReport): boolean {
-    if (report.revision <= this.revision) return false;
+  /** Takes a report unless it is older than one already taken. The host's
+   * answer to this page's own request is taken at the same revision too:
+   * the host moves the revision at every change of what it knows, so the
+   * same revision means the same window, and it restores what a failure
+   * made this page unsure of (#725 P1-03). */
+  private heard(report: DepthReport, answer: boolean): boolean {
+    const older = answer
+      ? report.revision < this.revision
+      : report.revision <= this.revision;
+    if (older) return false;
     this.revision = report.revision;
     this.actual = report.known ? report.depth : undefined;
     return true;
+  }
+
+  /** Decides again on what was measured last, as if just measured: a
+   * narrower depth waits for the sidebar to be still again (#725 P2-05). */
+  private refollow() {
+    if (this.last) this.follow(this.last.depth, false);
   }
 
   /** What the sidebar measured now; `settled` once it was still long enough. */
   follow(depth: number | null, settled: boolean) {
     this.last = { depth, settled };
     if (this.inert() || this.epoch === null) return;
-    const current = this.target !== undefined ? this.target : this.actual;
+    // Not knowing where the window is, a target asked for before says
+    // nothing about it: it may have failed half way (#725 P2-05).
+    const current =
+      this.actual === undefined
+        ? undefined
+        : this.target !== undefined
+          ? this.target
+          : this.actual;
     if (current === undefined && depth !== null && !settled) {
       // Not knowing where the window is: whole now, narrower once still.
       this.aim(null);
@@ -133,6 +161,7 @@ export class DepthFollower {
   }
 
   stop() {
+    if (live === this) live = null;
     this.stopped = true;
     this.clearShrink();
     this.clearRetry();
@@ -186,11 +215,15 @@ export class DepthFollower {
       (reply) => {
         this.sending = false;
         if (!reply.accepted) {
+          // Another claim came after this instance's. The page's live
+          // instance claims again: the late claim was of one already gone
+          // (#725 P1-01). Any other instance stops for good.
+          if (live === this) return this.start();
           this.superseded = true;
           this.stop();
           return;
         }
-        this.heard(reply);
+        this.heard(reply, true);
         if (reply.known && reply.depth === depth) this.failed = null;
         else this.failedAt(depth);
         this.pump();

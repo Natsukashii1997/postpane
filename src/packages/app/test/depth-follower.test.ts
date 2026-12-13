@@ -25,14 +25,17 @@ function clock() {
 
 /** A host as the real one keeps it: the page instance that claimed the
  * window last, the depth the window was read back at, and a revision that
- * moves at every read-back. Each request waits until the test answers it:
- * placed, refused, or placed somewhere it could not confirm. */
+ * moves at every change of what is known. Each request waits until the test
+ * answers it: placed; "fail", the placement failed half way (unknown);
+ * "refuse", refused before anything moved; "unsure", placed somewhere it
+ * could not confirm. A request for where the window already is answers at
+ * once, the revision unmoved, as the real host's same-depth shortcut does. */
 function host(depth: number | null, known = true) {
   const state = { epoch: 0, revision: 1, depth, known };
   const calls: {
     depth: number | null;
     epoch: number | null;
-    answer: (how?: "fail" | "unsure") => void;
+    answer: (how?: "fail" | "refuse" | "unsure") => void;
   }[] = [];
   const reply = (epoch: number, accepted: boolean): DepthReply => ({
     epoch,
@@ -50,12 +53,16 @@ function host(depth: number | null, known = true) {
           depth,
           epoch,
           answer: (how) => {
+            if (how === "refuse") return reject(new Error("refused"));
             if (how === "fail") {
               state.known = false;
-              return reject(new Error("refused"));
+              state.revision++;
+              return reject(new Error("failed"));
             }
             if (epoch === null) return resolve(reply(++state.epoch, true));
             if (epoch !== state.epoch) return resolve(reply(epoch, false));
+            if (state.known && state.depth === depth)
+              return resolve(reply(epoch, true));
             state.revision++;
             state.depth = depth;
             state.known = how !== "unsure";
@@ -228,7 +235,7 @@ test("same target refused again and again waits 0.5, 1, 2, 4 then 5 s (#725 P2-0
   const native = host(192);
   const { it, timers } = follower(native);
   await claimed(native);
-  it.follow(384, false);
+  it.follow(null, false);
   const waits: number[] = [];
   for (let round = 0; round < 5; round++) {
     native.calls.shift()!.answer("fail");
@@ -237,9 +244,98 @@ test("same target refused again and again waits 0.5, 1, 2, 4 then 5 s (#725 P2-0
     while (native.calls.length === 0 && waited < 10000) {
       timers.advance(100);
       waited += 100;
-      it.follow(384, false);
+      // The same target measured again does not cut the wait short.
+      it.follow(null, false);
     }
     waits.push(waited);
   }
   assert.deepEqual(waits, [500, 1000, 2000, 4000, 5000]);
+});
+
+test("a claim of a page instance already gone, arriving after the live one's, does not leave the window to nobody (#725 P1-01)", async () => {
+  const native = host(null);
+  const gone = follower(native);
+  const lateClaim = native.calls.shift()!;
+  gone.it.stop();
+  const live = follower(native);
+  // The live instance's claim reaches the host first, the gone one's after.
+  native.calls.shift()!.answer();
+  await tick();
+  lateClaim.answer();
+  await tick();
+  live.it.follow(192, true);
+  native.calls.shift()!.answer();
+  await tick();
+  // Refused, the live instance claims again; the gone one never does.
+  const again = native.calls.shift()!;
+  assert.equal(again.epoch, null);
+  again.answer();
+  await tick();
+  // Claimed anew, it decides afresh: narrower, so once still.
+  live.timers.advance(900);
+  const write = native.calls.shift()!;
+  assert.equal(write.depth, 192);
+  write.answer();
+  await tick();
+  assert.equal(native.state.depth, 192);
+  assert.equal(live.it.superseded, false);
+});
+
+test("the host confirming a depth already there, revision unmoved, ends the requests (#725 P1-03)", async () => {
+  const native = host(null);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(192, true);
+  native.calls.shift()!.answer("refuse");
+  await tick();
+  assert.equal(it.actual, undefined);
+  // The pointer comes back: whole, which the window still is.
+  it.follow(null, false);
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, null);
+  timers.advance(60000);
+  await tick();
+  assert.equal(native.calls.length, 0, "nothing more to send");
+});
+
+test("after a failed placement a new narrower measure is not taken as wider: whole first (#725 P2-05)", async () => {
+  const native = host(null);
+  const { it, timers, measured } = follower(native);
+  await claimed(native);
+  it.follow(192, true);
+  native.calls.shift()!.answer("fail");
+  await tick();
+  measured.depth = 288;
+  it.follow(288, false);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  timers.advance(899);
+  assert.equal(native.calls.length, 0);
+  timers.advance(1);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [288],
+  );
+});
+
+test("a host report re-decides from scratch: a narrower depth waits 0.9 s again (#725 P2-05)", async () => {
+  const native = host(null);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(192, true);
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, 192);
+  it.hostSaid({ depth: null, known: true, revision: 50 });
+  assert.equal(native.calls.length, 0, "not at once");
+  timers.advance(900);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [192],
+  );
 });

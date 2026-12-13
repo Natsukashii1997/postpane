@@ -6,8 +6,8 @@
 use std::sync::PoisonError;
 
 use super::{
-    configure, host, owner_for_window, resolve_display, HudState, HudWindows, InteractiveRegion,
-    Shared,
+    configure, emit_geometry, host, owner_for_window, resolve_display, HudState, HudWindows,
+    InteractiveRegion, LogicalRect, Shared,
 };
 
 mod model;
@@ -57,9 +57,16 @@ pub async fn hud_set_depth(
                 display = resolve_display(&app, &config)?;
             }
             state.depth.asking = true;
+            let before = state.geometry.as_ref().map(|geometry| geometry.canvas);
             let placed = configure(&app, config, &mut state, &shared, display, false);
             state.depth.asking = false;
             placed?;
+            // A display measured anew may have changed the canvas: the page
+            // lays out on the new one (#725 P2-12).
+            let after = state.geometry.as_ref().map(|geometry| geometry.canvas);
+            if let Some(geometry) = state.geometry.as_ref().filter(|_| moved(before, after)) {
+                emit_geometry(&app, geometry);
+            }
         }
         let answer = state.depth.state(epoch, true);
         drop(state);
@@ -81,7 +88,21 @@ pub(super) fn grow_for_drag(
         return Ok(());
     };
     let (config, display) = (drag.config.clone(), drag.display.clone());
-    configure(app, config, state, owner, display, true).map(|_| ())
+    configure(app, config, state, owner, display, true)?;
+    state.depth.grown()
+}
+
+/// Whether the canvas moved or changed size between two geometries.
+fn moved(before: Option<LogicalRect>, after: Option<LogicalRect>) -> bool {
+    match (before, after) {
+        (Some(a), Some(b)) => {
+            (a.x - b.x).abs() > 0.5
+                || (a.y - b.y).abs() > 0.5
+                || (a.width - b.width).abs() > 0.5
+                || (a.height - b.height).abs() > 0.5
+        }
+        (a, b) => a.is_some() != b.is_some(),
+    }
 }
 
 /// The page's size in points: the whole canvas, which a shallow window shows
@@ -134,4 +155,28 @@ pub(super) fn window_regions(state: &HudState) -> Vec<InteractiveRegion> {
             ..*region
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> LogicalRect {
+        LogicalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_canvas_measured_anew_at_another_size_is_sent_to_the_page() {
+        // #725 P2-12: a display measured again at a new scale changes the
+        // canvas; the page must lay out on the new one.
+        let before = Some(rect(530.0, 0.0, 940.0, 956.0));
+        assert!(!moved(before, Some(rect(530.0, 0.0, 940.0, 956.0))));
+        assert!(moved(before, Some(rect(530.0, 0.0, 940.0, 800.0))));
+        assert!(moved(None, Some(rect(530.0, 0.0, 940.0, 956.0))));
+    }
 }

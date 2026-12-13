@@ -106,9 +106,11 @@ impl Depth {
     }
 
     /// The window is about to move on `display`: until it is read back,
-    /// nothing is known.
+    /// nothing is known, and a page reading the window now learns that, at a
+    /// new revision (#725 P2-05).
     pub(in crate::hud) fn placing(&mut self, display: Option<&Display>) {
         self.applied = Applied::Unknown;
+        self.revision += 1;
         if let Some(display) = display {
             self.display = Some(display.clone());
         }
@@ -159,6 +161,15 @@ impl Depth {
             placed.x - f64::from(canvas.x) / scale,
             placed.y - f64::from(canvas.y) / scale,
         );
+    }
+
+    /// Whether a drag may go on: its window was read back whole (#725 P2-11).
+    pub(in crate::hud) fn grown(&self) -> Result<(), String> {
+        if self.whole {
+            Ok(())
+        } else {
+            Err("The HUD window did not grow to its whole canvas for the drag".into())
+        }
     }
 
     /// A page instance takes the window over: every earlier one's requests,
@@ -489,5 +500,39 @@ mod tests {
         // #725 P2-03: a 192-point window at x 1278 shows a canvas from 530.
         assert_eq!(from_window((1278.0, 0.0), (748.0, 0.0)), (530.0, 0.0));
         assert_eq!(from_window((530.0, 0.0), (0.0, 0.0)), (530.0, 0.0));
+    }
+
+    #[test]
+    fn a_placement_under_way_is_reported_unknown_with_a_new_revision() {
+        // #725 P2-05: a placement that fails half way leaves the window
+        // unknown; a page must not mistake that for the last known depth.
+        let mut depth = Depth::default();
+        placed(&mut depth, Edge::Right);
+        let known = depth.report(true);
+        depth.placing(None);
+        let unknown = depth.report(true);
+        assert!(!unknown.known);
+        assert!(unknown.revision > known.revision);
+    }
+
+    #[test]
+    fn a_drag_goes_on_only_once_the_window_was_read_back_whole() {
+        // #725 P2-11: AppKit leaving the window 192 points wide must not let
+        // a drag preview where the window is not.
+        let mut depth = Depth::default();
+        placed(&mut depth, Edge::Right);
+        let plan = depth.plan(CANVAS, 2.0, Edge::Right, (true, true));
+        let narrow = LogicalRect {
+            x: 1278.0,
+            y: 0.0,
+            width: 192.0,
+            height: 956.0,
+        };
+        depth.placing(None);
+        depth.placed(&plan, narrow, CANVAS, 2.0, Edge::Right);
+        assert!(depth.grown().is_err());
+        depth.placing(None);
+        depth.placed(&plan, logical(plan.frame), CANVAS, 2.0, Edge::Right);
+        assert!(depth.grown().is_ok());
     }
 }
