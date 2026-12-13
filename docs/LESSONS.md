@@ -879,6 +879,6 @@
 
 - 现象：#693 第三次合盖实测，醒来后插件重新加载了页面再读，得到 `changed`（缺 `composer`、`turns`）。驿窗要连续两次才停，这次只出现一次，没误报，但收信晚了约 2 分钟；回答再长一点就会被误停成「页面改版」。
 - 根因：Chrome 窗口是最小化的。`drawnInFront` 只把标签页切成窗口里的当前页，不还原窗口（不打扰常浩），页面仍然没显示，ChatGPT 什么都不画。`outcomeOf` 只要有缺项、又是「要重新加载才作数」的回答，就报 `changed`，分不出「改版了」和「没画出来」。L-96 是同一类：后台标签页可能不画输入框。
-- 正确做法：拿「找不到某个元素」推断「页面改版」之前，先排除「页面没显示、根本没画」：让页面把 `document.visibilityState` 一起报回来，没显示、一条对话都没画的不判改版，只当没加载好，照常重读。
+- 正确做法：拿「找不到某个元素」推断「页面改版」之前，先排除「页面没显示、根本没画」：让页面把 `document.visibilityState` 一起报回来，没显示、最新一轮又没确认答完或在写（`loaded: false`）的不判改版，只当没加载好，照常重读。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-13-693-lid-sleep-3/`（`turns.txt` 12:09:06 那行 `minimized: true`、`fronted: true`、`changed`；`shadow.jsonl` 显示服务端 12:08:45 已写完）；#693、#717 评论。
 - 升级：〔机检〕已升级（2026-12-13，#717）：`background.test.mjs`「loaded again and drawing nothing in a window not shown, the page is not told as changed」、`content.test.mjs`「asked to read again, a page not shown says so with what it lacks」，进必经检查 `check`。
