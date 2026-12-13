@@ -47,6 +47,18 @@ async function open(before = () => {}) {
 const turns = (page) =>
   page.evaluate(() => window.told.filter((m) => m.type === "turn"));
 
+/** The turns `page` told once `ready` holds of them, waited for up to `ms`:
+ * on a slow machine the page may take longer to get to the end and tell. */
+async function turnsWhen(page, ready, ms = 10000) {
+  const until = Date.now() + ms;
+  let told = await turns(page);
+  while (!ready(told) && Date.now() < until) {
+    await page.waitForTimeout(100);
+    told = await turns(page);
+  }
+  return told;
+}
+
 test("a reply streamed without pause is reported once when it ends", async () => {
   const page = await open();
   await page.evaluate(async () => {
@@ -1460,14 +1472,23 @@ test("an answer ending while the page is scrolled up is not told as an older tur
     slot.type = "button";
     slot.setAttribute("aria-label", "停止");
     await new Promise((r) => setTimeout(r, 900));
+    // The page drops the first two clicks to its end, as a slow one does
+    // (#710 review: the check of #704 failed so).
+    window.dropped = 2;
     // Changhao scrolls up to read while it is written.
     new Function(`(${scrolledUp})()`)();
     await new Promise((r) => setTimeout(r, 900));
     slot.type = "submit";
     slot.setAttribute("aria-label", "发送");
   }, scrolledUp.toString());
-  await page.waitForTimeout(2500);
-  const done = (await turns(page)).filter((m) => m.phase === "complete");
+  // The page goes to the end (a click each second) before it tells: waited
+  // for, not a fixed time (the check of #704 failed at 2.5 s).
+  const complete = (told) => told.filter((m) => m.phase === "complete");
+  const first = await turnsWhen(page, (t) => complete(t).length > 0);
+  assert.ok(complete(first).length > 0, "no answer told within 10 s");
+  // A moment more: an answer told twice would show by now (#710 review).
+  await page.waitForTimeout(1000);
+  const done = complete(await turns(page));
   assert.deepEqual(
     done.map((m) => m.messageId),
     ["m9"],
