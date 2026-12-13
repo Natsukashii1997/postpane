@@ -2,6 +2,19 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 最小化窗口里重新加载、没画出来的 ChatGPT 页面不再记成「页面改版」（#717）；#693 第三次合盖实测通过（2026-12-13，Claude，常浩 2026-12-13 在工作台会话亲手回「插件已重新加载，现在测」「已经叫醒了」「把 #717 也修了」；PR #718 已合并 `13ff520`，已从 main 装机回读；插件 0.2.28 待常浩重新加载）
+
+- 时间：开工 `2026-12-13 12:03`。来由：#693 第三次合盖实测，醒来后的一次重读被记成 `changed`，差一次就误停。
+- #693 第三次实测（插件 0.2.26）：12:04:21 开写 300 条长回答（接力 `h1a26d92b45101`），12:04:33 `pmset sleepnow`，12:04:38 睡下，12:04:40、12:04:53 两次后台短暂唤醒（各约 10 秒），12:05:03 起深睡 220 秒，12:08:43 常浩按电源键叫醒。第一次短暂唤醒时影子读取看到这条回答 `in_progress`、317 字，证明睡下时确实写到一半。三点都过：没收半截（12:10:48 收下完整 11792 字、300 条齐全，没多发补格式）；醒来先重新加载再读（12:09:06 `reloaded: true`）；没误报「页面改版」。#693 已关单。险情：12:09:06 那次重读 `changed`（缺 `composer`、`turns`，`minimized: true`），服务端 12:08:45 已写完，收信晚约 2 分钟，开 #717。证据 `evidence/2026-12-13-693-lid-sleep-3/`。
+- 原因：Chrome 窗口最小化，重新加载的页面不画；`drawnInFront` 只把标签页设成窗口当前页、不还原窗口，仍不显示；`outcomeOf` 有缺项就判 `changed`，分不出改版和没画。
+- 改了什么：`content.js` 重读回答在体检有缺项、页面没显示（`document.visibilityState` 为 `hidden`）时带 `away: true`；`background.js` `outcomeOf` 在判 `changed` 前，最新一轮既没确认答完也没确认在写（`loaded: false`）又带 `away` 的报 `unloaded`（照常退避重读，不进「页面改版」连续计数），`missing` 照样带回。页面显示着仍缺，或最新一轮已答完或在写只缺别的，照旧 `changed`。插件 0.2.26 → 0.2.28（#713 占 0.2.27）。`docs/chatgpt-channel.md`（`reread` 一格、页面体检一条）、`docs/接力异常全表.md` 第 56 条、`docs/LESSONS.md` L-108。
+- 审查：ChatGPT 审查链 `r1a26dbc9c6302`。第 1 轮「证据不足暂停」，只因当时 CI 没跑完；PP717-P2-01 缺「没显示 → 切前台显示出来仍缺 → `changed`」的转换测试、注释不准，已补测试改注释。第 2 轮通过（受审 `03f1e51a`，未决 P0 0、P1 0）；PP717-P2-02 文档把 `loaded: false` 写成「一条对话都没画出来」，合并前已改（`0b30dd54`）。
+- 测试：新增 `background.test.mjs`「loaded again and drawing nothing in a window not shown, the page is not told as changed」（四种情形）、`content.test.mjs`「asked to read again, a page not shown says so with what it lacks」，修前两条都挂（`red.txt`）。没动原有测试。`pnpm run check` 退出 0；`pnpm test` 6 套失败 0 套（Chrome 插件 317 条通过）；第 1 轮后插件全套 614 条通过；`node --test tests/*.test.mjs` 90 条通过；CI run 49071581510 success。证据 `evidence/2026-12-13-717-minimized-undrawn/`。
+- 验证：替身通过（插件测试）。真实环境要常浩把插件重新加载到 0.2.28；合盖复测要他再开口。
+- 截图：无界面改动。
+- 发布与回读：2026-12-13 13:38 合并执行器按策略合并（记录 `m-20261213133858-064ef1`）→ `13ff520c`，主目录已拉齐；合并前 main 上插件 0.2.26，#713 还开着（0.2.27），已通知 #713 的会话并在 #713 留言改 0.2.29。13:40 从 `13ff520c` 打包，`install.sh 717-minimized-undrawn`：装前 `40857e1c9532` 已备份，产物 = 已装 = `c22ca584b70a`，签名一致，冒烟侧栏在动，装前装后差 0.68%（落在小人和计数签上）。13:40:16 日志「插件 0.2.26，驿窗按 0.2.28 打包」，等常浩重新加载。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-13-717-minimized-undrawn/PostPane-40857e1c9532.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 本轮新坑：L-108。
+
 ## 「写作」块的回答只读正文，不读块头和追问建议，认不出就不读；核实送达时页面不肯重新加载也带回原因（#706、#705）（2026-12-13，Claude，常浩 2026-12-12 回「先修再测」；PR #707 已合并 `2015ae2e`，已从 main 装机回读；插件 0.2.26 待常浩重新加载）
 
 - 时间：开工 `2026-12-12 23:16`。来由：#693 第二次合盖实测收下的回信，开头多了「写作」，末尾四行后面多了三条追问建议，驿窗因此多发了一次补格式；#703 审查 PP702-P2-02 转来的 #705 一起做，省一次插件重新加载。
