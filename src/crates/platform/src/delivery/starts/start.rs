@@ -136,7 +136,23 @@ impl SessionStarts {
                 }
             }
         }
-        settle(&self.receipts, receipt)
+        saved(receipt.clone(), settle(&self.receipts, receipt))
+    }
+}
+
+/// What a start says once its outcome was to be saved. A session that may
+/// already have started stays uncertain when its outcome could not be saved:
+/// told as refused, it could be started twice (#721 review P2-06).
+pub(super) fn saved(receipt: StartReceipt, result: Result<StartReceipt>) -> Result<StartReceipt> {
+    match result {
+        Err(error) if receipt.state != "rejected" => Ok(StartReceipt {
+            state: "uncertain".into(),
+            reason: Some(format!(
+                "The start's outcome could not be saved ({error}); the session may have started"
+            )),
+            ..receipt
+        }),
+        other => other,
     }
 }
 

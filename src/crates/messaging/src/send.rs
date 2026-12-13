@@ -21,10 +21,10 @@ impl Messaging {
             .and_then(|parent| self.journal.find(parent))
             .cloned();
         if let Some(parent) = reply_to {
-            if replied
-                .as_ref()
-                .is_none_or(|message| !same_session(&message.to.session_id, &caller.session_id))
-            {
+            if replied.as_ref().is_none_or(|message| {
+                message.to.client != caller.client
+                    || !same_session(&message.to.session_id, &caller.session_id)
+            }) {
                 return Ok(refused(&words::unknown_reply(zh, parent)));
             }
         }
@@ -70,7 +70,6 @@ impl Messaging {
             }
             held = Some(held::held_reason(zh, &reason));
         }
-        let (plans, leaving) = self.plan_replaces(&replaces, caller, to);
         let (chain, count) = self.next_pass(caller, host, replied.as_ref());
         let left = chain
             .as_deref()
@@ -81,16 +80,62 @@ impl Messaging {
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client, &leaving);
-        if let Some(cap) = self.review_cap_reached(round) {
-            (self.fly)(flight(&sender, &recipient, from_left, false, true));
-            return Ok(refused(&words::review_limit(zh, cap)));
-        }
         let id = message_id();
-        let replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
         let form = self.form();
         let from = sender.clone();
         let delivered = words::compose(zh, form, &from, client, &id, reply_to, text);
+        let request = SendRequest {
+            provider: provider(client),
+            session_id: to.into(),
+            request_id: id.clone(),
+            text: delivered.clone(),
+            form,
+            operation: Operation::Enqueue,
+            expected_turn_id: None,
+        };
+        // Words the client would refuse are refused now, before anything is
+        // taken back for them (#721 review P1-02). A held message's session
+        // is away, which is why it is held.
+        match self.clients.check(&request) {
+            Err(delivery::Failure::Unavailable(_)) if held.is_some() => {}
+            Err(error) => {
+                (self.fly)(flight(&sender, &recipient, from_left, false, true));
+                return Ok(refused(&plain(&error.to_string())));
+            }
+            Ok(()) => {}
+        }
+        let (plans, certain, hopeful) = self.plan_replaces(
+            &replaces,
+            (&caller.client, &caller.session_id),
+            (client, to),
+        );
+        let mut round = self.review_round(chain.as_deref(), &left, caller, client, &certain);
+        let mut replaced = None;
+        if self.review_cap_reached(round).is_some() {
+            let all = certain.union(&hopeful).cloned().collect();
+            let hope = self.review_round(chain.as_deref(), &left, caller, client, &all);
+            if hopeful.is_empty() || self.review_cap_reached(hope).is_some() {
+                (self.fly)(flight(&sender, &recipient, from_left, false, true));
+                let cap = self.review_cap_reached(round).unwrap_or_default();
+                let mut answer = refused(&words::review_limit(zh, cap));
+                if !replaces.is_empty() {
+                    answer["replaced"] = Self::untouched(&plans, zh);
+                }
+                return Ok(answer);
+            }
+            // Only a withdrawal its plugin confirmed frees the round it held.
+            let (rows, freed) = self.take_back(plans, &id, zh);
+            round = self.review_round(chain.as_deref(), &left, caller, client, &freed);
+            if let Some(cap) = self.review_cap_reached(round) {
+                (self.fly)(flight(&sender, &recipient, from_left, false, true));
+                let mut answer = refused(&words::review_limit(zh, cap));
+                answer["replaced"] = rows;
+                return Ok(answer);
+            }
+            replaced = Some(rows);
+        } else if !replaces.is_empty() {
+            replaced = Some(self.take_back(plans, &id, zh).0);
+        }
         if let Some(reason) = held {
             let message = Message {
                 id: id.clone(),
@@ -110,8 +155,10 @@ impl Messaging {
                 turn: None,
                 answered: false,
                 replied_by: None,
+                held: true,
             };
-            self.hold(message, delivered);
+            let prompt = transcript::current_prompt(host, caller);
+            self.hold(message, delivered, prompt);
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(
                 json!({"id":id,"state":"held","delivered":false,"reason":reason,"pass":count,"round":round,"replaced":replaced}),
@@ -123,16 +170,7 @@ impl Messaging {
             Some(_) => None,
             None => transcript::end(host.query, to),
         };
-        let provider = provider(client);
-        let receipt = self.clients.send(SendRequest {
-            provider,
-            session_id: to.into(),
-            request_id: id.clone(),
-            text: delivered.clone(),
-            form,
-            operation: Operation::Enqueue,
-            expected_turn_id: None,
-        });
+        let receipt = self.clients.send(request);
         if let Ok(receipt) = &receipt {
             self.clients.delivered(receipt, &caller.surface(), now);
         }
@@ -161,20 +199,15 @@ impl Messaging {
             turn: None,
             answered: false,
             replied_by: None,
+            held: false,
         };
+        self.journal.add(message);
         // A reply that went back to its parent's sender settles the parent:
         // get_message says it was replied to, and this reply's plane is the
         // one back, so the end of the turn that sent it throws no second.
         if state != "refused" {
-            if let Some(parent) = replied
-                .filter(|parent| same_session(&parent.from.session_id, to))
-                .and_then(|parent| self.journal.messages_mut().find(|m| m.id == parent.id))
-            {
-                parent.answered = true;
-                parent.replied_by.get_or_insert_with(|| id.clone());
-            }
+            self.settle_parent(reply_to, client, to, &id);
         }
-        self.journal.add(message);
         (self.fly)(flight(
             &sender,
             &recipient,

@@ -109,10 +109,12 @@ impl AgentMessages {
     pub(crate) fn call(&self, params: &Value) -> Result<Value, String> {
         let snapshot = self.snapshot()?;
         let query = self.query();
+        let fresh = || self.snapshot().ok().map(|now| now["settings"].clone());
         let host = Host {
             snapshot: &snapshot,
             query: &query,
             conversations: self.conversations.as_deref(),
+            settings: Some(&fresh),
         };
         self.messaging
             .lock()
@@ -133,21 +135,26 @@ impl AgentMessages {
         let Ok(snapshot) = self.snapshot() else {
             return;
         };
-        if !Preferences::read(&snapshot["settings"]).enabled {
-            return;
-        }
+        let enabled = Preferences::read(&snapshot["settings"]).enabled;
         let mut messaging = self
             .messaging
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Turned off: what is held never goes, even if turned on again (#721).
+        if !enabled {
+            messaging.let_held_go(&snapshot);
+            return;
+        }
         if !messaging.waiting() {
             return;
         }
         let query = self.query();
+        let fresh = || self.snapshot().ok().map(|now| now["settings"].clone());
         let host = Host {
             snapshot: &snapshot,
             query: &query,
             conversations: self.conversations.as_deref(),
+            settings: Some(&fresh),
         };
         messaging.maintain(&host, chrono::Utc::now().timestamp_millis());
     }

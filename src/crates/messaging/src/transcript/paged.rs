@@ -274,6 +274,7 @@ mod tests {
             snapshot: &snapshot,
             query: &query,
             conversations: None,
+            settings: None,
         };
         let mut message: Message = serde_json::from_value(json!({
             "id": "m-1", "kind": "send", "chain": "m-1", "count": 1,

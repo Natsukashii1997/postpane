@@ -124,6 +124,7 @@ impl Messaging {
             turn: None,
             answered: false,
             replied_by: None,
+            held: false,
         });
         let newcomer = Party {
             session_id: session.clone().unwrap_or_default(),

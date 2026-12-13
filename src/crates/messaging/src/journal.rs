@@ -66,6 +66,11 @@ pub struct Message {
     /// that message's id, never its words.
     #[serde(default)]
     pub replied_by: Option<String>,
+    /// Never handed to any client: held for a session that could not be
+    /// reached, and expired or taken back before it went (#721). Such a
+    /// message has no receipt nor answer to look for, and holds no round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -118,7 +123,7 @@ impl Journal {
         self.messages.iter().rev().filter(move |message| {
             message.to.client == client
                 && super::same_session(&message.to.session_id, session)
-                && !unsent(&message.state)
+                && !unsent(message)
         })
     }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
@@ -133,7 +138,7 @@ impl Journal {
     ) -> u32 {
         let rounds = self.messages.iter().filter(|message| {
             message.chain == chain
-                && !unsent(&message.state)
+                && !unsent(message)
                 && !leaving.contains(&message.id)
                 && message.to.client != message.from.client
                 && super::same_session(&message.from.session_id, asker)
@@ -144,12 +149,18 @@ impl Journal {
     /// for its session to come back (#721).
     pub fn pending(&self) -> bool {
         self.messages.iter().any(|message| {
-            !message.answered
-                && !matches!(
-                    message.state.as_str(),
-                    "refused" | "expired" | "uncertain" | "withdrawn"
-                )
+            message.state == "held"
+                || !message.answered
+                    && !message.held
+                    && !matches!(
+                        message.state.as_str(),
+                        "refused" | "expired" | "uncertain" | "withdrawn"
+                    )
         })
+    }
+    /// Whether any message is still held for its session's return.
+    pub fn pending_held(&self) -> bool {
+        self.messages.iter().any(|message| message.state == "held")
     }
     /// The ids of replies: messages that went back to the sender of the
     /// message they answer (send_message with reply_to).
@@ -162,7 +173,8 @@ impl Journal {
                     .as_deref()
                     .and_then(|parent| self.find(parent))
                     .is_some_and(|parent| {
-                        super::same_session(&parent.from.session_id, &message.to.session_id)
+                        parent.from.client == message.to.client
+                            && super::same_session(&parent.from.session_id, &message.to.session_id)
                     })
             })
             .map(|message| message.id.clone())
@@ -182,6 +194,6 @@ impl Journal {
 
 /// A message that never went in: refused, held for a session that could not
 /// be reached, or taken back by a replacement (#721).
-pub fn unsent(state: &str) -> bool {
-    matches!(state, "refused" | "held" | "withdrawn")
+pub fn unsent(message: &Message) -> bool {
+    message.held || matches!(message.state.as_str(), "refused" | "held" | "withdrawn")
 }

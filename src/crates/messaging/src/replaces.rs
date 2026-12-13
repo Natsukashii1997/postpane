@@ -3,15 +3,17 @@
 //! before the new one goes, where it has not gone in yet. Only Agent HUD's
 //! Claude Code and DeepSeek Harness plugins can take one back (their
 //! folders), and a held message is only Agent HUD's to drop; what Codex or
-//! Antigravity accepted stays in that client's queue.
+//! Antigravity accepted stays in that client's queue. A message is taken
+//! back only once its plugin says so: a withdrawal left beside it and not
+//! confirmed within a few seconds is unknown, and keeps its round.
 use super::*;
 use std::collections::BTreeSet;
 
 /// The most earlier messages one send may replace.
 pub(crate) const MOST: usize = 20;
 
-/// What became of a message a replacement named, as the answer says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a message a replacement named is taken back.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     /// Not the caller's, not to this session, or no such message.
     Unknown,
@@ -19,8 +21,8 @@ pub(crate) enum Plan {
     Held,
     /// Waiting in a plugin's folder: a withdrawal is left beside it.
     Folder,
-    /// Already went in, or refused, or the client has it: told as it stands.
-    Stands,
+    /// Cannot be taken back: told as it stands now.
+    Stands(&'static str, Option<String>),
 }
 
 /// The ids in `replaces`, or why the call is refused.
@@ -28,7 +30,7 @@ pub(crate) fn parse(arguments: &Value, zh: bool) -> std::result::Result<Vec<Stri
     let Some(value) = arguments.get("replaces").filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
-    let ids = value
+    let ids: Vec<String> = value
         .as_array()
         .and_then(|ids| {
             ids.iter()
@@ -42,7 +44,6 @@ pub(crate) fn parse(arguments: &Value, zh: bool) -> std::result::Result<Vec<Stri
                 "replaces is a list of message ids.",
             )
         })?;
-    let ids: Vec<String> = ids;
     if ids.len() > MOST {
         return Err(if zh {
             format!("replaces 一次最多 {MOST} 条。")
@@ -58,166 +59,205 @@ fn say(zh: bool, chinese: &str, english: &str) -> String {
 }
 
 impl Messaging {
-    /// How each named message would be taken back, and the ones whose
-    /// leaving frees the round they hold (a held one, or one still waiting
-    /// in a plugin's folder), before anything is touched: a call refused
-    /// after this takes nothing back.
+    /// How each named message would be taken back, before anything is
+    /// touched: `certain` are held ones, whose rounds are free for sure;
+    /// `hopeful` wait in a plugin's folder, free only once it confirms. A
+    /// message is the caller's only by client and session both, and to the
+    /// recipient the same way (#721 review P1-08).
     pub(crate) fn plan_replaces(
         &self,
         ids: &[String],
-        caller: &Caller,
-        to: &str,
-    ) -> (Vec<(String, Plan)>, BTreeSet<String>) {
-        let mut leaving = BTreeSet::new();
+        caller: (&str, &str),
+        to: (&str, &str),
+    ) -> (Vec<(String, Plan)>, BTreeSet<String>, BTreeSet<String>) {
+        let (mut certain, mut hopeful) = (BTreeSet::new(), BTreeSet::new());
         let plans = ids
             .iter()
             .map(|id| {
                 let plan = match self.journal.find(id) {
                     Some(message)
                         if message.kind == Kind::Send
-                            && same_session(&message.from.session_id, &caller.session_id)
-                            && same_session(&message.to.session_id, to) =>
+                            && message.from.client == caller.0
+                            && same_session(&message.from.session_id, caller.1)
+                            && message.to.client == to.0
+                            && same_session(&message.to.session_id, to.1) =>
                     {
                         self.plan_for(message)
                     }
                     _ => Plan::Unknown,
                 };
-                if matches!(plan, Plan::Held | Plan::Folder) {
-                    leaving.insert(id.clone());
-                }
+                match plan {
+                    Plan::Held => certain.insert(id.clone()),
+                    Plan::Folder => hopeful.insert(id.clone()),
+                    _ => false,
+                };
                 (id.clone(), plan)
             })
             .collect();
-        (plans, leaving)
+        (plans, certain, hopeful)
     }
 
     fn plan_for(&self, message: &Message) -> Plan {
         if message.state == "held" {
             return Plan::Held;
         }
-        if journal::unsent(&message.state) || message.state == "expired" {
-            return Plan::Stands;
+        if journal::unsent(message) || message.state == "expired" {
+            return Plan::Stands("notDelivered", None);
         }
-        if !matches!(message.to.client.as_str(), "claude" | "deepseek") {
-            return Plan::Stands;
+        match message.to.client.as_str() {
+            "claude" | "deepseek" => {}
+            client => {
+                return match message.state.as_str() {
+                    "queued" | "taken" => Plan::Stands("inClientQueue", Some(kept(client))),
+                    "uncertain" => Plan::Stands("unknown", message.reason.clone()),
+                    _ => Plan::Stands("delivered", None),
+                }
+            }
         }
-        let waiting = self
-            .clients
-            .receipt(
-                provider(&message.to.client),
-                &message.to.session_id,
-                &message.request_id,
-            )
-            .ok()
-            .flatten()
-            .is_some_and(|receipt| {
-                matches!(
-                    receipt.state,
-                    DeliveryState::Waiting | DeliveryState::Queued | DeliveryState::CancelRequested
-                )
-            });
-        if waiting {
-            Plan::Folder
-        } else {
-            Plan::Stands
+        // As its plugin's folder says now, not as the journal last read it.
+        let receipt = self.clients.receipt(
+            provider(&message.to.client),
+            &message.to.session_id,
+            &message.request_id,
+        );
+        match receipt {
+            Ok(Some(receipt)) => match receipt.state {
+                DeliveryState::Waiting | DeliveryState::Queued | DeliveryState::CancelRequested => {
+                    Plan::Folder
+                }
+                state => match delivered(state) {
+                    "taken" | "started" => Plan::Stands("delivered", None),
+                    "uncertain" => Plan::Stands("unknown", receipt.reason.map(|r| plain(&r))),
+                    _ => Plan::Stands("notDelivered", receipt.reason.map(|r| plain(&r))),
+                },
+            },
+            Ok(None) | Err(_) => Plan::Stands("unknown", None),
         }
     }
 
     /// Takes back what `plans` says, for the message `by`, and says what
-    /// became of each: withdrawn, delivered, notDelivered, inClientQueue or
-    /// unknown, with the reason where there is one.
-    pub(crate) fn take_back(&mut self, plans: Vec<(String, Plan)>, by: &str, zh: bool) -> Value {
-        let rows = plans
+    /// became of each (withdrawn, delivered, notDelivered, inClientQueue or
+    /// unknown, with the reason where there is one), with the messages
+    /// surely taken back.
+    pub(crate) fn take_back(
+        &mut self,
+        plans: Vec<(String, Plan)>,
+        by: &str,
+        zh: bool,
+    ) -> (Value, BTreeSet<String>) {
+        let gone = if zh {
+            format!("已被 {by} 替换撤回。")
+        } else {
+            format!("Taken back for {by}.")
+        };
+        let mut outcomes = Vec::new();
+        let mut asked = Vec::new();
+        for (id, plan) in plans {
+            let outcome = match plan {
+                Plan::Unknown => Some((
+                    "unknown",
+                    Some(say(
+                        zh,
+                        "不是你发给这个会话的消息。",
+                        "Not a message you sent to this session.",
+                    )),
+                )),
+                Plan::Held => {
+                    self.held.remove(&id);
+                    self.mark_withdrawn(&id, &gone);
+                    Some(("withdrawn", None))
+                }
+                Plan::Stands(outcome, reason) => Some((outcome, reason)),
+                Plan::Folder => match self.ask_withdrawal(&id) {
+                    Ok(()) => {
+                        asked.push(id.clone());
+                        None
+                    }
+                    Err(told) => Some(told),
+                },
+            };
+            outcomes.push((id, outcome));
+        }
+        let confirmed = self.await_withdrawals(&asked, zh);
+        let mut freed = BTreeSet::new();
+        let rows = outcomes
             .into_iter()
-            .map(|(id, plan)| {
-                let (outcome, reason) = self.take_one(&id, plan, by, zh);
+            .map(|(id, outcome)| {
+                let (outcome, reason) = outcome
+                    .or_else(|| confirmed.get(&id).cloned())
+                    .unwrap_or(("unknown", None));
+                if outcome == "withdrawn" {
+                    self.mark_withdrawn(&id, &gone);
+                    freed.insert(id.clone());
+                }
                 json!({"id":id,"outcome":outcome,"reason":reason})
             })
-            .collect::<Vec<_>>();
+            .collect();
+        (Value::Array(rows), freed)
+    }
+
+    /// What each named message is, when the new one was refused before
+    /// anything was taken back: as it stands, or kept.
+    pub(crate) fn untouched(plans: &[(String, Plan)], zh: bool) -> Value {
+        let rows = plans
+            .iter()
+            .map(|(id, plan)| {
+                let (outcome, reason) = match plan {
+                    Plan::Stands(outcome, reason) => (*outcome, reason.clone()),
+                    Plan::Unknown => ("unknown", None),
+                    Plan::Held | Plan::Folder => (
+                        "kept",
+                        Some(say(
+                            zh,
+                            "新消息被拒，这条没有撤回。",
+                            "The new message was refused, so this one was not taken back.",
+                        )),
+                    ),
+                };
+                json!({"id":id,"outcome":outcome,"reason":reason})
+            })
+            .collect();
         Value::Array(rows)
     }
 
-    fn take_one(
+    /// A reply that went in settles the message it answers, when its
+    /// sender is who that message came from: `reply` is the reply, unless
+    /// another reply that did go in already is (#721 review P2-03).
+    pub(crate) fn settle_parent(
         &mut self,
-        id: &str,
-        plan: Plan,
-        by: &str,
-        zh: bool,
-    ) -> (&'static str, Option<String>) {
-        let Some(mut message) = self.journal.find(id).cloned() else {
-            return ("unknown", None);
+        reply_to: Option<&str>,
+        client: &str,
+        to: &str,
+        reply: &str,
+    ) {
+        let Some(parent) = reply_to.and_then(|id| self.journal.find(id)).cloned() else {
+            return;
         };
-        let gone = || {
-            if zh {
-                format!("已被 {by} 替换撤回。")
-            } else {
-                format!("Taken back for {by}.")
-            }
-        };
-        match plan {
-            Plan::Unknown => (
-                "unknown",
-                Some(say(
-                    zh,
-                    "不是你发给这个会话的消息。",
-                    "Not a message you sent to this session.",
-                )),
-            ),
-            Plan::Held => {
-                self.held.remove(id);
-                (message.state, message.reason) = ("withdrawn".into(), Some(gone()));
-                self.journal.replace(message);
-                ("withdrawn", None)
-            }
-            Plan::Folder => {
-                let receipt = self.clients.cancel(
-                    provider(&message.to.client),
-                    &message.to.session_id,
-                    &message.request_id,
-                );
-                match receipt.map(|receipt| receipt.state) {
-                    Ok(DeliveryState::CancelRequested | DeliveryState::Cancelled) => {
-                        (message.state, message.reason) = ("withdrawn".into(), Some(gone()));
-                        self.journal.replace(message);
-                        ("withdrawn", None)
-                    }
-                    Ok(state) => stands(delivered(state), zh, &message.to.client),
-                    // The plugin took it while this was asked: it went in.
-                    Err(error) => ("delivered", Some(plain(&error.to_string()))),
-                }
-            }
-            Plan::Stands => stands(&message.state, zh, &message.to.client),
+        if parent.from.client != client || !same_session(&parent.from.session_id, to) {
+            return;
         }
+        let standing = parent
+            .replied_by
+            .as_deref()
+            .filter(|other| *other != reply)
+            .and_then(|other| self.journal.find(other))
+            .is_some_and(|other| !journal::unsent(other));
+        if standing {
+            return;
+        }
+        let mut parent = parent;
+        parent.answered = true;
+        parent.replied_by = Some(reply.to_owned());
+        self.journal.replace(parent);
     }
 }
 
-/// A message that could not be taken back, as it stands.
-fn stands(state: &str, zh: bool, client: &str) -> (&'static str, Option<String>) {
-    match state {
-        "refused" | "expired" | "withdrawn" => ("notDelivered", None),
-        "uncertain" => ("unknown", None),
-        _ if matches!(client, "codex" | "antigravity") => (
-            "inClientQueue",
-            Some(if zh {
-                format!(
-                    "{} 已经收下，驿窗撤不回。",
-                    if client == "codex" {
-                        "Codex"
-                    } else {
-                        "Antigravity"
-                    }
-                )
-            } else {
-                format!(
-                    "{} has it already; Agent HUD cannot take it back.",
-                    if client == "codex" {
-                        "Codex"
-                    } else {
-                        "Antigravity"
-                    }
-                )
-            }),
-        ),
-        _ => ("delivered", None),
-    }
+/// Why a client's own queue keeps what it accepted.
+fn kept(client: &str) -> String {
+    let name = if client == "codex" {
+        "Codex"
+    } else {
+        "Antigravity"
+    };
+    format!("{name} has it already; Agent HUD cannot take it back.")
 }

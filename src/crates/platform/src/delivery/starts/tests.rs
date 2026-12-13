@@ -414,3 +414,30 @@ fn launch_trusts_the_task_folder_only_where_claude_code_is_set_up() {
     fixture.starts().trust_task_folder().unwrap();
     assert!(!fixture.home().join(".claude.json").exists());
 }
+
+#[test]
+fn a_start_whose_outcome_cannot_be_saved_stays_uncertain_unless_it_was_rejected() {
+    // #721 review P2-06: the session may have started; told as refused it
+    // could be started twice.
+    let receipt = |state: &str| StartReceipt {
+        provider: Provider::Claude,
+        request_id: REQUEST.into(),
+        session_id: Some(SESSION.into()),
+        thread_id: None,
+        state: state.into(),
+        reason: None,
+        job_id: None,
+        handoff_pending: false,
+    };
+    let failed = || Err(Failure::Protocol("Start receipt".into()));
+    let started = super::start::saved(receipt("started"), failed()).unwrap();
+    assert_eq!(started.state, "uncertain");
+    assert!(started.reason.unwrap().contains("may have started"));
+    assert!(super::start::saved(receipt("rejected"), failed()).is_err());
+    assert_eq!(
+        super::start::saved(receipt("started"), Ok(receipt("started")))
+            .unwrap()
+            .state,
+        "started"
+    );
+}

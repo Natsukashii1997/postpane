@@ -6,12 +6,15 @@ impl Messaging {
         let clients = self.clients.clone();
         let zh = language(host.snapshot);
         let Some(message) = self.journal.find(id).cloned() else {
-            return Ok(json!({"id":id,"state":"unknown","reason":words::unknown_message(zh)}));
+            return Ok(
+                json!({"id":id,"state":"unknown","delivered":null,"reason":words::unknown_message(zh)}),
+            );
         };
         let mut message = message;
         let mut state = message.state.clone();
         let mut reason = message.reason.clone();
-        if message.kind == Kind::Send && !matches!(state.as_str(), "held" | "expired") {
+        // A message never handed over has no receipt nor answer to look for.
+        if message.kind == Kind::Send && !message.held {
             if let Ok(Some(receipt)) = clients.receipt(
                 provider(&message.to.client),
                 &message.to.session_id,
@@ -27,7 +30,10 @@ impl Messaging {
         }
         let mut answer = Value::Null;
         let mut ended_at = Value::Null;
-        if !message.to.session_id.is_empty() && !journal::unsent(&state) && state != "expired" {
+        if !message.to.session_id.is_empty()
+            && !message.held
+            && !matches!(state.as_str(), "refused" | "withdrawn")
+        {
             if let Some(found) = transcript::answer(host, &message) {
                 message.turn = Some(found.turn.clone());
                 state = if found.done { "done" } else { "started" }.into();
@@ -55,6 +61,13 @@ impl Messaging {
                 && now - message.sent_at_ms > 3_600_000
             {
                 state = "expired".into();
+                reason.get_or_insert_with(|| {
+                    if zh {
+                        "一小时内这个会话没有收下这条消息。".into()
+                    } else {
+                        "The session did not take this message within an hour.".into()
+                    }
+                });
             }
         }
         if state != message.state || reason != message.reason || message.turn.is_some() {

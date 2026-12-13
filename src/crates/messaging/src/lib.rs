@@ -25,8 +25,10 @@ mod snapshot;
 mod start;
 #[cfg(test)]
 mod tests;
+mod told;
 mod tools;
 mod transcript;
+mod withdraw;
 mod words;
 
 pub use preferences::{Preferences, DEFAULT_LIMIT};
@@ -64,6 +66,9 @@ pub struct Host<'a> {
     pub snapshot: &'a Value,
     pub query: &'a dyn Fn(&str, Value) -> Result<Value>,
     pub conversations: Option<&'a dyn Turns>,
+    /// The app's settings as they are at this very moment, read again just
+    /// before a held message goes: the snapshot may be older (#721).
+    pub settings: Option<&'a dyn Fn() -> Option<Value>>,
 }
 
 /// Where the clients keep what this module reads about them.
@@ -119,7 +124,7 @@ pub struct Messaging {
     fly: Fly,
     /// The words of each held message, by its id, kept only in memory
     /// until its session comes back (#721).
-    held: std::collections::BTreeMap<String, String>,
+    held: std::collections::BTreeMap<String, held::Held>,
 }
 
 impl Messaging {
