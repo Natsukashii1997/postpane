@@ -18,19 +18,24 @@ const waiters = new Map(); // tabId -> [resolve]
 // --- Native port -------------------------------------------------------------
 
 function connect() {
+  listed = false;
   try {
     port = chrome.runtime.connectNative(HOST);
-  } catch {
+  } catch (error) {
+    showState(error?.message);
     return reconnect();
   }
   reached = false;
+  showState("connecting");
   port.onMessage.addListener((message) => {
     hear();
     return onHost(message);
   });
   port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError;
+    const said = chrome.runtime.lastError?.message;
     port = null;
+    listed = false;
+    showState(said ?? "");
     reconnect();
   });
   post({
@@ -92,6 +97,8 @@ async function onHost(message) {
       endedRelays = new Set(message.endedRelays || []);
       live = new Set(message.live || []);
       closeEnded();
+      listed = true;
+      showState();
       await chrome.storage.local.set({ watched: [...watched] });
       await setShadow(message.shadow === true);
       statusSoon();
@@ -1563,6 +1570,56 @@ async function closeSome() {
 // A tab of an ended relay left in front is closed once Changhao makes
 // another of its window active.
 chrome.tabs.onActivated.addListener(() => closeEnded());
+
+// --- Toolbar icon (#712) -----------------------------------------------------
+
+// The extension works only by PostPane's watch list, told first on every
+// connection (`attach`): coloured once it came on this port, grey till then,
+// the title saying why. Told again as the port opens, the list comes and the
+// port closes; Chrome keeps what was set while the worker sleeps.
+let listed = false;
+let iconShown = null;
+const ICON_SIZES = [16, 32, 48, 128];
+const icons = (suffix) =>
+  Object.fromEntries(
+    ICON_SIZES.map((size) => [size, `icons/${size}${suffix}.png`]),
+  );
+
+/** Why the extension does not work, from what Chrome said as the port
+ * failed or closed: "connecting" while it is open and PostPane has not told
+ * its list yet. */
+function trouble(said) {
+  if (said === "connecting") return "正在连接驿窗，还没收到驿窗的名单";
+  if (/not found/i.test(said))
+    return "Chrome 找不到驿窗的转接程序：驿窗没装好，或没在驿窗设置「智能体插件」里登记 ChatGPT 插件。插件会自动重连";
+  if (/forbidden/i.test(said))
+    return "驿窗的转接程序不认这个插件（登记的插件编号对不上）。插件会自动重连";
+  if (/exited/i.test(said))
+    return "驿窗没开，或和驿窗的连接断了。插件会自动重连";
+  return `连不上驿窗${said ? `（Chrome：${said}）` : ""}。插件会自动重连`;
+}
+
+/** The icon and title for now: `said` is what Chrome said, while not
+ * `listed`. */
+function showState(said = "") {
+  const { name, version } = chrome.runtime.getManifest();
+  const title = listed
+    ? `${name} ${version}\n正常：已连上驿窗，名单里 ${watched.size} 个会话`
+    : `${name} ${version}\n有问题：${trouble(said)}`;
+  const state = `${listed}\n${title}`;
+  if (state === iconShown || !chrome.action) return;
+  iconShown = state;
+  // Not set (the worker going away): set again next time.
+  const told = (call) => {
+    try {
+      Promise.resolve(call()).catch(() => (iconShown = null));
+    } catch {
+      iconShown = null;
+    }
+  };
+  told(() => chrome.action.setIcon({ path: icons(listed ? "" : "-gray") }));
+  told(() => chrome.action.setTitle({ title }));
+}
 
 // --- Status ------------------------------------------------------------------
 
