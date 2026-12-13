@@ -11,19 +11,23 @@ impl Messaging {
         let mut message = message;
         let mut state = message.state.clone();
         let mut reason = message.reason.clone();
-        if message.kind == Kind::Send {
+        if message.kind == Kind::Send && !matches!(state.as_str(), "held" | "expired") {
             if let Ok(Some(receipt)) = clients.receipt(
                 provider(&message.to.client),
                 &message.to.session_id,
                 &message.request_id,
             ) {
-                state = delivered(receipt.state).to_owned();
-                reason = receipt.reason.as_deref().map(plain);
+                let read = delivered(receipt.state);
+                // Taken back stays so, unless the plugin had taken it first.
+                if state != "withdrawn" || matches!(read, "taken" | "started") {
+                    state = read.to_owned();
+                    reason = receipt.reason.as_deref().map(plain);
+                }
             }
         }
         let mut answer = Value::Null;
         let mut ended_at = Value::Null;
-        if !message.to.session_id.is_empty() && !matches!(state.as_str(), "refused") {
+        if !message.to.session_id.is_empty() && !journal::unsent(&state) && state != "expired" {
             if let Some(found) = transcript::answer(host, &message) {
                 message.turn = Some(found.turn.clone());
                 state = if found.done { "done" } else { "started" }.into();
@@ -62,6 +66,7 @@ impl Messaging {
         Ok(json!({
             "id": message.id,
             "state": state,
+            "delivered": handed_over(&state),
             "reason": reason,
             "to": {"client": message.to.client, "sessionId": (!message.to.session_id.is_empty()).then_some(&message.to.session_id), "title": to.map(|session| session["title"].clone())},
             "kind": if message.kind == Kind::Start {"start"} else {"send"},

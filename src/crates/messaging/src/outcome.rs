@@ -22,7 +22,18 @@ pub(crate) fn plain(reason: &str) -> String {
     }
 }
 pub(crate) fn refused(reason: &str) -> Value {
-    json!({"state":"refused","reason":reason})
+    json!({"state":"refused","delivered":false,"reason":reason})
+}
+/// Whether a call's words were handed over (#721, Open 72930c5f): true once
+/// the recipient's client has them, false when nothing was sent (refused,
+/// held, taken back, expired), null when the client may have taken them
+/// without confirming, so they must not be sent again.
+pub(crate) fn handed_over(state: &str) -> Value {
+    match state {
+        "queued" | "taken" | "started" | "done" | "replied" => Value::Bool(true),
+        "uncertain" => Value::Null,
+        _ => Value::Bool(false),
+    }
 }
 pub(crate) fn check_text(text: &str, zh: bool) -> Option<String> {
     if text.trim().is_empty() {

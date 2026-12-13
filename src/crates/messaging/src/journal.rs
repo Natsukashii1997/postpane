@@ -108,7 +108,8 @@ impl Journal {
     pub fn find(&self, id: &str) -> Option<&Message> {
         self.messages.iter().find(|message| message.id == id)
     }
-    /// What `session` was sent and did not refuse, newest first.
+    /// What `session` was handed and did not refuse, newest first: a
+    /// message still held, or taken back, never reached it (#721).
     pub fn received<'a>(
         &'a self,
         client: &'a str,
@@ -117,25 +118,37 @@ impl Journal {
         self.messages.iter().rev().filter(move |message| {
             message.to.client == client
                 && super::same_session(&message.to.session_id, session)
-                && message.state != "refused"
+                && !unsent(&message.state)
         })
     }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
-    /// began it, handed a session of another AI and was not refused.
-    pub fn rounds(&self, chain: &str, asker: &str) -> u32 {
+    /// began it, handed a session of another AI and was not refused. A
+    /// message held or taken back is no round (#721), nor one of `leaving`,
+    /// the messages a replacement is about to take back.
+    pub fn rounds(
+        &self,
+        chain: &str,
+        asker: &str,
+        leaving: &std::collections::BTreeSet<String>,
+    ) -> u32 {
         let rounds = self.messages.iter().filter(|message| {
             message.chain == chain
-                && message.state != "refused"
+                && !unsent(&message.state)
+                && !leaving.contains(&message.id)
                 && message.to.client != message.from.client
                 && super::same_session(&message.from.session_id, asker)
         });
         rounds.count() as u32
     }
-    /// Messages not yet answered nor ended without one.
+    /// Messages not yet answered nor ended without one; a held one waits
+    /// for its session to come back (#721).
     pub fn pending(&self) -> bool {
         self.messages.iter().any(|message| {
             !message.answered
-                && !matches!(message.state.as_str(), "refused" | "expired" | "uncertain")
+                && !matches!(
+                    message.state.as_str(),
+                    "refused" | "expired" | "uncertain" | "withdrawn"
+                )
         })
     }
     /// The ids of replies: messages that went back to the sender of the
@@ -165,4 +178,10 @@ impl Journal {
             .retain(|message| message.sent_at_ms >= now - KEPT_MS);
         self.messages.len() != before
     }
+}
+
+/// A message that never went in: refused, held for a session that could not
+/// be reached, or taken back by a replacement (#721).
+pub fn unsent(state: &str) -> bool {
+    matches!(state, "refused" | "held" | "withdrawn")
 }

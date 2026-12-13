@@ -57,7 +57,7 @@ impl Messaging {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        let round = self.review_round(chain.as_deref(), &left, caller, client, &Default::default());
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::review_limit(zh, cap)));
@@ -137,7 +137,7 @@ impl Messaging {
             state == "refused",
         ));
         Ok(
-            json!({"id":id,"state":state,"reason":reason,"sessionId":session,"pass":count,"round":round}),
+            json!({"id":id,"state":state,"delivered":handed_over(state),"reason":reason,"sessionId":session,"pass":count,"round":round}),
         )
     }
 }

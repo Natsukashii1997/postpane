@@ -11,6 +11,10 @@ impl Messaging {
     ) -> Result<Value> {
         let zh = language(host.snapshot);
         let text = arguments["text"].as_str().ok_or("text is required")?;
+        let replaces = match replaces::parse(arguments, zh) {
+            Ok(ids) => ids,
+            Err(reason) => return Ok(refused(&reason)),
+        };
         let reply_to = arguments["reply_to"].as_str().filter(|id| !id.is_empty());
         // A reply goes back to whoever sent the message it answers.
         let replied = reply_to
@@ -56,11 +60,17 @@ impl Messaging {
         }
         let sender = party(host.snapshot, &caller.client, &caller.session_id);
         let recipient = party(host.snapshot, client, to);
-        // One that cannot take it now is refused before anything is queued.
+        // One that cannot take it now is refused before anything is queued,
+        // or held for its plugin's return (#721).
+        let mut held = None;
         if let (Value::Bool(false), reason) = self.reachable(client, to, &self.loaded(), zh) {
-            (self.fly)(flight(&sender, &recipient, true, false, true));
-            return Ok(refused(&reason));
+            if !self.holdable(client) {
+                (self.fly)(flight(&sender, &recipient, true, false, true));
+                return Ok(refused(&reason));
+            }
+            held = Some(held::held_reason(zh, &reason));
         }
+        let (plans, leaving) = self.plan_replaces(&replaces, caller, to);
         let (chain, count) = self.next_pass(caller, host, replied.as_ref());
         let left = chain
             .as_deref()
@@ -71,15 +81,42 @@ impl Messaging {
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        let round = self.review_round(chain.as_deref(), &left, caller, client, &leaving);
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(refused(&words::review_limit(zh, cap)));
         }
         let id = message_id();
+        let replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
         let form = self.form();
         let from = sender.clone();
         let delivered = words::compose(zh, form, &from, client, &id, reply_to, text);
+        if let Some(reason) = held {
+            let message = Message {
+                id: id.clone(),
+                kind: Kind::Send,
+                chain: chain.unwrap_or_else(|| id.clone()),
+                count,
+                from,
+                to: party(host.snapshot, client, to),
+                form,
+                reply_to: reply_to.map(str::to_owned),
+                request_id: id.clone(),
+                sent_at_ms: now,
+                cursor: None,
+                fingerprint: transcript::fingerprint(&delivered),
+                state: "held".into(),
+                reason: Some(reason.clone()),
+                turn: None,
+                answered: false,
+                replied_by: None,
+            };
+            self.hold(message, delivered);
+            (self.fly)(flight(&sender, &recipient, from_left, false, true));
+            return Ok(
+                json!({"id":id,"state":"held","delivered":false,"reason":reason,"pass":count,"round":round,"replaced":replaced}),
+            );
+        }
         // Where the recipient's transcript ends now: its answer is after this.
         // The store finds the answer by when it was sent instead.
         let cursor = match transcript::stored(host, client) {
@@ -145,7 +182,9 @@ impl Messaging {
             false,
             state == "refused",
         ));
-        Ok(json!({"id":id,"state":state,"reason":reason,"pass":count,"round":round}))
+        Ok(
+            json!({"id":id,"state":state,"delivered":handed_over(state),"reason":reason,"pass":count,"round":round,"replaced":replaced}),
+        )
     }
 
     /// The cross-AI review round a message would be (#631): one the chain's
@@ -157,11 +196,12 @@ impl Messaging {
         asker: &str,
         caller: &Caller,
         to_client: &str,
+        leaving: &std::collections::BTreeSet<String>,
     ) -> Option<u32> {
         if !same_session(asker, &caller.session_id) || to_client == caller.client {
             return None;
         }
-        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker)) + 1)
+        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker, leaving)) + 1)
     }
 
     /// The cap `round` would go past, read from Settings each time (#631).

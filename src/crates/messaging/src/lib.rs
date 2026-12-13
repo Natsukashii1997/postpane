@@ -10,12 +10,16 @@
 //! The words are kept only while they are delivered: the journal keeps who sent
 //! what to whom, a fingerprint of the words and where the answer will be, and
 //! an answer is read again from the other session's transcript each time.
+//! A message held for a session whose plugin is away keeps its words in
+//! memory only, until it goes or its day ends (`held`, #721).
 mod flights;
 mod get;
+mod held;
 mod journal;
 mod listing;
 mod outcome;
 mod preferences;
+mod replaces;
 mod send;
 mod snapshot;
 mod start;
@@ -113,6 +117,9 @@ pub struct Messaging {
     starts: SessionStarts,
     follow: Follow,
     fly: Fly,
+    /// The words of each held message, by its id, kept only in memory
+    /// until its session comes back (#721).
+    held: std::collections::BTreeMap<String, String>,
 }
 
 impl Messaging {
@@ -133,6 +140,7 @@ impl Messaging {
             starts,
             follow,
             fly,
+            held: Default::default(),
         }
     }
 
@@ -189,11 +197,12 @@ impl Messaging {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
         let mut changed = self.journal.prune(now);
+        changed |= self.maintain_held(host, now);
         changed |= self.fly_answers(host, now);
         for message in self.journal.messages_mut() {
             if message.kind != Kind::Send
                 || !matches!(message.to.client.as_str(), "claude" | "deepseek")
-                || !matches!(message.state.as_str(), "queued" | "taken")
+                || !matches!(message.state.as_str(), "queued" | "taken" | "withdrawn")
             {
                 continue;
             }
@@ -203,7 +212,10 @@ impl Messaging {
                 &message.request_id,
             ) {
                 let state = delivered(receipt.state).to_owned();
-                if state != message.state {
+                // Taken back stays so, unless the plugin had taken it first.
+                let withdrawn =
+                    message.state == "withdrawn" && !matches!(state.as_str(), "taken" | "started");
+                if state != message.state && !withdrawn {
                     message.state = state;
                     message.reason = receipt.reason.clone();
                     changed = true;

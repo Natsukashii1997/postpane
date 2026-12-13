@@ -77,8 +77,8 @@ export function AgentReachRows({
           "智能体互发消息（list_sessions、send_message、start_session、get_message）",
         )}
         subtitle={t(
-          `Claude Code, Codex, Antigravity and DeepSeek Harness sessions on this computer: list them, send one a message (it waits until that session is idle), start one, read its answer. ${asUser ? "Sent as you, with no label" : "Labelled as coming from an agent"}; stops after ${passes} until you speak. Turn it off with “Let agents message each other” in Agent plugins.`,
-          `本机 Claude Code、Codex、Antigravity、DeepSeek Harness 会话：列出会话、给某个会话发消息（等它空闲再送进去）、开新会话、取回回答。${asUser ? "以你的身份发、不带标签" : "标明来自智能体"}；${passes}后停下等你。在「智能体插件」关掉「允许智能体互发消息」即关。`,
+          `Claude Code, Codex, Antigravity and DeepSeek Harness sessions on this computer: list them, send one a message (it waits until that session is idle; one whose plugin is away is held and sent once if it checks in again within a day; an agent can take back its own messages that have not gone in), start one, read its answer. ${asUser ? "Sent as you, with no label" : "Labelled as coming from an agent"}; stops after ${passes} until you speak. Turn it off with “Let agents message each other” in Agent plugins.`,
+          `本机 Claude Code、Codex、Antigravity、DeepSeek Harness 会话：列出会话、给某个会话发消息（等它空闲再送进去；对方插件不在时先扣着，一天内重新连上就自动补送一次；智能体能撤回自己还没送进去的消息）、开新会话、取回回答。${asUser ? "以你的身份发、不带标签" : "标明来自智能体"}；${passes}后停下等你。在「智能体插件」关掉「允许智能体互发消息」即关。`,
         )}
       >
         <Pill tone={messages ? (asUser ? "orange" : "green") : "gray"} dot>
