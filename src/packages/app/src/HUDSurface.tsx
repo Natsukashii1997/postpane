@@ -17,6 +17,7 @@ import type {
   NativeHUDMonitor,
 } from "./lib/use-hud-geometry";
 import { call, listenTo } from "./lib/native.ts";
+import { HUDCanvas, inCanvasPoints } from "./HUDCanvas";
 
 type NativePointerEvent = HUDNativePointer & { screenId: string };
 const outsidePointer: HUDNativePointer = {
@@ -570,15 +571,7 @@ export default function NativeHUDSurface({
             ".hud-resting-strip, .hud-expanded-surface, .hud-grab-surface, .hud-hover-floor, .hud-app-pendant, .hud-side-tag",
           ),
         ]
-          .map((element) => {
-            const rect = element.getBoundingClientRect();
-            return {
-              x: rect.x,
-              y: rect.y,
-              width: rect.width,
-              height: rect.height,
-            };
-          })
+          .map((element) => inCanvasPoints(element))
           .filter((rect) => rect.width > 0 && rect.height > 0);
         const serialized = JSON.stringify(regions);
         if (serialized !== previous) {
@@ -655,7 +648,7 @@ export default function NativeHUDSurface({
         height: geometry.menuBarHeight,
       })
     : undefined;
-  return (
+  const scene = (
     <HUDScene
       snapshot={snapshot}
       config={shownConfig}
@@ -680,5 +673,10 @@ export default function NativeHUDSurface({
       panelCommand={primary ? panelCommand : undefined}
       flights={flights}
     />
+  );
+  return (
+    <HUDCanvas geometry={geometry} config={shownConfig} drag={dragEndSequence}>
+      {scene}
+    </HUDCanvas>
   );
 }

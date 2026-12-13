@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { call, listenHere } from "./native.ts";
+import type { DepthReport } from "./depth-follower.ts";
 
 export interface NativeRect {
   x: number;
@@ -22,6 +23,9 @@ export interface NativeHUDGeometry {
   canvas: NativeRect;
   notchInViewport: NativeRect | null;
   placementConstrained: boolean;
+  /** Where the window is, and whether at rest it follows the depth the
+   * page asks (#720, #725). */
+  depth?: DepthReport & { follows: boolean };
 }
 export interface NativeHUDMonitor {
   screenId: string;

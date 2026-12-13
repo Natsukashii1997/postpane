@@ -205,6 +205,9 @@ pub struct HudGeometry {
     pub(super) canvas: LogicalRect,
     pub(super) notch_in_viewport: Option<LogicalRect>,
     pub(super) placement_constrained: bool,
+    /// Where the window is and whether it follows the depth the page asks
+    /// (depth.rs): a page on any other host asks none.
+    pub(super) depth: super::DepthReport,
 }
 
 /// A display as the host measures it: identity, points, and the top bar.

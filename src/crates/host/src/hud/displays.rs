@@ -1,5 +1,5 @@
 //! Display discovery, native screen matching, and edge-frame geometry.
-use super::{host, label_for_screen, Edge, HudConfig, HudMonitor, Rect, ScreenMeasurement};
+use super::{host, Edge, HudConfig, HudMonitor, LogicalRect, Mode, Rect, ScreenMeasurement};
 
 #[tauri::command]
 pub async fn hud_monitors(app: tauri::AppHandle) -> Result<Vec<HudMonitor>, String> {
@@ -90,6 +90,33 @@ pub(super) fn monitor_bounds(monitor: &tauri::Monitor) -> Rect {
     }
 }
 
+/// What a host places a HUD window by besides its frame: the HUD's mode, its
+/// edge and the whole canvas in points, converted with the same scale as the
+/// frame (#725 P2-10). On a Mac the page always
+/// covers the whole canvas however much of it the window shows, so a window
+/// that grows or shrinks never lays the page out or paints it anew (#720).
+#[derive(Clone, Copy)]
+pub struct Placing {
+    pub(super) mode: Mode,
+    pub(super) edge: Edge,
+    pub(super) canvas: LogicalRect,
+}
+
+impl HudConfig {
+    pub(super) fn place(&self, canvas: Rect, scale: f64) -> Placing {
+        Placing {
+            mode: self.mode,
+            edge: self.edge,
+            canvas: LogicalRect {
+                x: f64::from(canvas.x) / scale,
+                y: f64::from(canvas.y) / scale,
+                width: f64::from(canvas.width) / scale,
+                height: f64::from(canvas.height) / scale,
+            },
+        }
+    }
+}
+
 pub(super) fn edge_frame(bounds: Rect, scale: f64, config: &HudConfig) -> Rect {
     let width = (config.width * scale)
         .round()
@@ -110,5 +137,57 @@ pub(super) fn edge_frame(bounds: Rect, scale: f64, config: &HudConfig) -> Rect {
         y: bounds.y.saturating_add(dy as i32),
         width,
         height,
+    }
+}
+
+pub(super) fn label_for_screen(screen_id: &str) -> String {
+    // Stable, injective and valid for Tauri labels even when a fallback ID contains ':'.
+    format!(
+        "hud-{}",
+        screen_id
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+pub(super) fn query_screen(screen_id: &str) -> String {
+    screen_id
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placing_carries_the_canvas_in_the_points_of_the_same_scale() {
+        // #725 P2-10: the window and its pinned page share one conversion.
+        let config = HudConfig {
+            edge: Edge::Right,
+            ..HudConfig::default()
+        };
+        let canvas = Rect {
+            x: 1060,
+            y: 0,
+            width: 1880,
+            height: 1912,
+        };
+        let placing = config.place(canvas, 2.0);
+        let page = placing.canvas;
+        assert_eq!(
+            (page.x, page.y, page.width, page.height),
+            (530.0, 0.0, 940.0, 956.0)
+        );
+        assert!(placing.edge == Edge::Right);
     }
 }

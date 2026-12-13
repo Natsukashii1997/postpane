@@ -12,6 +12,9 @@ pub(super) use displays::{measure_screens, screen};
 /// Windows reports global physical desktop pixels, with a per-window DPI scale.
 pub(super) const GLOBAL_POINTS: bool = false;
 pub(super) const COORDINATE_SPACE: &str = "monitor-scaled-physical-top-left";
+/// The whole canvas always: a resized WebView2 window jumps aside and blinks
+/// (agent-hud-open b61b9502).
+pub(super) const SHALLOW_WINDOWS: bool = false;
 
 pub(super) fn native_drag() -> bool {
     true

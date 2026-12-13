@@ -7,8 +7,8 @@ use tauri::{Emitter, Manager};
 
 use super::{
     emit_drag_end, emit_drag_preview, emit_geometry, host, owner_for_window, poll_drag,
-    restore_drag, set_drag_cursor, DragTick, HudGeometry, HudInputStatus, HudPointer, HudState,
-    HudWindows, InteractiveRegion, Point, PointerKeys, Shared,
+    restore_drag, set_drag_cursor, window_regions, DragTick, HudGeometry, HudInputStatus,
+    HudPointer, HudState, HudWindows, InteractiveRegion, Point, PointerKeys, Shared,
 };
 
 /// A single native owner follows every interactive rectangle. No GUI is created here.
@@ -421,11 +421,7 @@ pub(super) fn apply_ignore_cursor(
     force: bool,
 ) -> Result<(), String> {
     if force || state.last_ignore_cursor != Some(ignored) {
-        host::set_ignore_cursor(
-            window,
-            ignored,
-            state.regions.as_deref().unwrap_or_default(),
-        )?;
+        host::set_ignore_cursor(window, ignored, &window_regions(state))?;
         state.last_ignore_cursor = Some(ignored);
     }
     Ok(())

@@ -9,6 +9,7 @@ import {
 import type { Snapshot } from "@agent-hud/protocol";
 import { parkedRect, stripMetrics, type HUDRect } from "../geometry";
 import { configuredVendors, type HUDConfig, type HUDEdge } from "../model";
+import { pickedUp } from "./drag-threshold";
 
 export interface HUDDragStartArgs {
   mode: HUDConfig["mode"];
@@ -27,8 +28,9 @@ export type HUDDragPreview = Pick<
 
 interface DragCandidate {
   pointerId: number;
-  x: number;
-  y: number;
+  /** Where it was pressed, in screen points (#725 P2-01). */
+  screenX: number;
+  screenY: number;
   armed: boolean;
   started: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -153,8 +155,8 @@ export function useHUDDrag({
     };
     const candidate: DragCandidate = {
       pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
       armed: false,
       started: false,
       timer: setTimeout(arm, 300),
@@ -200,11 +202,7 @@ export function useHUDDrag({
     }
     function moved(move: PointerEvent) {
       if (move.pointerId !== candidate.pointerId || candidate.started) return;
-      if (
-        candidate.armed ||
-        Math.hypot(move.clientX - candidate.x, move.clientY - candidate.y) >= 6
-      )
-        begin();
+      if (candidate.armed || pickedUp(candidate, move)) begin();
     }
     function released(release: PointerEvent) {
       if (release.pointerId === candidate.pointerId && !candidate.started)
