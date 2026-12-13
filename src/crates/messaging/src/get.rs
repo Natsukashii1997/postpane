@@ -21,8 +21,12 @@ impl Messaging {
                 &message.request_id,
             ) {
                 let read = withdraw::followed(&state, receipt.state);
-                if read != state && !read.starts_with("withdraw") {
-                    reason = receipt.reason.as_deref().map(plain);
+                if read != state {
+                    reason = match read {
+                        "withdrawn" => Some(withdraw::confirmed(zh)),
+                        "withdrawing" => reason,
+                        _ => receipt.reason.as_deref().map(plain),
+                    };
                 }
                 state = read.to_owned();
             }

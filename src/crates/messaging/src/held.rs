@@ -1,27 +1,24 @@
 //! A message for a Claude Code or DeepSeek Harness session whose plugin has
 //! not checked in (closed, paused by the desktop app, plugin not loaded) is
 //! held instead of refused, and goes in by itself once that plugin checks in
-//! again (#721, Open 3ebada3d #239): once, within a day of its sending. It
-//! goes only under the settings of that very moment (messages on, "Send as
-//! me" still as it was held, within the pass limit and the cross-AI review
-//! cap) and only while its sender's turn still belongs to its chain: once
-//! the user speaks there, or messages are turned off, it never goes. It
-//! keeps its chain and pass; held, it is no round. Its words wait in memory
-//! only, never in the journal: after a restart a held message cannot go,
-//! and says so. Its sender reads what became of it with get_message: no
-//! notice goes into the sender's session (the owner dropped it 2026-12-13,
-//! #727), so nothing there can be taken for someone speaking.
+//! again (#721, Open 3ebada3d #239): once, within a day of its sending, only
+//! under the settings of that very moment (messages on, "Send as me" still
+//! as it was held, within the pass limit and the cross-AI review cap at the
+//! pass it would go in at). Turned off once, it never goes. Held, it is no
+//! round. Its words wait in memory only, never in the journal: after a
+//! restart its receipt tells whether it had gone already; with none, it
+//! cannot go, and says so. Its sender reads what became of it with
+//! get_message: no notice goes into the sender's session (the owner dropped
+//! it 2026-12-13, #727).
 use super::*;
 
 /// How long after its sending a held message may still go in by itself.
 pub(crate) const REJOIN_MS: i64 = 24 * 60 * 60_000;
 
-/// What a held message keeps until it goes: its words, and the words its
-/// sender's turn began with when it was held.
+/// What a held message keeps until it goes: its words.
 #[derive(Clone)]
 pub(crate) struct Held {
     pub words: String,
-    pub prompt: Option<Option<Value>>,
 }
 
 pub(crate) fn held_reason(zh: bool, why: &str) -> String {
@@ -57,8 +54,8 @@ impl Messaging {
     }
 
     /// Keeps `message`'s words for its session's return.
-    pub(crate) fn hold(&mut self, message: Message, words: String, prompt: Option<Option<Value>>) {
-        self.held.insert(message.id.clone(), Held { words, prompt });
+    pub(crate) fn hold(&mut self, message: Message, words: String) {
+        self.held.insert(message.id.clone(), Held { words });
         self.journal.add(message);
     }
 
@@ -114,6 +111,35 @@ impl Messaging {
             .collect()
     }
 
+    /// A held message whose words a restart lost, found handed over under
+    /// its own id before it: it stands as its receipt says (uncertain when
+    /// that is unknown), and is never sent again. False when no receipt
+    /// says it was ever tried.
+    fn recovered(&mut self, mut message: Message) -> bool {
+        let Ok(Some(receipt)) = self.clients.receipt(
+            provider(&message.to.client),
+            &message.to.session_id,
+            &message.request_id,
+        ) else {
+            return false;
+        };
+        let state = delivered(receipt.state);
+        (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));
+        message.held = state == "refused";
+        let handed = matches!(state, "queued" | "taken" | "started");
+        let (client, to, id) = (
+            message.to.client.clone(),
+            message.to.session_id.clone(),
+            message.id.clone(),
+        );
+        let reply_to = message.reply_to.clone();
+        self.journal.replace(message);
+        if handed {
+            self.settle_parent(reply_to.as_deref(), &client, &to, &id);
+        }
+        true
+    }
+
     pub(crate) fn expire(&mut self, mut message: Message, why: String) {
         self.held.remove(&message.id);
         (message.state, message.reason) = ("expired".into(), Some(why));
@@ -134,6 +160,12 @@ impl Messaging {
         self.clients.update_targets(sessions_targets(host.snapshot));
         let mut changed = false;
         for message in held {
+            // Its words are gone: Agent HUD restarted. It may have gone in
+            // just before (#721 review round 4): its receipt tells.
+            if !self.held.contains_key(&message.id) && self.recovered(message.clone()) {
+                changed = true;
+                continue;
+            }
             let kept = self.held.get(&message.id).cloned();
             let Some(kept) = kept.filter(|_| now - message.sent_at_ms < REJOIN_MS) else {
                 let why = if self.held.contains_key(&message.id) {
@@ -150,15 +182,7 @@ impl Messaging {
                 continue;
             };
             let to = (message.to.client.clone(), message.to.session_id.clone());
-            let refusal = match self.refusal_now(&message, host, zh) {
-                Some(why) => Some(why),
-                None => match self.sender_moved_on(&message, &kept, host) {
-                    Some(true) => Some(say(zh, "发件会话在这之后开了新的话题（你在里面说了话），扣着的旧消息作废，没有补送。", "Its sender's session moved on to something new (the user spoke there), so the held message was let go.")),
-                    // Its sender's turn cannot be read now: look again later.
-                    None => continue,
-                    Some(false) => None,
-                },
-            };
+            let refusal = self.refusal_now(&message, host, zh);
             if let Some(why) = refusal {
                 self.expire(message, why);
                 changed = true;

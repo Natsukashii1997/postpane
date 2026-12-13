@@ -6,6 +6,15 @@
 //! maintenance and get_message follow its plugin's answer.
 use super::*;
 
+/// Why a message reads withdrawn once its plugin said so.
+pub(crate) fn confirmed(zh: bool) -> String {
+    say(
+        zh,
+        "插件已确认撤回，没有送进去。",
+        "Its plugin confirmed it was taken back; it did not go in.",
+    )
+}
+
 pub(crate) fn say(zh: bool, chinese: &str, english: &str) -> String {
     if zh { chinese } else { english }.to_owned()
 }

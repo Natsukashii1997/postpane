@@ -201,6 +201,7 @@ impl Messaging {
     pub fn maintain(&mut self, host: &Host<'_>, now: i64) {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
+        let zh = language(host.snapshot);
         let mut changed = self.journal.prune(now);
         changed |= self.maintain_held(host, now);
         changed |= self.fly_answers(host, now);
@@ -224,9 +225,11 @@ impl Messaging {
                 if state != message.state {
                     withdrawn.push((message.id.clone(), state));
                     message.state = state.to_owned();
-                    if !state.starts_with("withdraw") {
-                        message.reason = receipt.reason.clone();
-                    }
+                    message.reason = match state {
+                        "withdrawn" => Some(withdraw::confirmed(zh)),
+                        "withdrawing" => message.reason.take(),
+                        _ => receipt.reason.clone(),
+                    };
                     changed = true;
                 }
             }

@@ -86,7 +86,7 @@ impl Messaging {
                 )
             });
             let plans = self.plan_replaces(&ids, (&caller.client, &caller.session_id), to);
-            answer["replaced"] = Self::untouched(&plans, zh);
+            answer["replaced"] = Self::untouched(&plans, zh, true);
         }
         Ok(answer)
     }
@@ -196,9 +196,10 @@ impl Messaging {
         Value::Array(rows)
     }
 
-    /// What each named message is, when the new one was refused before
-    /// anything was taken back: as it stands, or kept.
-    pub(crate) fn untouched(plans: &[(String, Plan)], zh: bool) -> Value {
+    /// What each named message is when nothing was taken back for the new
+    /// one, refused or of uncertain outcome (`refused` says which): as it
+    /// stands, or kept.
+    pub(crate) fn untouched(plans: &[(String, Plan)], zh: bool, refused: bool) -> Value {
         let rows = plans
             .iter()
             .map(|(id, plan)| {
@@ -207,11 +208,19 @@ impl Messaging {
                     Plan::Unknown => ("unknown", None),
                     Plan::Held | Plan::Folder => (
                         "kept",
-                        Some(say(
-                            zh,
-                            "新消息被拒，这条没有撤回。",
-                            "The new message was refused, so this one was not taken back.",
-                        )),
+                        Some(if refused {
+                            say(
+                                zh,
+                                "新消息被拒，这条没有撤回。",
+                                "The new message was refused, so this one was not taken back.",
+                            )
+                        } else {
+                            say(
+                                zh,
+                                "新消息送没送进去不确定，这条没有撤回：两条都要核实，不要重发。",
+                                "Whether the new message went in is uncertain, so this one was not taken back: check both, do not send again.",
+                            )
+                        }),
                     ),
                 };
                 json!({"id":id,"outcome":outcome,"reason":reason})

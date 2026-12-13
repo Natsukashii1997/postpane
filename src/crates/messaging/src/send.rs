@@ -139,8 +139,7 @@ impl Messaging {
                 replied_by: None,
                 held: true,
             };
-            let prompt = transcript::current_prompt(host, caller);
-            self.hold(message, delivered, prompt);
+            self.hold(message, delivered);
             // Only once the new one is kept are the old ones taken back.
             let replaced = (!replaces.is_empty()).then(|| self.take_back(plans, &id, zh));
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
@@ -200,7 +199,7 @@ impl Messaging {
             replaced = Some(if matches!(state, "queued" | "taken" | "started") {
                 self.take_back(plans, &id, zh)
             } else {
-                Self::untouched(&plans, zh)
+                Self::untouched(&plans, zh, state == "refused")
             });
         }
         (self.fly)(flight(

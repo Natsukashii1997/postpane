@@ -1,6 +1,7 @@
 //! Sending a held message once its session is back (#721): the settings of
-//! that very moment, its sender's turn, and what the client answered.
-use super::held::{as_user_off, surface, Held};
+//! that very moment, the pass it would go in at, and what the client
+//! answered.
+use super::held::{as_user_off, surface};
 use super::*;
 
 impl Messaging {
@@ -35,13 +36,21 @@ impl Messaging {
         } else if let Some(limit) = self
             .preferences
             .limit
-            .filter(|limit| message.count > *limit)
+            .filter(|limit| self.pass_now(message) > *limit)
         {
             Some(words::limit(zh, limit))
         } else {
             self.held_round_past_cap(message)
                 .map(|cap| words::review_limit(zh, cap))
         }
+    }
+
+    /// The pass held `message` goes in at: its chain may have gone on while
+    /// it waited, and its recipient counts on from there. The limit of this
+    /// moment is met at this pass, and the journal keeps it (#721 review
+    /// round 4).
+    pub(crate) fn pass_now(&self, message: &Message) -> u32 {
+        message.count.max(self.journal.top_count(&message.chain))
     }
 
     /// The cross-AI review cap sending held `message` now would go past:
@@ -55,38 +64,6 @@ impl Messaging {
         }
         let rounds = self.journal.rounds(&message.chain, &asker);
         self.review_cap_reached(Some(rounds + 1))
-    }
-
-    /// Whether the sender's turn left `message`'s chain since it was held:
-    /// its turn began again with other words that are no message of that
-    /// chain, as when the user spoke there (#721 review P2-02). None when
-    /// its turn cannot be read.
-    pub(crate) fn sender_moved_on(
-        &self,
-        message: &Message,
-        kept: &Held,
-        host: &Host<'_>,
-    ) -> Option<bool> {
-        let sender = Caller {
-            client: message.from.client.clone(),
-            session_id: message.from.session_id.clone(),
-            turn_id: None,
-        };
-        // Unreadable now is not known to be the same turn: it waits until
-        // it can be read, or its day ends (#721 review round 2).
-        let now = transcript::current_prompt(host, &sender)?;
-        // A turn with no words to read is no evidence either (#721 review
-        // round 3).
-        now.as_ref()?;
-        if kept.prompt.as_ref() == Some(&now) {
-            return Some(false);
-        }
-        let in_chain = now.as_ref().is_some_and(|prompt| {
-            self.journal
-                .received(&sender.client, &sender.session_id)
-                .any(|got| got.chain == message.chain && transcript::is_message(prompt, got))
-        });
-        Some(!in_chain)
     }
 
     /// Hands held `message` over now, under its own id: it was never sent,
@@ -136,7 +113,7 @@ impl Messaging {
         // recipient counts on from there (#721 review round 3).
         message.sent_at_ms = now;
         if state != "refused" {
-            message.count = message.count.max(self.journal.top_count(&message.chain));
+            message.count = self.pass_now(&message);
         }
         message.cursor = cursor;
         (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));

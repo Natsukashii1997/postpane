@@ -129,12 +129,15 @@ impl LocalClients {
             } else if attempt.receipt.state == DeliveryState::Waiting
                 && millis(now).saturating_sub(attempt.receipt.at_ms) > 3_600_000
             {
-                // Words never taken whose file is gone an hour on expired.
-                // Taken ones are submitted once the session is idle, and
-                // their file is cleared a minute after they were taken: gone,
-                // they stay taken (#721 review round 3); an uncertain one
-                // stays uncertain.
-                attempt.receipt.state = DeliveryState::Expired;
+                // Its file gone an hour on, with no word of expiry: the plugin
+                // may have taken it and cleared the file before any look
+                // (#721 review round 4), and taken words are submitted once
+                // the session is idle. Unknown, not expired. Taken ones stay
+                // taken (#721 review round 3), uncertain ones uncertain.
+                attempt.receipt.state = DeliveryState::Uncertain;
+                attempt.receipt.reason = Some(
+                    "Its plugin's file is gone and it never said the words expired; they may have been taken".into(),
+                );
                 write_attempt(file, &attempt, false)?;
             }
         }
