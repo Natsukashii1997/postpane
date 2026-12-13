@@ -3068,27 +3068,6 @@ fn delivered_is_given_on_every_path() {
 }
 
 #[test]
-fn its_sender_is_told_once_a_held_message_went_in_and_the_chain_counts_on() {
-    // #721 review P2-07 (Open 3ebada3d held/told.rs): the notice is no pass
-    // of its own and stays in the chain, so it neither resets nor adds.
-    let mut world = World::on();
-    world.transcripts.prompt(CODEX, "u0", "Ask Quiet");
-    let held = world.send(("codex", CODEX), QUIET, "Are you there?");
-    let id = held["id"].as_str().unwrap().to_owned();
-    let before = world.codex.0.lock().unwrap().len();
-    world.check_in(QUIET);
-    world.maintain(SENT_AT + 10_000);
-    let told = world.codex.0.lock().unwrap();
-    assert_eq!(told.len(), before + 1, "one notice for the sender");
-    let notice = told.last().unwrap().text.clone();
-    drop(told);
-    assert!(notice.contains(&id), "{notice}");
-    world.transcripts.prompt(CODEX, "n1", &notice);
-    let next = world.send(("codex", CODEX), QUIET, "Thanks, next step");
-    assert_eq!(next["pass"], 2, "{next}");
-}
-
-#[test]
 fn only_the_session_a_message_went_to_may_reply_to_it_by_client_and_id() {
     // #721 review P1-08, the same check for receiving: a session of another
     // client with the same bare id answers nothing it did not receive.
@@ -3213,44 +3192,6 @@ fn turning_a_switch_off_lets_what_it_held_go_at_once() {
 }
 
 #[test]
-fn the_notice_counts_on_from_where_the_chain_has_got_to() {
-    // #721 review round 2, P1: the chain went on while the message was
-    // held; the notice must not take its count back.
-    let mut world = World::new(Preferences {
-        enabled: true,
-        limit: Some(4),
-        ..Default::default()
-    });
-    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
-    let first = world.send(("claude", CLAUDE), CODEX, "pass 1");
-    assert_eq!(first["pass"], 1);
-    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
-    world.transcripts.prompt(CODEX, "x1", &words);
-    let held = world.send(("codex", CODEX), QUIET, "pass 2, held");
-    assert_eq!(
-        (held["state"].as_str(), held["pass"].clone()),
-        (Some("held"), json!(2))
-    );
-    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
-    let back = back["id"].as_str().unwrap().to_owned();
-    let words = world.claude_words(CLAUDE, &back);
-    world.transcripts.prompt(CLAUDE, "c1", &words);
-    let third = world.send(("claude", CLAUDE), CODEX, "pass 3");
-    assert_eq!(third["pass"], 3);
-    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
-    world.transcripts.prompt(CODEX, "x2", &words);
-    let fourth = world.send(("codex", CODEX), CLAUDE, "pass 4");
-    assert_eq!(fourth["pass"], 4);
-    world.check_in(QUIET);
-    world.maintain(SENT_AT + 10_000);
-    let notice = world.codex.0.lock().unwrap().last().unwrap().text.clone();
-    assert!(notice.contains("notice"), "{notice}");
-    world.transcripts.prompt(CODEX, "x3", &notice);
-    let fifth = world.send(("codex", CODEX), CLAUDE, "pass 5");
-    assert_eq!(fifth["state"], "refused", "past the limit of 4: {fifth}");
-}
-
-#[test]
 fn a_message_its_plugin_took_stays_delivered_however_long_it_waits() {
     // #721 review round 2, P1: taken, it is submitted once the session is
     // idle; an hour on that has not stopped, so it is not told undelivered.
@@ -3289,52 +3230,6 @@ fn a_held_message_whose_sender_cannot_be_read_waits() {
         .join(format!("prompts/{QUIET}/{id}.json"))
         .exists());
     assert_eq!(world.get(&json!(id))["state"], "held");
-}
-
-#[test]
-fn a_held_message_that_could_not_be_left_is_told_to_its_sender() {
-    // #721 review round 2, P2: refused once it was tried, its sender learns
-    // it did not go, in words that say so.
-    let mut world = World::on();
-    world.transcripts.prompt(CODEX, "u0", "Ask Quiet");
-    let held = world.send(("codex", CODEX), QUIET, "Are you there?");
-    let id = held["id"].as_str().unwrap().to_owned();
-    world.check_in(QUIET);
-    let folder = world.channel.join(format!("prompts/{QUIET}"));
-    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
-    std::fs::write(&folder, b"in the way").unwrap();
-    world.maintain(SENT_AT + 10_000);
-    std::fs::remove_file(&folder).unwrap();
-    let notice = world.codex.0.lock().unwrap().last().unwrap().text.clone();
-    assert!(
-        notice.contains(&id) && notice.contains("did not go"),
-        "{notice}"
-    );
-}
-
-#[test]
-fn a_sender_away_when_its_message_went_in_is_told_once_it_is_back() {
-    // #721 review round 2, P2: the notice waits for its sender.
-    let mut world = World::on();
-    world.transcripts.prompt(CLAUDE, "c0", "Ask Quiet");
-    let held = world.send(("claude", CLAUDE), QUIET, "Are you there?");
-    let id = held["id"].as_str().unwrap().to_owned();
-    std::fs::remove_file(world.channel.join(format!("sessions/{CLAUDE}.json"))).unwrap();
-    world.check_in(QUIET);
-    world.maintain(SENT_AT + 10_000);
-    assert!(world
-        .channel
-        .join(format!("prompts/{QUIET}/{id}.json"))
-        .exists());
-    assert!(world.messaging.waiting(), "a notice still waits");
-    world.check_in(CLAUDE);
-    world.maintain(SENT_AT + 15_000);
-    let told = std::fs::read_dir(world.channel.join(format!("prompts/{CLAUDE}")))
-        .unwrap()
-        .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .any(|words| words.contains(&id) && words.contains("notice"));
-    assert!(told);
 }
 
 #[test]
@@ -3503,32 +3398,6 @@ fn the_tools_say_old_messages_are_taken_back_after_and_not_surely() {
 }
 
 #[test]
-fn turning_messages_off_drops_the_notices_still_waiting() {
-    // #721 review round 3, R3-P1-06.
-    let mut world = World::on();
-    world.transcripts.prompt(CLAUDE, "c0", "Ask Quiet");
-    let held = world.send(("claude", CLAUDE), QUIET, "Are you there?");
-    let id = held["id"].as_str().unwrap().to_owned();
-    std::fs::remove_file(world.channel.join(format!("sessions/{CLAUDE}.json"))).unwrap();
-    world.check_in(QUIET);
-    world.maintain(SENT_AT + 10_000);
-    assert_eq!(world.messaging.told.len(), 1, "a notice waits for Claude");
-    world
-        .messaging
-        .settings_turned_off("agentMessages", &world.snapshot);
-    assert!(world.messaging.told.is_empty());
-    world.check_in(CLAUDE);
-    world.maintain(SENT_AT + 15_000);
-    let told = std::fs::read_dir(world.channel.join(format!("prompts/{CLAUDE}")))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .any(|words| words.contains(&id));
-    assert!(!told);
-}
-
-#[test]
 fn a_held_message_goes_in_at_the_pass_its_chain_has_got_to() {
     // #721 review round 3, R3-P2-05: the chain went on to its limit while
     // the message was held; its recipient's answer is past the limit too.
@@ -3561,6 +3430,109 @@ fn a_held_message_goes_in_at_the_pass_its_chain_has_got_to() {
         json!({"reply_to":held,"text":"Done"}),
     );
     assert_eq!(answer["state"], "refused", "past the limit of 4: {answer}");
+}
+
+/// Whatever Agent HUD left for `session` (a Claude Code session) in its
+/// plugin's folder: words its next turn would begin with.
+fn left_for(world: &World, session: &str) -> Vec<String> {
+    std::fs::read_dir(world.channel.join(format!("prompts/{session}")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter_map(|left| left["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_held_message_going_in_leaves_nothing_in_its_senders_session() {
+    // 2026-12-13 the owner chose to drop the notice to the sender (#727).
+    // Nothing goes into the sender's session, so nothing there can be read
+    // as someone speaking: no relay round restarts on it (R3-P1-04), no
+    // notice waits for a sender to come back (R3-P2-03). The sender reads
+    // the outcome with get_message.
+    let mut world = World::on();
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Quiet");
+    let held = world.send(("claude", CLAUDE), QUIET, "Are you there?");
+    let id = held["id"].as_str().unwrap().to_owned();
+    let before = left_for(&world, CLAUDE);
+    world.check_in(QUIET);
+    world.maintain(SENT_AT + 10_000);
+    assert!(world
+        .channel
+        .join(format!("prompts/{QUIET}/{id}.json"))
+        .exists());
+    assert_eq!(left_for(&world, CLAUDE), before, "nothing for the sender");
+    assert_eq!(world.get(&json!(id))["state"], "queued");
+}
+
+#[test]
+fn two_messages_held_in_one_turn_both_go_in_whichever_comes_back_first() {
+    // R3-P1-03: the second is no longer let go when the first goes in.
+    let mut world = World::on();
+    world.harness();
+    std::fs::remove_file(
+        world
+            .harness_channel
+            .join(format!("sessions/{HARNESS_OWN}.json")),
+    )
+    .unwrap();
+    world
+        .transcripts
+        .prompt(CLAUDE, "c0", "Ask Quiet and Harness");
+    let to_quiet = world.send(("claude", CLAUDE), QUIET, "For Quiet");
+    let to_harness = world.send(("claude", CLAUDE), HARNESS, "For Harness");
+    assert_eq!(
+        (to_quiet["state"].as_str(), to_harness["state"].as_str()),
+        (Some("held"), Some("held"))
+    );
+    let to_harness = to_harness["id"].as_str().unwrap().to_owned();
+    world.check_in(QUIET);
+    world.maintain(SENT_AT + 10_000);
+    // Whatever was left for Claude begins its next turn.
+    for (turn, words) in left_for(&world, CLAUDE).iter().enumerate() {
+        world.transcripts.prompt(CLAUDE, &format!("n{turn}"), words);
+    }
+    std::fs::write(
+        world
+            .harness_channel
+            .join(format!("sessions/{HARNESS_OWN}.json")),
+        br#"{"at":1}"#,
+    )
+    .unwrap();
+    world.maintain(SENT_AT + 15_000);
+    assert!(world.harness_prompt(&to_harness).exists());
+}
+
+#[test]
+fn a_held_message_that_could_not_be_left_holds_no_pass_for_its_sender() {
+    // R3-P2-04: refused once tried, it says so to get_message only; its
+    // sender sending again is no further pass.
+    let mut world = World::on();
+    world.transcripts.prompt(CODEX, "u0", "Ask Quiet");
+    let held = world.send(("codex", CODEX), QUIET, "Are you there?");
+    let id = held["id"].as_str().unwrap().to_owned();
+    let queued = world.codex.0.lock().unwrap().len();
+    world.check_in(QUIET);
+    let folder = world.channel.join(format!("prompts/{QUIET}"));
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(&folder, b"in the way").unwrap();
+    world.maintain(SENT_AT + 10_000);
+    std::fs::remove_file(&folder).unwrap();
+    let read = world.get(&json!(id));
+    assert_eq!(read["state"], "refused", "{read}");
+    assert_eq!(read["delivered"], false);
+    // Whatever was left for Codex begins its next turn.
+    let left = world.codex.0.lock().unwrap()[queued..]
+        .iter()
+        .map(|request| request.text.clone())
+        .collect::<Vec<_>>();
+    for (turn, words) in left.iter().enumerate() {
+        world.transcripts.prompt(CODEX, &format!("n{turn}"), words);
+    }
+    let again = world.send(("codex", CODEX), QUIET, "Are you there now?");
+    assert_eq!(again["pass"], 1, "{again}");
 }
 
 impl Preferences {

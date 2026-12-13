@@ -152,7 +152,7 @@ impl Journal {
         })
     }
     /// The highest pass `chain` has got to among messages that went (#721
-    /// review round 2): a notice told later never counts below it.
+    /// review round 2): a held message that goes in later counts from it.
     pub fn top_count(&self, chain: &str) -> u32 {
         self.messages
             .iter()

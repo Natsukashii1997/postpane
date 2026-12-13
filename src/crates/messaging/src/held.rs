@@ -8,7 +8,9 @@
 //! the user speaks there, or messages are turned off, it never goes. It
 //! keeps its chain and pass; held, it is no round. Its words wait in memory
 //! only, never in the journal: after a restart a held message cannot go,
-//! and says so. Its sender is told once it went in (`told`).
+//! and says so. Its sender reads what became of it with get_message: no
+//! notice goes into the sender's session (the owner dropped it 2026-12-13,
+//! #727), so nothing there can be taken for someone speaking.
 use super::*;
 
 /// How long after its sending a held message may still go in by itself.
@@ -24,9 +26,9 @@ pub(crate) struct Held {
 
 pub(crate) fn held_reason(zh: bool, why: &str) -> String {
     if zh {
-        format!("{why} 消息先由驿窗扣着：一天内这个会话的插件重新报到时，驿窗会自动补送一次，送出后 get_message 显示 queued，你的会话也会收到一条通知。不要换别的路重发。")
+        format!("{why} 消息先由驿窗扣着：一天内这个会话的插件重新报到时，驿窗会自动补送一次，结果用 get_message 查（送出后显示 queued）。不要换别的路重发。")
     } else {
-        format!("{why} Agent HUD holds the message: if the session's plugin checks in again within a day, it goes in by itself once, get_message then says queued, and your session is told. Do not send it again another way.")
+        format!("{why} Agent HUD holds the message: if the session's plugin checks in again within a day, it goes in by itself once; read what became of it with get_message (queued once it went). Do not send it again another way.")
     }
 }
 
@@ -74,14 +76,6 @@ impl Messaging {
             "deepseekMessages" => DEEPSEEK_MESSAGES_OFF.to_owned(),
             _ => return,
         };
-        // Notices still to be told go too: each would start a turn (#721
-        // review round 3).
-        self.told.retain(|notice| match key {
-            "agentMessages" => false,
-            "claudeMessages" => notice.message.from.client != "claude",
-            "deepseekMessages" => notice.message.from.client != "deepseek",
-            _ => true,
-        });
         for message in self.held_messages() {
             let hit = match key {
                 "agentMessagesAsUser" => message.form == PromptForm::Own,

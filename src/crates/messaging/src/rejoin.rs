@@ -96,7 +96,7 @@ impl Messaging {
     /// words are let go only once the client answered: refused before
     /// anything was handed over (its plugin gone again a moment ago), it is
     /// held on until its day ends; refused once handed over, or uncertain,
-    /// it is not tried again, and its sender is told which.
+    /// it is not tried again; get_message says which.
     pub(crate) fn rejoin(
         &mut self,
         mut message: Message,
@@ -147,15 +147,9 @@ impl Messaging {
         let recipient = party(host.snapshot, &client, &message.to.session_id);
         let falls = state == "refused";
         (self.fly)(flight(&message.from, &recipient, from_left, false, falls));
-        let outcome = match state {
-            "refused" => told::Outcome::Failed,
-            "uncertain" => told::Outcome::Unsure,
-            _ => {
-                let to = message.to.session_id.clone();
-                self.settle_parent(message.reply_to.as_deref(), &client, &to, &message.id);
-                told::Outcome::Sent
-            }
-        };
-        self.tell(message, outcome, host, now);
+        if state != "refused" && state != "uncertain" {
+            let to = message.to.session_id.clone();
+            self.settle_parent(message.reply_to.as_deref(), &client, &to, &message.id);
+        }
     }
 }

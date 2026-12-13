@@ -26,7 +26,6 @@ mod snapshot;
 mod start;
 #[cfg(test)]
 mod tests;
-mod told;
 mod tools;
 mod transcript;
 mod withdraw;
@@ -126,9 +125,6 @@ pub struct Messaging {
     /// The words of each held message, by its id, kept only in memory
     /// until its session comes back (#721).
     held: std::collections::BTreeMap<String, held::Held>,
-    /// Notices of held messages still to be told to their senders, in
-    /// memory only (`told`).
-    told: Vec<told::Notice>,
 }
 
 impl Messaging {
@@ -150,7 +146,6 @@ impl Messaging {
             follow,
             fly,
             held: Default::default(),
-            told: Vec::new(),
         }
     }
 
@@ -201,14 +196,13 @@ impl Messaging {
     /// Whether any message still waits for something maintenance does: its
     /// delivery to be captured, or its answer to be thrown back.
     pub fn waiting(&self) -> bool {
-        self.journal.pending() || !self.told.is_empty()
+        self.journal.pending()
     }
     pub fn maintain(&mut self, host: &Host<'_>, now: i64) {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
         let mut changed = self.journal.prune(now);
         changed |= self.maintain_held(host, now);
-        self.tell_waiting(host, now);
         changed |= self.fly_answers(host, now);
         let mut withdrawn = Vec::new();
         for message in self.journal.messages_mut() {
