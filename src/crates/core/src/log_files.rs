@@ -552,7 +552,7 @@ mod tests {
     fn an_empty_write_ahead_log_is_no_change_to_its_database() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(".hermes/state.db");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
         fs::write(&path, b"db").unwrap();
         let read = |path: &Path| {
             let stamp = stamp(path, "hermes", &fs::metadata(path).unwrap());
