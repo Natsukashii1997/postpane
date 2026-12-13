@@ -436,6 +436,10 @@
       // conversation holds its words.
       const shape = page.shape(document, true);
       const shown = shape.length ? { missing: shape } : {};
+      // Not shown, it may have drawn nothing at all (#717: loaded again in a
+      // minimized window): what it lacks is then no sign of ChatGPT's page.
+      if (shape.length && document.visibilityState === "hidden")
+        shown.away = true;
       // The newest prompt, when the page is at the conversation's end: an
       // earlier one of PostPane's says its last words are not there (#669).
       const newest = page.behind(document) ? null : page.lastPromptId(document);
