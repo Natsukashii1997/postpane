@@ -438,7 +438,9 @@
     // `loaded`: the newest prompt shows with its answer after it, or one is
     // being written; a page that shows only a prompt yet (its history still
     // drawing) or nothing is asked again soon.
-    if (command.op === "reread") {
+    if (command.op === "reread" || command.op === "rereadSame") {
+      const sibling = command.op === "rereadSame";
+      const here = page.conversationId(location.href);
       if (
         command.conversation &&
         page.conversationId(location.href) !== command.conversation
@@ -461,6 +463,28 @@
       // earlier one of PostPane's says its last words are not there (#669).
       const newest = page.behind(document) ? null : page.lastPromptId(document);
       if (newest) shown.promptId = newest;
+      const matches = (current) =>
+        !sibling ||
+        (!!command.conversation &&
+          !!newest &&
+          newest === command.promptId &&
+          !!current?.messageId &&
+          !!command.progress &&
+          (!command.progress.id || current.messageId === command.progress.id) &&
+          current.markdown.length >= command.progress.chars);
+      if (
+        sibling &&
+        (!matches(seen) ||
+          !ready() ||
+          stale ||
+          page.cutOff(document) ||
+          page.broke(document) ||
+          !seen?.markdown.trim() ||
+          shape.some((x) => x !== "composer"))
+      ) {
+        reply({ ok: false });
+        return false;
+      }
       if (page.cutOff(document)) stale = true;
       if (stale && !page.streaming(document)) {
         reply({
@@ -492,6 +516,15 @@
           told: false,
           loaded,
           ...(undrawn && { undrawn }),
+          ...(newest &&
+            page.streaming(document) && {
+              progress: page.answered(document)
+                ? {
+                    id: seen?.messageId ?? null,
+                    chars: seen?.markdown.length ?? 0,
+                  }
+                : { id: null, chars: 0 },
+            }),
           ...shown,
         });
         return false;
@@ -516,7 +549,16 @@
       setTimeout(() => {
         const now = page.lastReply(document);
         const told =
+          !stopped &&
+          !leaving &&
+          !stale &&
+          !page.cutOff(document) &&
+          !page.broke(document) &&
+          here === page.conversationId(location.href) &&
+          !page.behind(document) &&
+          newest === page.lastPromptId(document) &&
           ready() &&
+          matches(now) &&
           now?.messageId === seen.messageId &&
           now.markdown === seen.markdown;
         if (told) tellComplete(now, { reread: true });
