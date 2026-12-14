@@ -2,14 +2,15 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
-## 新开 ChatGPT 对话时，ChatGPT 恢复出的驿窗旧送审不再被当成常浩的草稿（#728）（2026-12-14，Claude，常浩 2026-12-14 原话「帮会我修复这个bug」；PR #729 已合并 `4a04f0ed`，已从 main 装机回读；插件 0.2.30 待常浩重新加载）
+## 新开 ChatGPT 对话时，ChatGPT 恢复出的驿窗旧送审不再被当成常浩的草稿（#728）（2026-12-14，Claude，常浩 2026-12-14 原话「帮会我修复这个bug」；PR #729 已合并 `4a04f0ed`，已从 main 装机回读；插件 0.2.30 已重新加载，真实 Chrome 自检复跑通过）
 
 - 时间：开工 `2026-12-14 13:36`。来由：新开审核对话反复停在「ChatGPT 输入框里有你没发出的字」，常浩截图（#228 done-audit 1.0.1 送审）。
 - 原因：本机 `handoffs.json` 11 次全是新开对话（`notOpened`、对话号为空），续审一次没有；12-14 自检也因此失败。13:3x 在常浩 Chrome 新开 `chatgpt.com` 只读查看：输入框自动恢复出驿窗 12:21 已开出、已审完的首轮送审 `【驿窗送审 h1a272c8962b02~0】…`（去空白 833 字）。ChatGPT 把新对话页输入框的字存成草稿、下次新开原样放回；插件开新对话只认这一次的字，把自己的旧送审当成常浩草稿停下。
 - 改了哪些文件：`background.js`（新开对话记整段话的指纹 `openedPrints`，去空白 SHA-256，最近 20 条，`chrome.storage.local`，只存指纹；送字和问空白页能不能关时带上；读不到不写）；`page.js`（`print`、`leftBefore`、`still`：新对话页输入框整段与指纹一字不差才认领，动手那一刻同步核对页面上当前那个输入框，等待期间被重画两个都不动）；`content.js`（送字、`closable` 按指纹判断，`closable` 改异步）；`manifest.json` 0.2.29 → 0.2.30；`docs/chatgpt-channel.md`；`docs/LESSONS.md` L-109。
 - 测试：新增 `page.test.mjs` 7 条、`content.test.mjs` 1 条、`background.test.mjs` 2 条；修前复现 `red.txt`，拿掉修复六条挂 `red-r2.txt`，各轮返修前的版本上新测试都挂（`red-r3.txt`、`red-r4.txt`）。改了原有测试 1 处（`composer()` 加可选参数 `secure`，不传时行为不变）。`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 636/636，Chrome 插件 335/335）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。证据 `evidence/2026-12-14-728-open-leftover/`。
 - 审查：Codex 独立只读四轮（没走 ChatGPT 接力：新开对话会撞上这个 bug）。第 1 轮（请求行正则版）返修 P1-01（补在驿窗字后的字被删）、P1-02（草稿里抄请求号被删）→ 改认指纹；第 2 轮返修 P1-03（算指纹期间补字）、P2-01（读失败覆盖）；第 3 轮返修 P1-03 余下的输入框重画路径；第 4 轮（受审 `74fafbe8`）通过，未决 P0 0、P1 0。原文 `codex-review*.txt`。
-- 验证：替身通过（真 Chromium 页面替身 + 插件测试）。真实 Chrome 里的新开对话要插件重新加载到 0.2.30 后才验得了，未验。
+- 验证：替身通过（真 Chromium 页面替身 + 插件测试）。真实 Chrome 里的新开对话要插件重新加载到 0.2.30 后才验得了。
+- 真环境复验（17:10 补）：常浩 17:06 重新加载插件（`postpane.log` 17:06:53 重连后不再写「版本对不上」）。把今天失败的自检复跑一次（`self-check/state.json` 的 `done` 清空，原状态和第一次结果备份在 `evidence/2026-12-14-728-open-leftover/self-check-*.json`）：17:08:13「结果通过：7 秒送出，11 秒收到回信（2 字）；页面认得全；插件 0.2.30 与驿窗一致」。这是真实 Chrome 里新开对话一次，不含「输入框里有驿窗上一轮送审残留」那一路：那份残留已在 15 点后清掉，带残留的真实情形要等下次新开对话自然遇上。
 - 截图：无界面改动。
 - 发布与回读：2026-12-14 15:22 合并执行器按策略合并（记录 `m-20261214152217-9e46c6`）→ `4a04f0ed`，主目录已拉齐。合并前守卫要求「动了原有测试」那一项另审，`change-review.mjs review` 交 Codex 审过通过。15:23 从 `4a04f0ed` 打包，`install.sh 728-open-leftover`：装前 `b21944222a19` 已备份，产物 = 已装 = `2e45348aa4f3`，签名一致，冒烟侧栏在动、小人正常。15:23:57 日志「插件 0.2.29，驿窗按 0.2.30 打包」，等常浩重新加载。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/PostPane-b21944222a19.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 代你定：清掉常浩 Chrome 新对话页里那份残留（`h1a272c8962b02~0`，驿窗 12:21 已发出、已审完的送审）｜因为：0.2.30 之前没记指纹，新版也认不出，不清下次新开照样被拦｜撤回：原文备份在 `evidence/2026-12-14-728-open-leftover/leftover-h1a272c8962b02~0.txt`，粘回新对话页即可｜证据：清前去空白 833 字与备份一致，清后另开新对话页输入框 0 字。
