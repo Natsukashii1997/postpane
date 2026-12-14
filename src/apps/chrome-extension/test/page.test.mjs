@@ -310,6 +310,51 @@ test("words typed while the fingerprint is made keep the box as it is", async ()
   await fresh.close();
 });
 
+// #729 review round 3: the box drawn anew while the fingerprint is made,
+// his words in the new one, focused. Neither is touched, nothing is sent,
+// and a page asked then holds a draft.
+test("a box drawn anew while the fingerprint is made is left as it is", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const prints = await printsOf(fresh, [EARLIER]);
+  await fresh.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      const old = document.querySelector(".ProseMirror");
+      const drawn = old.cloneNode(false);
+      drawn.textContent = old.textContent + "我补一句";
+      old.replaceWith(drawn);
+      drawn.focus();
+      window.drawn = drawn;
+      window.old = old;
+      return digest;
+    };
+  });
+  const said = await open(fresh, NOW, prints);
+  assert.equal(said.ok, false);
+  assert.equal(said.pressed, false);
+  assert.equal(
+    await fresh.evaluate(() => window.drawn.textContent),
+    `${EARLIER}我补一句`,
+  );
+  assert.equal(await fresh.evaluate(() => window.sent), undefined);
+  // `still` holds to the box on the page: the old one, words and all, is not.
+  assert.equal(
+    await fresh.evaluate(
+      (left) => {
+        document.querySelector(".ProseMirror").textContent =
+          window.old.textContent;
+        return PostPanePage.drafting(document, [], left);
+      },
+      EARLIER.replace(/\s/g, ""),
+    ),
+    false,
+    "the box now on the page, holding just them, is not a draft",
+  );
+  await fresh.close();
+});
+
 // In a conversation the rule is as it was (#669): PostPane's words there are
 // known by what it put in, and an earlier opening's are not among them.
 test("in a conversation, an earlier opening's words are still taken for a draft", async () => {

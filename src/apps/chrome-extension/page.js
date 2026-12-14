@@ -344,7 +344,12 @@
    * found to be an earlier opening's, not changed since (#729 review
    * P1-03). */
   const still = (box, left) =>
-    !!left && !!box && bare(box.textContent) === left;
+    !!left &&
+    !!box &&
+    box.isConnected &&
+    // The box on the page now, not one drawn over meanwhile (round 3).
+    box === box.ownerDocument.querySelector(SEL.composer) &&
+    bare(box.textContent) === left;
 
   /** The box the conversation scrolls in, and its last drawn turn. */
   function scroller(doc) {
@@ -768,6 +773,10 @@
     // (#669).
     const left = bare(box.textContent) ? await leftBefore(doc, prints) : "";
     timely();
+    // The box drawn anew while the fingerprint was made (#729 review round
+    // 3): nothing is done to either; a second try looks at the new one.
+    if (doc.querySelector(SEL.composer) !== box)
+      return unsent("composer-mismatch");
     // Read now, after the fingerprint was made: what is emptied next is
     // what was looked at, with nothing done to the page in between.
     const held = bare(box.textContent);
@@ -777,6 +786,8 @@
     if (held && !ours()) return unsent("draft");
     if (held) {
       timely();
+      // What is emptied is the box just looked at (round 3).
+      box.focus();
       doc.execCommand("selectAll", false);
       timely();
       doc.execCommand("delete", false);
