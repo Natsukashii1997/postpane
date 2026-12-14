@@ -550,6 +550,47 @@ test("words that open a conversation go from a new chat's page only", async () =
   await blank.close();
 });
 
+// #728: chatgpt.com put an earlier opening's words back in a new chat's
+// box. Opening a conversation, they are emptied and the words go; the page
+// holding them may be closed. In a conversation they are still a draft.
+test("an earlier opening's words in a new chat's box neither stop an opening nor keep the page", async () => {
+  const LEFT = "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审";
+  const blank = await at("/");
+  await blank.evaluate((text) => {
+    document.querySelector(".ProseMirror").textContent = text;
+  }, LEFT);
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null }),
+    true,
+  );
+  const sent = await command(blank, {
+    op: "submit",
+    text: "【驿窗送审 h1a2730922f305~0】\n这一次",
+    conversation: null,
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(
+    (await blank.evaluate(() => window.sent)).replace(/\s/g, ""),
+    "【驿窗送审h1a2730922f305~0】这一次",
+  );
+  await blank.close();
+  const shown = await at(`/c/${OPENED}`);
+  await shown.evaluate((text) => {
+    document.querySelector(".ProseMirror").textContent = text;
+  }, LEFT);
+  assert.equal(
+    await command(shown, { op: "closable", conversation: OPENED }),
+    false,
+  );
+  const held = await command(shown, {
+    op: "submit",
+    text: "【驿窗送审 h1~send2】\n续审",
+    conversation: OPENED,
+  });
+  assert.equal(held.reason, "draft");
+  await shown.close();
+});
+
 // Round 5, review test 5: moved on to a conversation of his as send was
 // pressed, before the words' prompt showed: the newest prompt there is not
 // told as theirs.

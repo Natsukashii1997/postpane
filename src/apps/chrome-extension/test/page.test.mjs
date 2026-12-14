@@ -163,6 +163,105 @@ test("a draft of Changhao's in the composer is kept, and nothing is sent", async
   }
 });
 
+// #728: chatgpt.com keeps what was in a new chat's box and puts it back on
+// the next new chat's page, words PostPane sent from there included
+// (2026-12-14: its review of 12:21, sent and answered, back in the box of a
+// new chat at 13:3x). Opening a conversation, PostPane's words of an earlier
+// opening, named by their request whole, or the daily self-check's line,
+// are emptied out; anything else is Changhao's.
+test("on a new chat's page, PostPane's words of an earlier opening are emptied and these sent", async () => {
+  const text = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
+  for (const left of [
+    "【驿窗送审 h1a272c8962b02~0】\nL2 · my-skills #147 完成度复评\n审查 https://github.com/x/y/pull/227",
+    "【驿窗送审 h1a272c8962b02~send1797223335141】\n第 2 轮复审",
+    "【驿窗送审 h1a272c8962b02~format1797223335141】\n补四行",
+    "自检 2026-12-13，只回 OK",
+  ]) {
+    const fresh = await composer({ draft: left });
+    assert.deepEqual(await open(fresh, text), { ok: true }, left);
+    assert.equal(
+      (await fresh.evaluate(() => window.sent)).replace(/\s/g, ""),
+      text.replace(/\s/g, ""),
+      left,
+    );
+    await fresh.close();
+  }
+});
+
+test("on a new chat's page, any other draft is Changhao's and kept", async () => {
+  const text = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
+  for (const [draft, leftover] of [
+    ["我自己还没发的问题", false],
+    ["看看这段：【驿窗送审 h1a272c8962b02~0】第 1 轮", false],
+    ["【驿窗送审 这几个字是什么意思？", false],
+    ["【驿窗送审 h1a272c8962b02~", false],
+    ["【驿窗送审 h1a272c8962b02~0", false],
+    ["【驿窗送审 我的问题~0】帮我看看", false],
+    ["自检 2026-12-13，只回 OK，顺便问一句", false],
+    ["自检一下，只回 OK", false],
+    // With a file of Changhao's beside them (as #669 reads one).
+    ["【驿窗送审 h1a272c8962b02~0】\n上一次的送审", "file"],
+  ]) {
+    const fresh = await composer({ draft });
+    if (leftover === "file") await withFile(fresh);
+    assert.deepEqual(
+      await open(fresh, text),
+      { ok: false, reason: "draft", pressed: false },
+      draft,
+    );
+    assert.equal(
+      await fresh.evaluate(
+        () => document.querySelector(".ProseMirror").textContent,
+      ),
+      draft,
+    );
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    await fresh.close();
+  }
+});
+
+// A new chat's page holding only an earlier opening's words loses nothing
+// loaded again or closed (#728): a tab a failed opening left is closed once
+// its relay ends. In a conversation, or with a file beside them, it would.
+test("an earlier opening's words are no draft on a new chat's page only", async () => {
+  const fresh = await composer({
+    draft: "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审",
+  });
+  const drafting = (page, own, fresh) =>
+    page.evaluate(
+      ([own, fresh]) => PostPanePage.drafting(document, own, fresh),
+      [own, fresh],
+    );
+  assert.equal(await drafting(fresh, [], true), false);
+  assert.equal(await drafting(fresh, [], false), true);
+  const filed = await composer({
+    draft: "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审",
+  });
+  await withFile(filed);
+  assert.equal(await drafting(filed, [], true), true);
+  const his = await composer({ draft: "我自己还没发的问题" });
+  assert.equal(await drafting(his, [], true), true);
+  await Promise.all([fresh, filed, his].map((page) => page.close()));
+});
+
+// In a conversation the rule is as it was (#669): PostPane's words there are
+// known by what it put in, and an earlier opening's are not among them.
+test("in a conversation, an earlier opening's words are still taken for a draft", async () => {
+  const left = "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审";
+  const fresh = await composer({ draft: left });
+  assert.equal(
+    (await send(fresh, "【驿窗送审 h1~send2】\n续审")).reason,
+    "draft",
+  );
+  assert.equal(
+    await fresh.evaluate(
+      () => document.querySelector(".ProseMirror").textContent,
+    ),
+    left,
+  );
+  await fresh.close();
+});
+
 // #429: chatgpt.com turns one paste of between 8000 and 10000 characters into
 // an attachment (2026-11-19: 8000 stayed text, 10000 became 「粘贴的文本.txt」).
 // The page then shows no prompt bubble and the words are not on it, so the
@@ -234,6 +333,23 @@ const send = (page, text, own) =>
     ([text, own]) =>
       PostPanePage.submit(document, text, Infinity, () => true, own),
     [text, own],
+  );
+/** A file waiting beside the box, as page.js knows one (#669). */
+const withFile = (page) =>
+  page.evaluate(() =>
+    document
+      .querySelector("form")
+      .insertAdjacentHTML(
+        "afterbegin",
+        "<div data-composer-attachments><div></div></div>",
+      ),
+  );
+/** `submit` as an opening asks it: on a new chat's page (#728). */
+const open = (page, text) =>
+  page.evaluate(
+    (text) =>
+      PostPanePage.submit(document, text, Infinity, () => true, [], true),
+    text,
   );
 const attachments = (page) =>
   page.evaluate(() => document.querySelectorAll(".attachment").length);

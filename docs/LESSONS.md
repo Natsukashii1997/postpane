@@ -882,3 +882,11 @@
 - 正确做法：拿「找不到某个元素」推断「页面改版」之前，先排除「页面没显示、根本没画」：让页面把 `document.visibilityState` 一起报回来，没显示、最新一轮又没确认答完或在写（`loaded: false`）的不判改版，只当没加载好，照常重读。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-13-693-lid-sleep-3/`（`turns.txt` 12:09:06 那行 `minimized: true`、`fronted: true`、`changed`；`shadow.jsonl` 显示服务端 12:08:45 已写完）；#693、#717 评论。
 - 升级：〔机检〕已升级（2026-12-13，#717）：`background.test.mjs`「loaded again and drawing nothing in a window not shown, the page is not told as changed」、`content.test.mjs`「asked to read again, a page not shown says so with what it lacks」，进必经检查 `check`。
+
+## L-109 ChatGPT 把新对话页输入框里的字存成草稿、下次新开时原样放回，驿窗自己发出过的送审也在内；插件开新对话时只认「这一次」的字，把自己上一次的送审当成常浩的草稿停下，之后每次新开都卡在同一份残留上（2026-12-14）
+
+- 现象：12-12 起新开审核对话反复报「ChatGPT 输入框里有你没发出的字」，11 次全是新开对话（`cause: notOpened`、对话号为空），往已有对话续审一次没有；12-14 每日自检也因此失败。会话和常浩先后几次手动清草稿重送，问题照旧回来。
+- 根因：2026-12-14 13:3x 在常浩 Chrome 里新开 `chatgpt.com` 只读查看，输入框自动恢复出 `【驿窗送审 h1a272c8962b02~0】…`，是驿窗 12:21 那次已开出、已审完的首轮送审原文，一字不差（去空白 833 字）。ChatGPT 发出后没清掉新对话页的草稿。`background.js` 的 `openIn` 调 `submit` 不带 `own`，`page.js` 的 `press` 只认 `own` 和这次的 `text`，于是 `unsent("draft")`。#669 定「认不出的都算常浩的」，只考虑了同一个会话里驿窗记过的字，没考虑第三方页面会把别处的字搬回来。
+- 正确做法：判断「输入框里的字是谁的」，要算上第三方页面自己会恢复、搬运的内容。驿窗的字自带只有驿窗会生成的请求号（`【驿窗送审 h<十六进制>~<尝试|send毫秒|format毫秒>】`），新对话页上整段以完整请求行开头的、或是每日自检那句固定的话，算驿窗的，清掉再送；带附件、请求行不完整、不是这两种的仍算常浩的。已有对话里的规则不变。排查「反复出现的拦截」先把本机记录按条件分组（这次一分就看出全在新开对话），再去现场看拦截的到底是什么，不先猜。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/`（`red.txt` 修前复现、`red-all.txt` 拿掉修复时三条挂、`fix.patch`）；#728。
+- 升级：〔机检〕已升级（2026-12-14，#728）：`page.test.mjs` 新对话页三条、`content.test.mjs`「an earlier opening's words in a new chat's box neither stop an opening nor keep the page」，进必经检查 `check`。
