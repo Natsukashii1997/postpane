@@ -1277,3 +1277,59 @@ test("relay recovery: timed-out removal cannot authorize a close or undo newer w
     await page.close();
   }
 });
+
+test("relay recovery: a trusted press before the first message owns the composer", async () => {
+  const { page, tabId, id } = await open(737);
+  const old = "【驿窗送审 h1~send1】\nold";
+  try {
+    await page.evaluate((old) => {
+      document.querySelector(".ProseMirror").textContent = old;
+      window.clicks = [];
+      document.querySelector("#slot").addEventListener("click", (e) => {
+        window.clicks.push([e.isTrusted, window.sent]);
+      });
+    }, old);
+    const point = await page.locator("#slot").boundingBox();
+    await page.mouse.move(
+      point.x + point.width / 2,
+      point.y + point.height / 2,
+    );
+    await worker.evaluate(
+      async ({ tabId, id, old }) => {
+        const post = chrome.tabs.sendMessage;
+        let release, ready;
+        const paused = new Promise((r) => (ready = r));
+        const gate = new Promise((r) => (release = r));
+        chrome.tabs.sendMessage = async (...args) => {
+          if (args[1].op === "submit") {
+            ready();
+            await gate;
+          }
+          return post.apply(chrome.tabs, args);
+        };
+        const pending = submit(tabId, "next", Date.now() + 8000, id, [old]);
+        globalThis.resumeFirst = () => {
+          chrome.tabs.sendMessage = post;
+          release();
+          return pending;
+        };
+        await paused;
+      },
+      { tabId, id, old },
+    );
+    await page.mouse.down();
+    const result = await worker.evaluate(() => resumeFirst());
+    const before = await page.locator(".ProseMirror").textContent();
+    await page.mouse.up();
+    assert.equal(before, old);
+    assert.deepEqual(await page.evaluate(() => window.clicks), [[true, old]]);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.pressed, false);
+  } finally {
+    await worker.evaluate(() => {
+      globalThis.resumeFirst?.();
+      delete globalThis.resumeFirst;
+    });
+    await page.close();
+  }
+});

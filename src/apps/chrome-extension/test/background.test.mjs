@@ -5734,3 +5734,56 @@ test("relay recovery: a restarted worker never treats an interrupted cache updat
   assert.equal(result.ok, true);
   assert.deepEqual([...submits[0].own], []);
 });
+
+test("relay recovery: restarting after the first removal write fails cannot reclaim old words", async () => {
+  for (const fault of ["reject", "hang", "legacy"]) {
+    let session, finish;
+    const first = [];
+    await sending([{ ok: true, promptId: "p1" }], {
+      submits: first,
+      rig(chrome, listeners) {
+        session = chrome.storage.session;
+        finish = () =>
+          listeners.message(
+            {
+              type: "turn",
+              phase: "complete",
+              conversation: first[0].conversation,
+              promptId: "p1",
+              reply: "done",
+              messageId: "m1",
+            },
+            { tab: { id: 7 } },
+          );
+      },
+    });
+    const initial = await session.get("words");
+    assert.ok(initial.wordsSaved && initial.wordsSaved === initial.wordsIntent);
+    let failed = false;
+    const set = session.set;
+    session.set = async (value) => {
+      if ("wordsIntent" in value) {
+        failed = true;
+        if (fault === "hang") return never();
+        throw new Error("intent not committed");
+      }
+      return set(value);
+    };
+    finish();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.ok(failed);
+    assert.deepEqual((await session.get("words")).words, initial.words);
+    session.set = set;
+    const submits = [];
+    // Fresh worker, same Chrome session, no memory of the failed removal.
+    await sending([{ ok: true }], {
+      submits,
+      rig(chrome) {
+        if (fault === "legacy")
+          chrome.storage.session.set({ words: initial.words });
+        else chrome.storage.session = session;
+      },
+    });
+    assert.deepEqual([...submits[0].own], [], fault);
+  }
+});
