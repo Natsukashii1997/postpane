@@ -130,6 +130,10 @@ impl Messaging {
             operation: Operation::Enqueue,
             expected_turn_id: None,
         });
+        #[cfg(test)]
+        if self.crash_after_calling.as_deref() == Some(message.id.as_str()) {
+            return;
+        }
         let receipt = match receipt {
             Ok(receipt) => receipt,
             // Nothing was handed over: it stays held, words and all.

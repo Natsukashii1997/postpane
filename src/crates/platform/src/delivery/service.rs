@@ -40,6 +40,7 @@ impl LocalClients {
             timeout,
             deliveries: None,
             lose_outcome: Default::default(),
+            stop_after_record: Default::default(),
         })
     }
     /// Tests only: the next send's outcome is not saved (#721).
@@ -47,6 +48,15 @@ impl LocalClients {
     pub fn lose_next_outcome(&self) {
         self.lose_outcome
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Tests only: the send of `request_id` stops once its first receipt
+    /// is written, before the client is called (#721).
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn stop_after_recording(&self, request_id: &str) {
+        *self
+            .stop_after_record
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request_id.to_owned());
     }
     pub fn with_antigravity_transport(
         mut self,

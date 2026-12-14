@@ -3651,7 +3651,8 @@ fn a_withdrawal_confirmed_says_so_and_kept_says_why() {
 }
 
 /// A held message for Quiet, sent by Codex, handed over as Quiet checks in,
-/// and Agent HUD stopped right then and started again. Its id.
+/// and Agent HUD stopped right then (`World::restart` starts it again).
+/// Its id.
 fn cut_off_while_going_in(world: &mut World, text: &str, at: i64) -> String {
     let held = world.send(("codex", CODEX), QUIET, text);
     assert_eq!(held["state"], "held", "{held}");
@@ -3663,7 +3664,6 @@ fn cut_off_while_going_in(world: &mut World, text: &str, at: i64) -> String {
         .channel
         .join(format!("prompts/{QUIET}/{id}.json"))
         .exists());
-    world.restart();
     id
 }
 
@@ -3682,6 +3682,7 @@ fn a_held_message_cut_off_while_going_in_is_uncertain_and_never_sent_again() {
     let receipt = world.receipt_file(&id);
     let kept = std::fs::read(&receipt).unwrap();
     std::fs::write(&receipt, b"{").unwrap();
+    world.restart();
     for look in 0..3 {
         world.maintain(SENT_AT + 20_000 + look * 5_000);
         let read = world.get(&json!(id));
@@ -3702,6 +3703,7 @@ fn a_journal_read_back_after_a_restart_is_not_mistaken_before_the_first_look() {
     // look: read, replaced, and messages turned off.
     let mut world = World::on();
     let id = cut_off_while_going_in(&mut world, "Are you there?", SENT_AT + 10_000);
+    world.restart();
     let read = world.get(&json!(id));
     assert_ne!(read["delivered"], false, "{read}");
     assert_ne!(read["state"], "expired", "{read}");
@@ -3925,6 +3927,162 @@ fn a_held_message_stopped_before_its_client_was_called_claims_nothing() {
             assert_eq!(copies_for_quiet(&world), 1);
         }
     }
+}
+
+/// Sent as the user with a limit of 3: A, pass 3 of its chain, and B, pass 1
+/// of another, both say "Continue" and wait for Quiet. Ids of A and B.
+fn alike_pair(world: &mut World) -> (String, String) {
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+    world.send(("claude", CLAUDE), CODEX, "pass 1");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x1", &words);
+    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+    let back = back["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &back);
+    world.transcripts.prompt(CLAUDE, "c1", &words);
+    let a = world.send(("claude", CLAUDE), QUIET, "Continue");
+    assert_eq!(a["pass"], 3, "{a}");
+    let a = a["id"].as_str().unwrap().to_owned();
+    world.transcripts.prompt(CODEX, "u1", "Something else");
+    let b = world.send(("codex", CODEX), QUIET, "Continue");
+    assert_eq!(b["pass"], 1, "{b}");
+    (a, b["id"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_held_message_stopped_once_its_first_receipt_was_written_claims_nothing() {
+    // #721 review round 7, R6-P1-01: the local clients wrote B's first,
+    // uncertain receipt, and Agent HUD stopped before the plugin was given
+    // the words. That receipt is no sign B reached Quiet.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        as_user: true,
+        limit: Some(3),
+        ..Default::default()
+    });
+    let (a, b) = alike_pair(&mut world);
+    world.check_in(QUIET);
+    world.clients.stop_after_recording(&b);
+    world.messaging.crash_after_calling = Some(b.clone());
+    world.maintain(SENT_AT + 10_000);
+    world.restart();
+    let words = world.claude_words(QUIET, &a);
+    world.transcripts.prompt(QUIET, "q1", &words);
+    world.transcripts.reply(QUIET, "q1", "Answer to A");
+    world.live(
+        QUIET,
+        json!({"turnId":"q1","turnStartedAt":at(SENT_AT + 20_000),"endedAt":at(SENT_AT + 30_000)}),
+    );
+    world.maintain(SENT_AT + 40_000);
+    let read = world.get(&json!(b));
+    assert_ne!(read["answer"], "Answer to A", "{read}");
+    assert_eq!(read["state"], "uncertain", "{read}");
+    assert!(read["delivered"].is_null(), "{read}");
+    let next = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"to":CLAUDE,"text":"Done"}),
+    );
+    assert_eq!(next["state"], "refused", "A's pass 4, past 3: {next}");
+    assert_eq!(copies_for_quiet(&world), 1, "only A, B never sent");
+}
+
+#[test]
+fn a_reply_to_a_message_whose_receipt_cannot_be_read_counts_on_from_it() {
+    // #721 review round 7, R7-P1-01: sent in at pass 3 with a limit of 3,
+    // Agent HUD stopped, its receipt unreadable after the restart. Quiet got
+    // the words, labelled with their id, and answers with reply_to: pass 4.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: Some(3),
+        ..Default::default()
+    });
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+    world.send(("claude", CLAUDE), CODEX, "pass 1");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x1", &words);
+    let held = world.send(("codex", CODEX), QUIET, "pass 2, held");
+    let held = held["id"].as_str().unwrap().to_owned();
+    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+    let back = back["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &back);
+    world.transcripts.prompt(CLAUDE, "c1", &words);
+    world.send(("claude", CLAUDE), CODEX, "pass 3");
+    world.check_in(QUIET);
+    world.messaging.crash_after_handing_over = true;
+    world.maintain(SENT_AT + 10_000);
+    let receipt = world.receipt_file(&held);
+    std::fs::write(&receipt, b"{").unwrap();
+    world.restart();
+    let words = world.claude_words(QUIET, &held);
+    world.transcripts.prompt(QUIET, "q1", &words);
+    let answer = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"reply_to":held,"text":"Done"}),
+    );
+    assert_eq!(
+        answer["state"], "refused",
+        "pass 4 past the limit of 3: {answer}"
+    );
+}
+
+#[test]
+fn alike_words_count_from_the_higher_pass_among_them() {
+    // #721 review round 7: sent as the user, two messages Quiet received
+    // read alike; its next message counts on from the higher pass, not the
+    // newer one. In doubt, more, never fewer.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        as_user: true,
+        limit: None,
+        ..Default::default()
+    });
+    world.check_in(QUIET);
+    let (a, _b) = alike_pair(&mut world);
+    let words = world.claude_words(QUIET, &a);
+    world.transcripts.prompt(QUIET, "q1", &words);
+    let next = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"to":CLAUDE,"text":"Done"}),
+    );
+    assert_eq!(next["pass"], 4, "{next}");
+}
+
+#[test]
+fn a_labelled_reply_after_the_user_spoke_still_starts_the_count_again() {
+    // The owner's rule kept: a word the user types starts the count again,
+    // reply_to or not (Settings, "本AI连续来回上限").
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: Some(3),
+        ..Default::default()
+    });
+    world.check_in(QUIET);
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+    world.send(("claude", CLAUDE), CODEX, "pass 1");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x1", &words);
+    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+    let back = back["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &back);
+    world.transcripts.prompt(CLAUDE, "c1", &words);
+    let third = world.send(("claude", CLAUDE), QUIET, "pass 3");
+    let third = third["id"].as_str().unwrap().to_owned();
+    world
+        .transcripts
+        .prompt(QUIET, "u1", "Answer Claude, please");
+    let reply = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"reply_to":third,"text":"Here you are"}),
+    );
+    assert_eq!(
+        (reply["state"].as_str(), reply["pass"].clone()),
+        (Some("queued"), json!(1)),
+        "{reply}"
+    );
 }
 
 impl Preferences {

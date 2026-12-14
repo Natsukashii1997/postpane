@@ -228,6 +228,10 @@ pub struct LocalClients {
     /// Tests only: the next send's outcome cannot be saved, so it reads
     /// uncertain, as when the disk filled up after the client took it.
     lose_outcome: std::sync::atomic::AtomicBool,
+    /// Tests only: the send of this request stops right after its first
+    /// receipt is written, before the client is called, as when Agent HUD
+    /// quits there (#721 review round 7).
+    stop_after_record: Mutex<Option<String>>,
 }
 
 pub(crate) fn valid_name(value: &str) -> bool {

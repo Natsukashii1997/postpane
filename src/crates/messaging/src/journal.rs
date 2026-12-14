@@ -147,6 +147,19 @@ impl Journal {
                 && message.state != GOING_IN
         })
     }
+    /// What `session` may have been handed: messages Agent HUD stopped while
+    /// handing over, with no word from the plugin yet (#721 review round 7).
+    pub fn unproven<'a>(
+        &'a self,
+        client: &'a str,
+        session: &'a str,
+    ) -> impl Iterator<Item = &'a Message> + 'a {
+        self.messages.iter().rev().filter(move |message| {
+            message.to.client == client
+                && super::same_session(&message.to.session_id, session)
+                && message.state == GOING_IN
+        })
+    }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
     /// began it, handed a session of another AI and was not refused. A
     /// message held or taken back is no round (#721).

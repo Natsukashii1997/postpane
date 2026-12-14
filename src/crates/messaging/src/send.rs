@@ -236,40 +236,6 @@ impl Messaging {
         round.filter(|round| *round > cap).map(|_| cap)
     }
 
-    /// The chain the caller's message joins and its pass in it. The caller's
-    /// current turn began with one of Agent HUD's messages: the chain goes
-    /// on. It began with the user's own words: a new chain, the first pass.
-    /// `answers` is the message a reply answers.
-    pub(crate) fn next_pass(
-        &self,
-        caller: &Caller,
-        host: &Host<'_>,
-        answers: Option<&Message>,
-    ) -> (Option<String>, u32) {
-        let received = self
-            .journal
-            .received(&caller.client, &caller.session_id)
-            .collect::<Vec<_>>();
-        if received.is_empty() {
-            return (None, 1);
-        }
-        let parent = match transcript::current_prompt(host, caller) {
-            Some(Some(prompt)) => received
-                .iter()
-                .find(|message| transcript::is_message(&prompt, message))
-                .copied(),
-            Some(None) => None,
-            // The transcript could not be read: without a sign of the user,
-            // the message it answers, else the newest it received, goes on
-            // counting.
-            None => answers.or(received.first().copied()),
-        };
-        match parent {
-            Some(parent) => (Some(parent.chain.clone()), parent.count + 1),
-            None => (None, 1),
-        }
-    }
-
     pub(crate) fn form(&self) -> PromptForm {
         if self.preferences.as_user {
             PromptForm::Own

@@ -111,12 +111,14 @@ impl Messaging {
             .collect()
     }
 
-    /// Settles each message Agent HUD stopped while handing over, by its
-    /// receipt, which the local clients write before they call the client
-    /// (#721 review round 6): a receipt, its client was called, so it is
-    /// uncertain like any other message; none, it never went, and stands as
-    /// a held message whose words a restart lost; unreadable, it is left
-    /// going in, to be read again. True when the journal changed.
+    /// Settles each message Agent HUD stopped while handing over, only on
+    /// its plugin's word (#721 review round 7): its receipt reads the words
+    /// left in the plugin's folder (queued), taken, started, refused or
+    /// expired. No receipt at all, its client was never called (the local
+    /// clients write one before they call it): it never went. Anything else,
+    /// the first, uncertain receipt alone or one that cannot be read, leaves
+    /// it going in: uncertain, a round, no answer claimed, never resent.
+    /// True when the journal changed.
     pub(crate) fn prove_going_in(&mut self) -> bool {
         let going = self
             .journal
@@ -131,19 +133,28 @@ impl Messaging {
                 &message.to.session_id,
                 &message.request_id,
             );
-            match read {
-                Ok(Some(_)) => {
-                    message.state = "uncertain".into();
-                    message.reason = Some("Agent HUD stopped while handing this message over; whether it went in is not confirmed, do not send it again".into());
-                }
-                Ok(None) => {
-                    message.state = "expired".into();
-                    message.held = true;
-                    message.reason = Some("Agent HUD restarted before handing the held message over; it was not sent.".into());
-                }
+            let (state, reason) = match read {
+                Ok(Some(receipt)) => match receipt.state {
+                    DeliveryState::Uncertain => continue,
+                    state => (delivered(state), receipt.reason.as_deref().map(plain)),
+                },
+                Ok(None) => ("expired", Some("Agent HUD restarted before handing the held message over; it was not sent.".into())),
                 Err(_) => continue,
-            }
+            };
+            message.state = state.into();
+            message.reason = reason;
+            message.held = matches!(state, "refused" | "expired");
+            let went = matches!(state, "queued" | "taken" | "started");
+            let (client, to, id, reply_to) = (
+                message.to.client.clone(),
+                message.to.session_id.clone(),
+                message.id.clone(),
+                message.reply_to.clone(),
+            );
             self.journal.replace(message);
+            if went {
+                self.settle_parent(reply_to.as_deref(), &client, &to, &id);
+            }
             changed = true;
         }
         changed

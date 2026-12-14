@@ -89,6 +89,18 @@ impl LocalClients {
             receipt: receipt.clone(),
         };
         write_attempt(&file, &attempt, true)?;
+        {
+            let mut stop = self
+                .stop_after_record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if stop.as_deref() == Some(request.request_id.as_str()) {
+                *stop = None;
+                return Err(Failure::Unavailable(
+                    "Stopped after recording (test)".into(),
+                ));
+            }
+        }
         let sent = match request.provider {
             Provider::Claude => ClaudeChannel::new(self.paths.claude_channel.clone())
                 .leave(&request, now)

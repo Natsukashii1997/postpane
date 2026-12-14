@@ -18,6 +18,7 @@ mod held;
 mod journal;
 mod listing;
 mod outcome;
+mod passes;
 mod preferences;
 mod rejoin;
 mod replaces;
@@ -133,6 +134,10 @@ pub struct Messaging {
     /// as going in, before its client is called (#721 review round 6).
     #[cfg(test)]
     pub(crate) crash_before_handing_over: Option<String>,
+    /// Tests only: Agent HUD stops right after this held message's client
+    /// call returned, whatever it returned (#721 review round 7).
+    #[cfg(test)]
+    pub(crate) crash_after_calling: Option<String>,
 }
 
 impl Messaging {
@@ -158,6 +163,8 @@ impl Messaging {
             crash_after_handing_over: false,
             #[cfg(test)]
             crash_before_handing_over: None,
+            #[cfg(test)]
+            crash_after_calling: None,
         };
         messaging.prove_going_in();
         messaging

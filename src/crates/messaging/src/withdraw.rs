@@ -134,6 +134,7 @@ impl Messaging {
                     && same_session(&reply.to.session_id, &parent.from.session_id)
                     && !journal::unsent(reply)
                     && reply.state != "withdrawing"
+                    && reply.state != journal::GOING_IN
             })
             .map(|reply| reply.id.clone())
             .last();
