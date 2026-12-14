@@ -458,6 +458,33 @@ impl World {
             ..Default::default()
         })
     }
+    /// Agent HUD starts again over the same folders: the journal as the
+    /// disk holds it, nothing kept in memory (#721 review round 5).
+    fn restart(&mut self) {
+        let follow = self.followed.clone();
+        let fly = self.flights.clone();
+        self.messaging = Messaging::new(
+            &self.fixture.root.join("data"),
+            Places {
+                codex_data: self.fixture.home().join(".codex"),
+                applications: vec![self.fixture.root.join("Applications")],
+                codex_command: true,
+            },
+            self.clients.clone(),
+            self.fixture.starts(),
+            Arc::new(move |receipt| follow.lock().unwrap().push(receipt)),
+            Arc::new(move |flight| fly.lock().unwrap().push(flight)),
+        );
+    }
+    /// The file the local clients keep `id`'s receipt in.
+    fn receipt_file(&self, id: &str) -> PathBuf {
+        std::fs::read_dir(self.fixture.root.join("client-receipts"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(id)))
+            .unwrap()
+    }
     /// The session runs Agent HUD's plugin: it checked in just now.
     fn check_in(&self, session: &str) {
         std::fs::create_dir_all(self.channel.join("sessions")).unwrap();
@@ -3585,47 +3612,6 @@ fn a_held_message_meets_the_limit_of_this_moment_at_the_pass_it_would_go_in_at()
 }
 
 #[test]
-fn a_held_message_handed_over_before_a_restart_is_found_as_it_went() {
-    // #721 review round 4, R4-P1-02: its words went to the client under its
-    // own id, then Agent HUD stopped before its journal said so. After the
-    // restart the receipt tells: handed over, or uncertain; never sent again.
-    for lose in [false, true] {
-        let mut world = World::on();
-        world.transcripts.prompt(CODEX, "u0", "Ask Quiet");
-        let held = world.send(("codex", CODEX), QUIET, "Are you there?");
-        let id = held["id"].as_str().unwrap().to_owned();
-        world.check_in(QUIET);
-        let words = world.messaging.held.get(&id).unwrap().words.clone();
-        if lose {
-            world.clients.lose_next_outcome();
-        }
-        world
-            .clients
-            .send(SendRequest {
-                provider: Provider::Claude,
-                session_id: QUIET.into(),
-                request_id: id.clone(),
-                text: words,
-                form: PromptForm::Labelled,
-                operation: Operation::Enqueue,
-                expected_turn_id: None,
-            })
-            .unwrap();
-        world.messaging.held.clear();
-        world.maintain(SENT_AT + 10_000);
-        let read = world.get(&json!(id));
-        // Uncertain at first; its plugin's file, still there, then says it
-        // waits: queued. Never expired.
-        assert_eq!(read["state"], "queued", "{read}");
-        assert_ne!(read["delivered"], false, "{read}");
-        let copies = std::fs::read_dir(world.channel.join(format!("prompts/{QUIET}")))
-            .unwrap()
-            .count();
-        assert_eq!(copies, 1, "not sent again");
-    }
-}
-
-#[test]
 fn a_withdrawal_confirmed_says_so_and_kept_says_why() {
     // #721 review round 4, R4-P2-01 and R4-P2-02.
     let mut world = World::on();
@@ -3661,6 +3647,177 @@ fn a_withdrawal_confirmed_says_so_and_kept_says_why() {
     assert!(
         why.contains("uncertain") && !why.contains("refused"),
         "{again}"
+    );
+}
+
+/// A held message for Quiet, sent by Codex, handed over as Quiet checks in,
+/// and Agent HUD stopped right then and started again. Its id.
+fn cut_off_while_going_in(world: &mut World, text: &str, at: i64) -> String {
+    let held = world.send(("codex", CODEX), QUIET, text);
+    assert_eq!(held["state"], "held", "{held}");
+    let id = held["id"].as_str().unwrap().to_owned();
+    world.check_in(QUIET);
+    world.messaging.crash_after_handing_over = true;
+    world.maintain(at);
+    assert!(world
+        .channel
+        .join(format!("prompts/{QUIET}/{id}.json"))
+        .exists());
+    world.restart();
+    id
+}
+
+fn copies_for_quiet(world: &World) -> usize {
+    std::fs::read_dir(world.channel.join(format!("prompts/{QUIET}")))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn a_held_message_cut_off_while_going_in_is_uncertain_and_never_sent_again() {
+    // #721 review round 5, R4-P1-02: its receipt cannot be read, then stays
+    // unknown, then reads again: never told undelivered, never sent twice.
+    let mut world = World::on();
+    let id = cut_off_while_going_in(&mut world, "Are you there?", SENT_AT + 10_000);
+    let receipt = world.receipt_file(&id);
+    let kept = std::fs::read(&receipt).unwrap();
+    std::fs::write(&receipt, b"{").unwrap();
+    for look in 0..3 {
+        world.maintain(SENT_AT + 20_000 + look * 5_000);
+        let read = world.get(&json!(id));
+        assert_eq!(read["state"], "uncertain", "{read}");
+        assert!(read["delivered"].is_null(), "{read}");
+    }
+    std::fs::write(&receipt, kept).unwrap();
+    world.maintain(SENT_AT + 40_000);
+    let read = world.get(&json!(id));
+    assert_eq!(read["state"], "queued", "{read}");
+    assert_eq!(read["delivered"], true);
+    assert_eq!(copies_for_quiet(&world), 1, "never sent again");
+}
+
+#[test]
+fn a_journal_read_back_after_a_restart_is_not_mistaken_before_the_first_look() {
+    // #721 review round 5, R5-P1-01: right after the restart, before any
+    // look: read, replaced, and messages turned off.
+    let mut world = World::on();
+    let id = cut_off_while_going_in(&mut world, "Are you there?", SENT_AT + 10_000);
+    let read = world.get(&json!(id));
+    assert_ne!(read["delivered"], false, "{read}");
+    assert_ne!(read["state"], "expired", "{read}");
+    let again = world.call(
+        Some(("codex", CODEX)),
+        "send_message",
+        json!({"to":QUIET,"text":"Are you there, really?","replaces":[id]}),
+    );
+    assert_ne!(again["replaced"][0]["outcome"], "withdrawn", "{again}");
+    world
+        .messaging
+        .settings_turned_off("agentMessages", &world.snapshot);
+    let read = world.get(&json!(id));
+    assert_ne!(read["state"], "expired", "{read}");
+    assert_ne!(read["delivered"], false, "{read}");
+}
+
+#[test]
+fn a_held_message_cut_off_while_going_in_keeps_the_pass_it_went_in_at() {
+    // #721 review round 5, R5-P1-02: held at pass 2, sent in at pass 3 with
+    // a limit of 3, Agent HUD stopped: its recipient's answer is pass 4.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        limit: Some(3),
+        ..Default::default()
+    });
+    world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+    world.send(("claude", CLAUDE), CODEX, "pass 1");
+    let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+    world.transcripts.prompt(CODEX, "x1", &words);
+    let held = world.send(("codex", CODEX), QUIET, "pass 2, held");
+    assert_eq!(held["pass"], 2);
+    let held = held["id"].as_str().unwrap().to_owned();
+    let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+    let back = back["id"].as_str().unwrap().to_owned();
+    let words = world.claude_words(CLAUDE, &back);
+    world.transcripts.prompt(CLAUDE, "c1", &words);
+    let third = world.send(("claude", CLAUDE), CODEX, "pass 3");
+    assert_eq!(third["pass"], 3);
+    world.check_in(QUIET);
+    world.messaging.crash_after_handing_over = true;
+    world.maintain(SENT_AT + 10_000);
+    world.restart();
+    world.maintain(SENT_AT + 15_000);
+    let words = world.claude_words(QUIET, &held);
+    world.transcripts.prompt(QUIET, "q1", &words);
+    let answer = world.call(
+        Some(("claude", QUIET)),
+        "send_message",
+        json!({"reply_to":held,"text":"Done"}),
+    );
+    assert_eq!(
+        answer["state"], "refused",
+        "pass 4 past the limit of 3: {answer}"
+    );
+}
+
+#[test]
+fn a_message_sent_as_the_user_cut_off_while_going_in_finds_no_older_answer() {
+    // #721 review round 5, R5-P1-03: while it was held, the same words came
+    // up in Quiet and were answered; that answer is not this message's.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        as_user: true,
+        ..Default::default()
+    });
+    let held = world.send(("codex", CODEX), QUIET, "Continue");
+    let id = held["id"].as_str().unwrap().to_owned();
+    world.transcripts.prompt(QUIET, "old", "Continue");
+    world.transcripts.reply(QUIET, "old", "An older answer");
+    world.live(
+        QUIET,
+        json!({"turnId":"old","turnStartedAt":at(SENT_AT + 1_800_000),"endedAt":at(SENT_AT + 1_900_000)}),
+    );
+    world.check_in(QUIET);
+    world.messaging.crash_after_handing_over = true;
+    world.maintain(SENT_AT + 3_600_000);
+    world.restart();
+    world.maintain(SENT_AT + 3_605_000);
+    let read = world.get(&json!(id));
+    assert_ne!(read["answer"], "An older answer", "{read}");
+    assert_ne!(read["state"], "done", "{read}");
+}
+
+#[test]
+fn a_held_message_whose_going_in_cannot_be_written_down_first_is_not_sent() {
+    // #721 review round 5: the journal says "going in" before the words are
+    // handed over; when that cannot be saved, nothing goes and it stays held.
+    let mut world = World::on();
+    let held = world.send(("codex", CODEX), QUIET, "Are you there?");
+    let id = held["id"].as_str().unwrap().to_owned();
+    world.check_in(QUIET);
+    let folder = world.fixture.root.join("data/messaging");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, b"in the way").unwrap();
+    world.maintain(SENT_AT + 10_000);
+    std::fs::remove_file(&folder).unwrap();
+    assert!(!world
+        .channel
+        .join(format!("prompts/{QUIET}/{id}.json"))
+        .exists());
+    assert_eq!(world.messaging.journal.find(&id).unwrap().state, "held");
+    world.maintain(SENT_AT + 15_000);
+    assert!(world
+        .channel
+        .join(format!("prompts/{QUIET}/{id}.json"))
+        .exists());
+}
+
+#[test]
+fn the_tools_say_kept_also_covers_an_uncertain_new_message() {
+    // #721 review round 5 (P2, tools.rs:15).
+    let tools = Messaging::tools(true).to_string();
+    assert!(
+        tools.contains("kept (this message was refused or its outcome is uncertain"),
+        "{tools}"
     );
 }
 

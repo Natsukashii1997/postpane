@@ -31,7 +31,7 @@ pub(crate) fn refused(reason: &str) -> Value {
 pub(crate) fn handed_over(state: &str) -> Value {
     match state {
         "queued" | "taken" | "started" | "done" | "replied" => Value::Bool(true),
-        "uncertain" | "withdrawing" => Value::Null,
+        "uncertain" | "withdrawing" | journal::GOING_IN => Value::Null,
         _ => Value::Bool(false),
     }
 }

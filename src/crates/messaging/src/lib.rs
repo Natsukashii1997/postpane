@@ -125,6 +125,10 @@ pub struct Messaging {
     /// The words of each held message, by its id, kept only in memory
     /// until its session comes back (#721).
     held: std::collections::BTreeMap<String, held::Held>,
+    /// Tests only: Agent HUD stops right after a held message's words were
+    /// handed over, before anything else is written (#721 review round 5).
+    #[cfg(test)]
+    pub(crate) crash_after_handing_over: bool,
 }
 
 impl Messaging {
@@ -146,6 +150,8 @@ impl Messaging {
             follow,
             fly,
             held: Default::default(),
+            #[cfg(test)]
+            crash_after_handing_over: false,
         }
     }
 

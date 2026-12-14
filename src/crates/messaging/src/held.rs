@@ -5,9 +5,9 @@
 //! under the settings of that very moment (messages on, "Send as me" still
 //! as it was held, within the pass limit and the cross-AI review cap at the
 //! pass it would go in at). Turned off once, it never goes. Held, it is no
-//! round. Its words wait in memory only, never in the journal: after a
-//! restart its receipt tells whether it had gone already; with none, it
-//! cannot go, and says so. Its sender reads what became of it with
+//! round. Its words wait in memory only, never in the journal. Before they
+//! are handed over the journal says so (`rejoin`), so one still held after
+//! a restart surely never went: it cannot go, and says so. Its sender reads what became of it with
 //! get_message: no notice goes into the sender's session (the owner dropped
 //! it 2026-12-13, #727).
 use super::*;
@@ -111,35 +111,6 @@ impl Messaging {
             .collect()
     }
 
-    /// A held message whose words a restart lost, found handed over under
-    /// its own id before it: it stands as its receipt says (uncertain when
-    /// that is unknown), and is never sent again. False when no receipt
-    /// says it was ever tried.
-    fn recovered(&mut self, mut message: Message) -> bool {
-        let Ok(Some(receipt)) = self.clients.receipt(
-            provider(&message.to.client),
-            &message.to.session_id,
-            &message.request_id,
-        ) else {
-            return false;
-        };
-        let state = delivered(receipt.state);
-        (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));
-        message.held = state == "refused";
-        let handed = matches!(state, "queued" | "taken" | "started");
-        let (client, to, id) = (
-            message.to.client.clone(),
-            message.to.session_id.clone(),
-            message.id.clone(),
-        );
-        let reply_to = message.reply_to.clone();
-        self.journal.replace(message);
-        if handed {
-            self.settle_parent(reply_to.as_deref(), &client, &to, &id);
-        }
-        true
-    }
-
     pub(crate) fn expire(&mut self, mut message: Message, why: String) {
         self.held.remove(&message.id);
         (message.state, message.reason) = ("expired".into(), Some(why));
@@ -160,12 +131,6 @@ impl Messaging {
         self.clients.update_targets(sessions_targets(host.snapshot));
         let mut changed = false;
         for message in held {
-            // Its words are gone: Agent HUD restarted. It may have gone in
-            // just before (#721 review round 4): its receipt tells.
-            if !self.held.contains_key(&message.id) && self.recovered(message.clone()) {
-                changed = true;
-                continue;
-            }
             let kept = self.held.get(&message.id).cloned();
             let Some(kept) = kept.filter(|_| now - message.sent_at_ms < REJOIN_MS) else {
                 let why = if self.held.contains_key(&message.id) {

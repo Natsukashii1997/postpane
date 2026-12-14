@@ -69,7 +69,9 @@ impl Messaging {
     /// Hands held `message` over now, under its own id: it was never sent,
     /// so no copy of it can be in the session already. Where the
     /// recipient's transcript ends is read first, as a send does (#721
-    /// review P2-04), and the settings once more right before it goes. Its
+    /// review P2-04), and the settings once more right before it goes; then
+    /// the journal says it is going in, with the pass, moment and transcript
+    /// end it goes in at, before anything is handed over. Its
     /// words are let go only once the client answered: refused before
     /// anything was handed over (its plugin gone again a moment ago), it is
     /// held on until its day ends; refused once handed over, or uncertain,
@@ -90,6 +92,17 @@ impl Messaging {
         if let Some(why) = self.refusal_now(&message, host, zh) {
             return self.expire(message, why);
         }
+        // Written down before the words go (#721 review round 5): the pass,
+        // moment and transcript end it goes in at. Not saved, nothing goes.
+        let held = message.clone();
+        message.count = self.pass_now(&message);
+        message.sent_at_ms = now;
+        message.cursor = cursor;
+        (message.state, message.reason) = (journal::GOING_IN.into(), None);
+        message.held = false;
+        if self.journal.replace_saved(message.clone()).is_err() {
+            return;
+        }
         let receipt = self.clients.send(SendRequest {
             provider: provider(&client),
             session_id: message.to.session_id.clone(),
@@ -102,20 +115,20 @@ impl Messaging {
         let receipt = match receipt {
             Ok(receipt) => receipt,
             // Nothing was handed over: it stays held, words and all.
-            Err(_) => return,
+            Err(_) => return self.journal.replace(held),
         };
+        #[cfg(test)]
+        if self.crash_after_handing_over {
+            return;
+        }
         self.held.remove(&message.id);
         self.clients
             .delivered(&receipt, &surface(&message.from), now);
         let state = delivered_or_refused(receipt.state);
-        // Its answer is after this moment, not after its first try; and it
-        // goes in at the pass its chain has got to while it waited, so its
-        // recipient counts on from there (#721 review round 3).
-        message.sent_at_ms = now;
-        if state != "refused" {
-            message.count = self.pass_now(&message);
+        if state == "refused" {
+            // Refused once handed over: no pass spent, never tried again.
+            message.count = held.count;
         }
-        message.cursor = cursor;
         (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));
         message.held = state == "refused";
         self.journal.replace(message.clone());

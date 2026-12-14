@@ -85,12 +85,40 @@ pub struct Journal {
 }
 impl Journal {
     pub fn load(path: PathBuf) -> Self {
-        let messages = std::fs::read(&path)
+        let mut messages = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
             .unwrap_or_default()
             .messages;
+        // A held message Agent HUD stopped while handing over (#721 review
+        // round 5): its words may have gone in. Uncertain, never sent again;
+        // its receipt and the recipient's transcript tell more later.
+        for message in messages.iter_mut().filter(|m| m.state == GOING_IN) {
+            message.state = "uncertain".into();
+            message.reason = Some(
+                "Agent HUD stopped while handing this message over; whether it went in is not confirmed, do not send it again".into(),
+            );
+        }
         Self { path, messages }
+    }
+    /// Replaces `message` and saves, saying whether the disk has it now; on
+    /// failure the journal is left as it was.
+    pub fn replace_saved(&mut self, message: Message) -> std::result::Result<(), String> {
+        let Some(index) = self.messages.iter().position(|row| row.id == message.id) else {
+            return Err("No such message".into());
+        };
+        let before = std::mem::replace(&mut self.messages[index], message);
+        let saved = delivery::atomic_json(
+            &self.path,
+            &File {
+                messages: self.messages.clone(),
+            },
+        );
+        if let Err(error) = saved {
+            self.messages[index] = before;
+            return Err(error.to_string());
+        }
+        Ok(())
     }
     pub fn save(&self) {
         let _ = delivery::atomic_json(
@@ -194,6 +222,10 @@ impl Journal {
         self.messages.len() != before
     }
 }
+
+/// A held message whose words are being handed over: written down before
+/// they go, so a stop in between reads uncertain after a restart.
+pub const GOING_IN: &str = "goingIn";
 
 /// A message that never went in: refused, held for a session that could not
 /// be reached, or taken back by a replacement (#721).
