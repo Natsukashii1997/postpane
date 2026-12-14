@@ -52,3 +52,8 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
+
+/// The window follows the pointer while its button stays down.
+pub(crate) fn drag_window(window: &tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}

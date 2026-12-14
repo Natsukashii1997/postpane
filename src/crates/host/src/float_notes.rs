@@ -174,6 +174,7 @@ pub(crate) async fn toggle_float_notes(
     let app = window.app_handle().clone();
     if let Some(notes) = app.get_webview_window(LABEL) {
         if notes.is_visible().map_err(|error| error.to_string())? {
+            place::settle_now(&notes);
             notes.hide().map_err(|error| error.to_string())?;
             tell(&app, false);
             return Ok(false);
@@ -195,6 +196,9 @@ pub(crate) async fn toggle_float_notes(
         .iter()
         .map(|monitor| (place::screen_of(monitor), place::work_area(monitor)))
         .collect();
+    if let Some(notes) = app.get_webview_window(LABEL) {
+        place::settle_now(&notes);
+    }
     let frame = place::opening_frame(place::kept().as_ref(), &all, panel_frame(ball, area));
     let notes = match app.get_webview_window(LABEL) {
         Some(notes) => {
@@ -230,11 +234,9 @@ pub(crate) async fn toggle_float_notes(
                 let app = app.clone();
                 move |url| {
                     if url.as_str() == DRAG {
-                        // Called while the press is still the window's
-                        // current event, as a drag region's would be.
-                        place::drag_began();
                         if let Some(notes) = app.get_webview_window(LABEL) {
-                            let _ = notes.start_dragging();
+                            place::drag_began(&notes);
+                            crate::shell::drag_window(&notes);
                         }
                         return false;
                     }
@@ -251,6 +253,7 @@ pub(crate) async fn toggle_float_notes(
                         let handle = app.clone();
                         let _ = app.run_on_main_thread(move || {
                             if let Some(notes) = handle.get_webview_window(LABEL) {
+                                place::settle_now(&notes);
                                 let _ = notes.hide();
                                 let _ = notes.eval(RESTORE_SCRIPT);
                                 tell(&handle, false);
@@ -271,9 +274,9 @@ pub(crate) async fn toggle_float_notes(
             .inspect(|notes| {
                 let app = app.clone();
                 notes.on_window_event(move |event| {
-                    if let tauri::WindowEvent::Moved(at) = event {
+                    if let tauri::WindowEvent::Moved(_) = event {
                         if let Some(notes) = app.get_webview_window(LABEL) {
-                            place::window_moved(&notes, *at);
+                            place::window_moved(&notes);
                         }
                     }
                 });

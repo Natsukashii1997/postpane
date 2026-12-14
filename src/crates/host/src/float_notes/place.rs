@@ -2,6 +2,11 @@
 //! is still there, else beside the ball. Only a move the person made by
 //! dragging the panel's header is kept: PostPane's own placing, and a screen
 //! coming or going while the panel shows, are not.
+//!
+//! A drag starts from where the panel is when the header is pressed, with the
+//! screens there are then. A moved window only says "look again": once it has
+//! been still for a moment, or when the panel hides or opens again, where the
+//! window is now is compared with where the drag started, and kept or not.
 use super::{inside, panel_frame, Rect, HOME_ITEM};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::{Manager, WebviewWindow};
@@ -25,14 +30,16 @@ pub(crate) struct Kept {
     pub y: f64,
 }
 
-/// What this showing of the panel knows, set each time PostPane places it.
+/// What this showing of the panel knows, set each time PostPane places it
+/// and each time the header is pressed.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Showing {
-    /// A drag of the header began after PostPane placed the panel.
+    /// A drag of the header began since PostPane last placed the panel.
     pub dragged: bool,
-    /// Where PostPane put the panel's top-left corner.
+    /// Where the panel's top-left corner was when PostPane placed it, or when
+    /// the header was last pressed.
     pub placed: (f64, f64),
-    /// The screens there were when it did.
+    /// The screens there were then.
     pub screens: Vec<Screen>,
     /// The ball and its screen's usable area at the last opening: 回到猫球旁
     /// places the panel there again.
@@ -60,19 +67,36 @@ pub(crate) fn users_move(showing: &Showing, at: (f64, f64), screens: &[Screen]) 
     showing.dragged && moved && screens == showing.screens.as_slice()
 }
 
+/// The header was pressed with the panel at `at` among `screens`: a drag
+/// starts there, whatever moved the window or the screens before.
+pub(crate) fn press(showing: &mut Showing, at: (f64, f64), screens: Vec<Screen>) {
+    showing.dragged = true;
+    showing.placed = at;
+    showing.screens = screens;
+}
+
 static SHOWING: Mutex<Option<Showing>> = Mutex::new(None);
-/// Counts the places kept, so only the last of a drag's moves is written.
-/// Held while the file is written or removed, so a forgotten place is never
-/// written back by a move that was waiting to settle.
-static WRITES: Mutex<u64> = Mutex::new(0);
+/// Counts the looks asked for, so only the last one of a drag is made. Held
+/// while the file is written or removed: a forgotten place is never written
+/// back by a look that was waiting.
+static LOOKS: Mutex<u64> = Mutex::new(0);
 const FILE: &str = "float-notes-place.json";
-/// The panel reports many moves while it is dragged; the last one is written.
+/// The panel reports many moves while it is dragged; it is looked at once it
+/// has been still this long.
 const SETTLE: Duration = Duration::from_millis(400);
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 fn file() -> Option<PathBuf> {
-    agent_hud_runtime::local_tools_directory()
-        .ok()
-        .map(|folder| folder.join(FILE))
+    match agent_hud_runtime::local_tools_directory() {
+        Ok(folder) => Some(folder.join(FILE)),
+        Err(error) => {
+            agent_hud_runtime::note!("随手记小窗位置找不到数据目录：{error}");
+            None
+        }
+    }
 }
 
 pub(crate) fn kept() -> Option<Kept> {
@@ -100,63 +124,66 @@ fn write(kept: Option<&Kept>) {
 
 /// PostPane placed the panel: moves from here on count only after a drag.
 pub(crate) fn placed(showing: Showing) {
-    *SHOWING.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(showing);
-}
-
-/// The person began dragging the header.
-pub(crate) fn drag_began() {
-    if let Some(showing) = SHOWING
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .as_mut()
-    {
-        showing.dragged = true;
-    }
+    *lock(&SHOWING) = Some(showing);
 }
 
 /// The ball and area of the last opening, for 回到猫球旁.
 pub(crate) fn last_ball() -> Option<(Rect, Rect)> {
-    SHOWING
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    lock(&SHOWING)
         .as_ref()
         .map(|showing| (showing.ball, showing.area))
 }
 
-/// The window moved to `at` on `screen`: kept when it is the person's drag,
-/// written once the moves settle.
-pub(crate) fn moved(at: (f64, f64), screen: Screen, screens: &[Screen]) {
-    let ours = SHOWING
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .as_ref()
-        .is_some_and(|showing| users_move(showing, at, screens));
-    if !ours {
-        return;
+/// Where the window is now: its top-left corner in points, its screen, and
+/// all the screens. Read before any lock is taken: these ask the main thread.
+fn now(notes: &WebviewWindow) -> Option<((f64, f64), Screen, Vec<Screen>)> {
+    let scale = notes.scale_factor().ok()?;
+    let at = notes.outer_position().ok()?.to_logical::<f64>(scale);
+    let screen = screen_of(&notes.current_monitor().ok()??);
+    let all = screens(notes).iter().map(screen_of).collect();
+    Some(((at.x, at.y), screen, all))
+}
+
+/// Looks where the window is and keeps it when the person dragged it there.
+/// `turn` is the look a settled move asked for: a later move, a look made on
+/// hiding or opening, or 回到猫球旁 since then, cancels it.
+fn look(notes: &WebviewWindow, turn: Option<u64>) {
+    let now = now(notes);
+    let mut looks = lock(&LOOKS);
+    match turn {
+        Some(turn) if turn != *looks => return,
+        Some(_) => {}
+        None => *looks += 1,
     }
-    let kept = Kept {
-        screen,
-        x: at.0,
-        y: at.1,
+    let Some((at, screen, screens)) = now else {
+        return;
     };
-    let turn = {
-        let mut writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
-        *writes += 1;
-        *writes
-    };
-    std::thread::spawn(move || {
-        std::thread::sleep(SETTLE);
-        let writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
-        if *writes == turn {
-            write(Some(&kept));
-        }
-    });
+    let ours = lock(&SHOWING)
+        .as_ref()
+        .is_some_and(|showing| users_move(showing, at, &screens));
+    if ours {
+        write(Some(&Kept {
+            screen,
+            x: at.0,
+            y: at.1,
+        }));
+    }
+    drop(looks);
+}
+
+/// Called before the panel hides or opens again: a drag still settling is
+/// kept now, so the next opening finds it.
+pub(super) fn settle_now(notes: &WebviewWindow) {
+    look(notes, None);
 }
 
 /// 回到猫球旁: the place is forgotten, and the panel follows the ball again.
 pub(crate) fn forget() {
-    let mut writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
-    *writes += 1;
+    let mut looks = lock(&LOOKS);
+    *looks += 1;
+    if let Some(showing) = lock(&SHOWING).as_mut() {
+        showing.dragged = false;
+    }
     write(None);
 }
 
@@ -214,17 +241,35 @@ pub(super) fn place_at(
         .map_err(|error| error.to_string())
 }
 
-/// The window reported a move: kept when it is the person's drag.
-pub(super) fn window_moved(notes: &WebviewWindow, at: tauri::PhysicalPosition<i32>) {
-    let Ok(scale) = notes.scale_factor() else {
+/// The header was pressed: a drag starts from where the panel is now.
+pub(super) fn drag_began(notes: &WebviewWindow) {
+    let Some((at, _, screens)) = now(notes) else {
         return;
     };
-    let Ok(Some(monitor)) = notes.current_monitor() else {
+    if let Some(showing) = lock(&SHOWING).as_mut() {
+        press(showing, at, screens);
+    }
+}
+
+/// The window moved: during a drag, it is looked at once it settles. What
+/// the move reports is not used; the look reads where the window is then.
+pub(super) fn window_moved(notes: &WebviewWindow) {
+    if !lock(&SHOWING)
+        .as_ref()
+        .is_some_and(|showing| showing.dragged)
+    {
         return;
+    }
+    let turn = {
+        let mut looks = lock(&LOOKS);
+        *looks += 1;
+        *looks
     };
-    let at = at.to_logical::<f64>(scale);
-    let all: Vec<_> = screens(notes).iter().map(screen_of).collect();
-    moved((at.x, at.y), screen_of(&monitor), &all);
+    let notes = notes.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(SETTLE);
+        look(&notes, Some(turn));
+    });
 }
 
 /// 回到猫球旁: forgets the kept place and, while the panel shows, puts it
@@ -352,6 +397,26 @@ mod tests {
         assert!(users_move(&dragged, (300.0, 120.0), &screens));
         // Still where PostPane put it: a press on the header that went nowhere.
         assert!(!users_move(&dragged, (1006.2, 200.0), &screens));
+    }
+
+    #[test]
+    fn a_press_after_the_screens_changed_starts_the_drag_there() {
+        // Opened on one screen; a second came, and the window was moved for it.
+        let mut showing = showing();
+        let two = vec![screen("Built-in", 0.0), screen("DELL", 1440.0)];
+        assert!(!users_move(&showing, (900.0, 200.0), &two));
+        // The person then presses the header and drags to the new screen.
+        press(&mut showing, (900.0, 200.0), two.clone());
+        assert!(users_move(&showing, (1800.0, 120.0), &two));
+    }
+
+    #[test]
+    fn dragged_away_and_back_where_the_press_was_is_not_kept() {
+        let mut showing = showing();
+        let screens = vec![screen("Built-in", 0.0)];
+        press(&mut showing, (300.0, 120.0), screens.clone());
+        assert!(users_move(&showing, (500.0, 120.0), &screens));
+        assert!(!users_move(&showing, (300.0, 120.0), &screens));
     }
 
     #[test]
