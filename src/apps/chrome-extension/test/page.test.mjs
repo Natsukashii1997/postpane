@@ -166,22 +166,25 @@ test("a draft of Changhao's in the composer is kept, and nothing is sent", async
 // #728: chatgpt.com keeps what was in a new chat's box and puts it back on
 // the next new chat's page, words PostPane sent from there included
 // (2026-12-14: its review of 12:21, sent and answered, back in the box of a
-// new chat at 13:3x). Opening a conversation, PostPane's words of an earlier
-// opening, named by their request whole, or the daily self-check's line,
-// are emptied out; anything else is Changhao's.
-test("on a new chat's page, PostPane's words of an earlier opening are emptied and these sent", async () => {
-  const text = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
+// new chat at 13:3x). Opening a conversation, the words of an earlier
+// opening are emptied out when the box holds them word for word, as the
+// extension's fingerprints of them tell; anything else is Changhao's.
+const EARLIER =
+  "【驿窗送审 h1a272c8962b02~0】\nL2 · my-skills #147 完成度复评\n审查 https://github.com/x/y/pull/227";
+const NOW = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
+
+test("on a new chat's page, an earlier opening's words, word for word, are emptied and these sent", async () => {
   for (const left of [
-    "【驿窗送审 h1a272c8962b02~0】\nL2 · my-skills #147 完成度复评\n审查 https://github.com/x/y/pull/227",
-    "【驿窗送审 h1a272c8962b02~send1797223335141】\n第 2 轮复审",
-    "【驿窗送审 h1a272c8962b02~format1797223335141】\n补四行",
+    EARLIER,
     "自检 2026-12-13，只回 OK",
+    "没有请求行的旧开场",
   ]) {
-    const fresh = await composer({ draft: left });
-    assert.deepEqual(await open(fresh, text), { ok: true }, left);
+    const fresh = await composer({ draft: left, secure: true });
+    const prints = await printsOf(fresh, ["别的一段", left]);
+    assert.deepEqual(await open(fresh, NOW, prints), { ok: true }, left);
     assert.equal(
       (await fresh.evaluate(() => window.sent)).replace(/\s/g, ""),
-      text.replace(/\s/g, ""),
+      NOW.replace(/\s/g, ""),
       left,
     );
     await fresh.close();
@@ -189,23 +192,28 @@ test("on a new chat's page, PostPane's words of an earlier opening are emptied a
 });
 
 test("on a new chat's page, any other draft is Changhao's and kept", async () => {
-  const text = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
-  for (const [draft, leftover] of [
-    ["我自己还没发的问题", false],
-    ["看看这段：【驿窗送审 h1a272c8962b02~0】第 1 轮", false],
-    ["【驿窗送审 这几个字是什么意思？", false],
-    ["【驿窗送审 h1a272c8962b02~", false],
-    ["【驿窗送审 h1a272c8962b02~0", false],
-    ["【驿窗送审 我的问题~0】帮我看看", false],
-    ["自检 2026-12-13，只回 OK，顺便问一句", false],
-    ["自检一下，只回 OK", false],
+  for (const [draft, how = {}] of [
+    ["我自己还没发的问题"],
+    // #729 review P1-01: his words after PostPane's, this opening's or an
+    // earlier one's, as a second try or a closing finds them.
+    [`${EARLIER}\n我又加了一句`],
+    [`${NOW}\n我补一句`],
+    // A character fewer is not the words either.
+    [EARLIER.slice(0, -1)],
+    // #729 review P1-02: a request named as PostPane names one, in a draft
+    // of his, is no proof.
+    ["【驿窗送审 h1a272c8962b02~0】是什么意思？"],
+    ["【驿窗送审 h1a272c8962b02~0】\n上一次的送审"],
+    // The very words, with no fingerprint of them kept (nothing to go by).
+    [EARLIER, { prints: [] }],
     // With a file of Changhao's beside them (as #669 reads one).
-    ["【驿窗送审 h1a272c8962b02~0】\n上一次的送审", "file"],
+    [EARLIER, { file: true }],
   ]) {
-    const fresh = await composer({ draft });
-    if (leftover === "file") await withFile(fresh);
+    const fresh = await composer({ draft, secure: true });
+    if (how.file) await withFile(fresh);
+    const prints = how.prints ?? (await printsOf(fresh, [EARLIER, NOW]));
     assert.deepEqual(
-      await open(fresh, text),
+      await open(fresh, NOW, prints),
       { ok: false, reason: "draft", pressed: false },
       draft,
     );
@@ -220,35 +228,50 @@ test("on a new chat's page, any other draft is Changhao's and kept", async () =>
   }
 });
 
+// The fingerprint background.js keeps is the one page.js makes of the box:
+// spaces aside, SHA-256 in hex.
+test("an opening's fingerprint is the words', spaces aside", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const [spaced, bare] = await printsOf(fresh, [
+    EARLIER,
+    EARLIER.replace(/\s/g, ""),
+  ]);
+  assert.equal(spaced, bare);
+  assert.match(spaced, /^[0-9a-f]{64}$/);
+  assert.equal(
+    await fresh.evaluate(
+      (prints) => PostPanePage.leftBefore(document, prints),
+      [spaced],
+    ),
+    true,
+  );
+  assert.equal(
+    await fresh.evaluate(() => PostPanePage.leftBefore(document, [])),
+    false,
+  );
+  await fresh.close();
+});
+
 // A new chat's page holding only an earlier opening's words loses nothing
 // loaded again or closed (#728): a tab a failed opening left is closed once
-// its relay ends. In a conversation, or with a file beside them, it would.
-test("an earlier opening's words are no draft on a new chat's page only", async () => {
-  const fresh = await composer({
-    draft: "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审",
-  });
-  const drafting = (page, own, fresh) =>
-    page.evaluate(
-      ([own, fresh]) => PostPanePage.drafting(document, own, fresh),
-      [own, fresh],
-    );
-  assert.equal(await drafting(fresh, [], true), false);
-  assert.equal(await drafting(fresh, [], false), true);
-  const filed = await composer({
-    draft: "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审",
-  });
+// its relay ends. Not unless the caller found them there; nor with a file
+// beside them.
+test("an earlier opening's words are no draft once found in the box", async () => {
+  const drafting = (page, left) =>
+    page.evaluate((left) => PostPanePage.drafting(document, [], left), left);
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  assert.equal(await drafting(fresh, true), false);
+  assert.equal(await drafting(fresh, false), true);
+  const filed = await composer({ draft: EARLIER, secure: true });
   await withFile(filed);
-  assert.equal(await drafting(filed, [], true), true);
-  const his = await composer({ draft: "我自己还没发的问题" });
-  assert.equal(await drafting(his, [], true), true);
-  await Promise.all([fresh, filed, his].map((page) => page.close()));
+  assert.equal(await drafting(filed, true), true);
+  await Promise.all([fresh, filed].map((page) => page.close()));
 });
 
 // In a conversation the rule is as it was (#669): PostPane's words there are
 // known by what it put in, and an earlier opening's are not among them.
 test("in a conversation, an earlier opening's words are still taken for a draft", async () => {
-  const left = "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审";
-  const fresh = await composer({ draft: left });
+  const fresh = await composer({ draft: EARLIER, secure: true });
   assert.equal(
     (await send(fresh, "【驿窗送审 h1~send2】\n续审")).reason,
     "draft",
@@ -257,7 +280,7 @@ test("in a conversation, an earlier opening's words are still taken for a draft"
     await fresh.evaluate(
       () => document.querySelector(".ProseMirror").textContent,
     ),
-    left,
+    EARLIER,
   );
   await fresh.close();
 });
@@ -279,9 +302,17 @@ const composer = async ({
   draft = "",
   keep = 1,
   alter = false,
+  secure = false,
 } = {}) => {
   const fresh = await browser.newPage();
-  await fresh.setContent(fixture);
+  if (secure) {
+    // At chatgpt.com, as the page is: a secure page, which has
+    // `crypto.subtle` for fingerprints (#728); about:blank does not.
+    await fresh.route("https://chatgpt.com/**", (route) =>
+      route.fulfill({ contentType: "text/html", body: fixture }),
+    );
+    await fresh.goto("https://chatgpt.com/");
+  } else await fresh.setContent(fixture);
   await fresh.addScriptTag({ path: script });
   await fresh.evaluate(
     ({ limit, attachFrom, leftover, draft, keep, alter }) => {
@@ -344,12 +375,19 @@ const withFile = (page) =>
         "<div data-composer-attachments><div></div></div>",
       ),
   );
-/** `submit` as an opening asks it: on a new chat's page (#728). */
-const open = (page, text) =>
+/** `submit` as an opening asks it, on a new chat's page with the
+ * fingerprints of earlier openings' words (#728). */
+const open = (page, text, prints) =>
   page.evaluate(
-    (text) =>
-      PostPanePage.submit(document, text, Infinity, () => true, [], true),
-    text,
+    ([text, prints]) =>
+      PostPanePage.submit(document, text, Infinity, () => true, [], prints),
+    [text, prints],
+  );
+/** The fingerprints page.js makes of `texts`. */
+const printsOf = (page, texts) =>
+  page.evaluate(
+    (texts) => Promise.all(texts.map((text) => PostPanePage.print(text))),
+    texts,
   );
 const attachments = (page) =>
   page.evaluate(() => document.querySelectorAll(".attachment").length);

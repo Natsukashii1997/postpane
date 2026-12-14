@@ -349,22 +349,28 @@
    * words of Changhao's in hand: loading it again or closing it loses
    * nothing (#509 round 1 P1-03, #542). `own`: the words PostPane last sent
    * there, which in the box are not his (#669); on a new chat's page, nor
-   * are an earlier opening's words chatgpt.com put back (#728). Only asked
-   * of such a page to close it: one is never loaded again to be read. */
-  const idleFor = (command) =>
-    !busyWith(command, command.conversation === null);
+   * are an earlier opening's words chatgpt.com put back, word for word as
+   * one of `prints` (#728). Only asked of such a page to close it: one is
+   * never loaded again to be read. */
+  const idleFor = async (command) =>
+    !busyWith(
+      command,
+      command.conversation === null &&
+        (await page.leftBefore(document, command.prints)),
+    );
   /** Why this page is not idle for `conversation`, as `idleFor` tells:
    * PostPane hears it, so a page that will not be loaded again says why
-   * (#702: on 2026-12-12 only a look at the page could tell). `opening`:
-   * a new chat's page, as `drafting` takes it (#728). */
-  const busyWith = ({ conversation, own }, opening = false) =>
+   * (#702: on 2026-12-12 only a look at the page could tell). `left`: a
+   * new chat's box holds an earlier opening's words, as `drafting` takes
+   * it (#728). */
+  const busyWith = ({ conversation, own }, left = false) =>
     page.conversationId(location.href) !== conversation
       ? "elsewhere"
       : page.streaming(document)
         ? "writing"
         : onTheWay()
           ? "sending"
-          : page.drafting(document, own ?? sentWords, opening)
+          : page.drafting(document, own ?? sentWords, left)
             ? "draft"
             : null;
 
@@ -399,9 +405,10 @@
       way.going++;
       const { text, until, own } = command;
       // Opening one, an earlier opening's words chatgpt.com put back in the
-      // new chat's box are PostPane's too (#728).
-      const opening = bound && command.conversation === null;
-      page.submit(document, text, until, shows, own, opening).then(
+      // new chat's box, word for word, are PostPane's too (#728).
+      const prints =
+        bound && command.conversation === null ? (command.prints ?? []) : [];
+      page.submit(document, text, until, shows, own, prints).then(
         (result) => {
           way.going--;
           if (result.ok || result.pressed !== false) way.at = Date.now();
@@ -600,8 +607,8 @@
     // Whether an ended relay's tab may be closed (#542); the extension
     // closes it, and nothing is done to the page here.
     if (command.op === "closable") {
-      reply(idleFor(command));
-      return false;
+      idleFor(command).then(reply, () => reply(false));
+      return true;
     }
     // The daily self-check (#544-6): what of the page PostPane cannot find,
     // and its structure with every word replaced, for a test fixture.

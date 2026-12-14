@@ -887,6 +887,6 @@
 
 - 现象：12-12 起新开审核对话反复报「ChatGPT 输入框里有你没发出的字」，11 次全是新开对话（`cause: notOpened`、对话号为空），往已有对话续审一次没有；12-14 每日自检也因此失败。会话和常浩先后几次手动清草稿重送，问题照旧回来。
 - 根因：2026-12-14 13:3x 在常浩 Chrome 里新开 `chatgpt.com` 只读查看，输入框自动恢复出 `【驿窗送审 h1a272c8962b02~0】…`，是驿窗 12:21 那次已开出、已审完的首轮送审原文，一字不差（去空白 833 字）。ChatGPT 发出后没清掉新对话页的草稿。`background.js` 的 `openIn` 调 `submit` 不带 `own`，`page.js` 的 `press` 只认 `own` 和这次的 `text`，于是 `unsent("draft")`。#669 定「认不出的都算常浩的」，只考虑了同一个会话里驿窗记过的字，没考虑第三方页面会把别处的字搬回来。
-- 正确做法：判断「输入框里的字是谁的」，要算上第三方页面自己会恢复、搬运的内容。驿窗的字自带只有驿窗会生成的请求号（`【驿窗送审 h<十六进制>~<尝试|send毫秒|format毫秒>】`），新对话页上整段以完整请求行开头的、或是每日自检那句固定的话，算驿窗的，清掉再送；带附件、请求行不完整、不是这两种的仍算常浩的。已有对话里的规则不变。排查「反复出现的拦截」先把本机记录按条件分组（这次一分就看出全在新开对话），再去现场看拦截的到底是什么，不先猜。
-- 证据：`~/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/`（`red.txt` 修前复现、`red-all.txt` 拿掉修复时三条挂、`fix.patch`）；#728。
-- 升级：〔机检〕已升级（2026-12-14，#728）：`page.test.mjs` 新对话页三条、`content.test.mjs`「an earlier opening's words in a new chat's box neither stop an opening nor keep the page」，进必经检查 `check`。
+- 正确做法：判断「输入框里的字是谁的」，要算上第三方页面自己会恢复、搬运的内容；认领要有一字不差的证据，不能拿「格式像驿窗的」充数。这次插件开新对话时把整段话的指纹（去空白 SHA-256）记在 `chrome.storage.local`，新对话页输入框整段对得上某个指纹才清掉，多一个字少一个字都算常浩的。第一版只认「第一行是完整请求行」，Codex 审查（#729 P1-01、P1-02）指出两条误删路径：常浩接在驿窗的字后面写的字会被一起删，常浩草稿里抄一个请求号也会被删，已改成认指纹。排查「反复出现的拦截」先把本机记录按条件分组（这次一分就看出全在新开对话），再去现场看拦截的到底是什么，不先猜。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/`（`red.txt` 修前复现、`red-r2.txt` 拿掉修复时六条挂、`fix-r2.patch`、`codex-review.txt` 第 1 轮审查）；#728。
+- 升级：〔机检〕已升级（2026-12-14，#728）：`page.test.mjs` 新对话页五条、`content.test.mjs`「an earlier opening's words in a new chat's box neither stop an opening nor keep the page」、`background.test.mjs`「an opening sends the page the fingerprints of earlier openings' words, and keeps its own」，进必经检查 `check`。

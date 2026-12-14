@@ -551,22 +551,40 @@ test("words that open a conversation go from a new chat's page only", async () =
 });
 
 // #728: chatgpt.com put an earlier opening's words back in a new chat's
-// box. Opening a conversation, they are emptied and the words go; the page
-// holding them may be closed. In a conversation they are still a draft.
+// box. Opening a conversation, they are emptied and the words go, and the
+// page holding them may be closed, when they are the words of one of the
+// fingerprints sent along, word for word. Changed by a character (#729
+// review P1-01), or in a conversation, they are a draft still.
 test("an earlier opening's words in a new chat's box neither stop an opening nor keep the page", async () => {
   const LEFT = "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审";
+  const box = (page, text) =>
+    page.evaluate((text) => {
+      document.querySelector(".ProseMirror").textContent = text;
+    }, text);
   const blank = await at("/");
-  await blank.evaluate((text) => {
-    document.querySelector(".ProseMirror").textContent = text;
-  }, LEFT);
+  const prints = await blank.evaluate(
+    (text) => Promise.all([PostPanePage.print(text)]),
+    LEFT,
+  );
+  await box(blank, `${LEFT}我改了一句`);
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
+    false,
+  );
+  await box(blank, LEFT);
   assert.equal(
     await command(blank, { op: "closable", conversation: null }),
+    false,
+  );
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
     true,
   );
   const sent = await command(blank, {
     op: "submit",
     text: "【驿窗送审 h1a2730922f305~0】\n这一次",
     conversation: null,
+    prints,
   });
   assert.equal(sent.ok, true);
   assert.equal(
@@ -575,17 +593,16 @@ test("an earlier opening's words in a new chat's box neither stop an opening nor
   );
   await blank.close();
   const shown = await at(`/c/${OPENED}`);
-  await shown.evaluate((text) => {
-    document.querySelector(".ProseMirror").textContent = text;
-  }, LEFT);
+  await box(shown, LEFT);
   assert.equal(
-    await command(shown, { op: "closable", conversation: OPENED }),
+    await command(shown, { op: "closable", conversation: OPENED, prints }),
     false,
   );
   const held = await command(shown, {
     op: "submit",
     text: "【驿窗送审 h1~send2】\n续审",
     conversation: OPENED,
+    prints,
   });
   assert.equal(held.reason, "draft");
   await shown.close();

@@ -431,6 +431,61 @@ test("open without until uses PRESS_BY and omits the page deadline", async () =>
   );
 });
 
+// #728: chatgpt.com puts what was in a new chat's box back on the next new
+// chat's page, an opening's words included. Each opening keeps their
+// fingerprint, on disk, and the next one sends the page those kept before.
+test("an opening sends the page the fingerprints of earlier openings' words, and keeps its own", async () => {
+  const stored = {};
+  let api;
+  const { listeners, chrome } = load([], {
+    now: true,
+    stored,
+    onCreate: (tab) =>
+      setImmediate(() =>
+        api.listeners.message(
+          { type: "page", conversation: null, hidden: false },
+          { tab },
+        ),
+      ),
+  });
+  api = { listeners };
+  const asks = [];
+  const sendMessage = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = (tabId, message) => {
+    if (message.op === "submit") {
+      asks.push(message);
+      return Promise.resolve({ ok: false, reason: "draft", pressed: false });
+    }
+    return sendMessage(tabId, message);
+  };
+  const FIRST = "【驿窗送审 h1~0】\n第 1 轮";
+  await listeners.port({ type: "open", requestId: "h1~0", text: FIRST });
+  await listeners.port({ type: "open", requestId: "h2~0", text: "第 2 轮" });
+  const digest = async (text) =>
+    [
+      ...new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(text.replace(/\s/g, "")),
+        ),
+      ),
+    ]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  assert.equal(asks.length, 2);
+  assert.equal(asks[0].prints, undefined, "none kept before the first");
+  assert.equal(asks[0].conversation, null);
+  assert.deepEqual(asks[1].prints, [await digest(FIRST)]);
+  assert.deepEqual(stored.openedPrints, [
+    await digest(FIRST),
+    await digest("第 2 轮"),
+  ]);
+  assert.ok(
+    !JSON.stringify(stored).includes("第 1 轮"),
+    "fingerprints are kept, not the words",
+  );
+});
+
 test("focus times out when tabs.update never answers", async () => {
   const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
   const waits = [];

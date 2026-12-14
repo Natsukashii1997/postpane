@@ -261,10 +261,10 @@
    * textarea or an editable box of its turn. Loading the page again would
    * lose it. PostPane's own words, `own`, left in the box just as they were
    * put there (they came back, unsent, #669) are not his: they light send
-   * as well. Not with a file beside them, which is. On a new chat's page
-   * (`opening`), nor are an earlier opening's words chatgpt.com put back
-   * (`leftOpen`, #728). */
-  function drafting(doc, own, opening = false) {
+   * as well. Not with a file beside them, which is. Nor, on a new chat's
+   * page, are an earlier opening's words chatgpt.com put back, when the
+   * caller found the box holds them (`left`, by `leftBefore`, #728). */
+  function drafting(doc, own, left = false) {
     const box = doc.querySelector(SEL.composer);
     const editing = ["textarea", '[contenteditable="true"]']
       .flatMap((field) => [
@@ -273,9 +273,7 @@
       ])
       .join(", ");
     const held = !!(box && bare(box.textContent)) || !!sendReady(doc);
-    const ours =
-      (holdsOwn(doc, own) || (opening && leftOpen(doc))) &&
-      !doc.querySelector(SEL.files);
+    const ours = (holdsOwn(doc, own) || left) && !doc.querySelector(SEL.files);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
@@ -304,25 +302,36 @@
     );
   }
 
-  /** Whether all a new chat's box holds is words PostPane opened a
-   * conversation with before (#728): chatgpt.com keeps what is in a new
-   * chat's box and puts it back on the next new chat's page, words sent
-   * from there included (2026-12-14: a review sent and answered at 12:21
-   * was back in the box of every new chat after). Their first line names
-   * their request whole, as only PostPane names one: a handoff's id and
-   * its try, its sending or its mending (the host's `Handoff::request`,
-   * `handoff.rs`, `gate/desk.rs`); or they are the daily self-check's line
-   * (`self_check/checks.rs`), which names none. Anything more or else in
-   * the box, a request half named or one PostPane never makes, is
-   * Changhao's. Only for a new chat's page: in a conversation PostPane's
-   * words are the ones it put in there (`holdsOwn`). */
-  function leftOpen(doc) {
-    const box = doc.querySelector(SEL.composer);
-    const held = box ? bare(box.textContent) : "";
-    return OPENED.test(held) || CHECKED.test(held);
+  /** The fingerprint of `text`, spaces aside: SHA-256, in hex (#728). The
+   * extension keeps these of the words it opens conversations with, not the
+   * words; background.js makes them the same way (`print`). */
+  async function print(text) {
+    const held = bare(text ?? "");
+    if (!held) return null;
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(held),
+    );
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
   }
-  const OPENED = /^【驿窗送审h[0-9a-f]+~(?:send|format)?\d+】/;
-  const CHECKED = /^自检\d{4}-\d{2}-\d{2}，只回OK$/;
+
+  /** Whether all a new chat's box holds is, spaces aside, the very words
+   * PostPane opened a conversation with before, one of `prints` (#728):
+   * chatgpt.com keeps what is in a new chat's box and puts it back on the
+   * next new chat's page, words sent from there included (2026-12-14: a
+   * review sent and answered at 12:21 was back in the box of every new chat
+   * after). One character more or less, words beginning as PostPane's do,
+   * a request named as PostPane names one (#729 review P1-01, P1-02): they
+   * are Changhao's. Only for a new chat's page: in a conversation PostPane's
+   * words are the ones it put in there (`holdsOwn`). */
+  async function leftBefore(doc, prints) {
+    if (!prints?.length) return false;
+    const box = doc.querySelector(SEL.composer);
+    const found = await print(box ? box.textContent : "");
+    return !!found && prints.includes(found);
+  }
 
   /** The box the conversation scrolls in, and its last drawn turn. */
   function scroller(doc) {
@@ -664,16 +673,17 @@
    * when words stay in it that are not known to be these. Out of time in
    * the conversation they are for, the box stays as it is. `own`: the words
    * PostPane put in here before, which may be emptied out; any others in the
-   * box are Changhao's, and then nothing is put in (#669). `opening`: the
-   * words open a conversation, from a new chat's page, where an earlier
-   * opening's words chatgpt.com put back are PostPane's too (#728). */
+   * box are Changhao's, and then nothing is put in (#669). `prints`: the
+   * words open a conversation, from a new chat's page, where the words of
+   * an earlier opening with one of these fingerprints, put back by
+   * chatgpt.com, are PostPane's too (`leftBefore`, #728). */
   async function submit(
     doc,
     text,
     until = Infinity,
     shows = () => true,
     own = [],
-    opening = false,
+    prints = [],
   ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
@@ -692,7 +702,7 @@
     };
     try {
       timely();
-      return await press(doc, text, wait, timely, put, shows, own, opening);
+      return await press(doc, text, wait, timely, put, shows, own, prints);
     } catch (error) {
       if (error !== LATE && error !== ELSEWHERE) throw error;
       // Out of time, the page may show another conversation as well.
@@ -730,7 +740,7 @@
     put = {},
     shows = () => true,
     own = [],
-    opening = false,
+    prints = [],
   ) {
     if (streaming(doc)) return unsent("busy");
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
@@ -740,11 +750,14 @@
     // PostPane's words of an earlier turn, which ChatGPT kept, would go out in
     // front of these (#410): the box is emptied first, and send is waited
     // off, so the button they lit is not taken for these words'. On a new
-    // chat's page, so are an earlier opening's (#728). Any other words
-    // there are Changhao's: they stay, and these do not go (#669).
+    // chat's page, so are an earlier opening's, word for word (#728). Any
+    // other words there are Changhao's: they stay, and these do not go
+    // (#669).
     const held = bare(box.textContent);
+    const left = held && (await leftBefore(doc, prints));
+    timely();
     const ours = () =>
-      (holdsOwn(doc, [own, text].flat()) || (opening && leftOpen(doc))) &&
+      (holdsOwn(doc, [own, text].flat()) || left) &&
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {
@@ -1053,6 +1066,8 @@
     begins,
     drafting,
     holdsOwn,
+    print,
+    leftBefore,
     reveal,
     behind,
     markdown,
