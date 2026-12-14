@@ -254,6 +254,12 @@
     };
   }
 
+  // A manual edit: null outside the composer, false once emptied.
+  function editedDraft(target) {
+    const box = target?.closest?.(SEL.composer);
+    return box ? !!bare(box.textContent) : null;
+  }
+
   /** Whether Changhao has something in hand on the page (#509 round 1
    * P1-03, round 2 P1-03): words in the composer; send lit with the box
    * empty, which is a file or image waiting beside it (as `submit` reads it,
@@ -1113,6 +1119,7 @@
     opened,
     begins,
     drafting,
+    editedDraft,
     holdsOwn,
     print,
     leftBefore,

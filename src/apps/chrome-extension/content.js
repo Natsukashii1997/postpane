@@ -72,13 +72,11 @@
   // A trusted edit made outside an automated paste belongs to the person,
   // even when its words happen to match an earlier review.
   const edited = (event) => {
-    if (
-      !event.isTrusted ||
-      (way.going && way.action === way.submitAction) ||
-      !event.target?.closest?.(page.SEL.composer)
-    )
+    if (!event.isTrusted || (way.going && way.action === way.submitAction))
       return;
-    way.draft = !!event.target.closest(page.SEL.composer).textContent.trim();
+    const draft = page.editedDraft(event.target);
+    if (draft === null) return;
+    way.draft = draft;
     using(event);
   };
   window.addEventListener("input", edited, true);
