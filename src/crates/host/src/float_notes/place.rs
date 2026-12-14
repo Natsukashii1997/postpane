@@ -3,14 +3,7 @@
 //! dragging the panel's header is kept: PostPane's own placing, and a screen
 //! coming or going while the panel shows, are not.
 use super::{inside, panel_frame, Rect, HOME_ITEM};
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::{Manager, WebviewWindow};
 
 /// A screen as the window manager reports it: its name and whole frame, in
@@ -69,7 +62,9 @@ pub(crate) fn users_move(showing: &Showing, at: (f64, f64), screens: &[Screen]) 
 
 static SHOWING: Mutex<Option<Showing>> = Mutex::new(None);
 /// Counts the places kept, so only the last of a drag's moves is written.
-static WRITES: AtomicU64 = AtomicU64::new(0);
+/// Held while the file is written or removed, so a forgotten place is never
+/// written back by a move that was waiting to settle.
+static WRITES: Mutex<u64> = Mutex::new(0);
 const FILE: &str = "float-notes-place.json";
 /// The panel reports many moves while it is dragged; the last one is written.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -144,10 +139,15 @@ pub(crate) fn moved(at: (f64, f64), screen: Screen, screens: &[Screen]) {
         x: at.0,
         y: at.1,
     };
-    let turn = WRITES.fetch_add(1, Ordering::SeqCst) + 1;
+    let turn = {
+        let mut writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
+        *writes += 1;
+        *writes
+    };
     std::thread::spawn(move || {
         std::thread::sleep(SETTLE);
-        if WRITES.load(Ordering::SeqCst) == turn {
+        let writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
+        if *writes == turn {
             write(Some(&kept));
         }
     });
@@ -155,7 +155,8 @@ pub(crate) fn moved(at: (f64, f64), screen: Screen, screens: &[Screen]) {
 
 /// 回到猫球旁: the place is forgotten, and the panel follows the ball again.
 pub(crate) fn forget() {
-    WRITES.fetch_add(1, Ordering::SeqCst);
+    let mut writes = WRITES.lock().unwrap_or_else(|poison| poison.into_inner());
+    *writes += 1;
     write(None);
 }
 
