@@ -5431,3 +5431,226 @@ test("an answer broken off is told failed though the page may not be loaded agai
   const on = await read669([broke, true, writing]);
   assert.equal(on.found[0].outcome, "streaming");
 });
+
+// #732: the first click can reach the page even when its acknowledgement
+// does not make it back. Never send a second copy to find out.
+test("relay recovery: never resubmit a possibly clicked send", async () => {
+  for (const pressed of [true, undefined]) {
+    const submits = [];
+    const result = await sending(
+      [unsent("send-failed", pressed), { ok: true }],
+      { submits },
+    );
+    assert.equal(submits.length, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.pressed, pressed);
+    assert.equal(result.reason, "send-failed");
+  }
+  const submits = [];
+  assert.ok(
+    (await sending([unsent("send-failed", false), { ok: true }], { submits }))
+      .ok,
+  );
+  assert.equal(submits.length, 2);
+});
+
+test("relay recovery: parallel chats retain both sent drafts", async () => {
+  const ids = [P(10), P(11)];
+  const tabs = ids.map((id, i) => ({
+    id: i + 2,
+    url: "https://chatgpt.com/c/" + id,
+  }));
+  const { listeners, chrome } = load(tabs, { watched: ids, now: true });
+  await tick();
+  await listeners.port({ type: "watch", conversations: ids });
+  await Promise.all(
+    ids.map((conversation, i) =>
+      listeners.port({
+        type: "send",
+        conversation,
+        requestId: "r" + i,
+        text: "brief" + i,
+      }),
+    ),
+  );
+  const { words } = await chrome.storage.session.get("words");
+  assert.deepEqual(words.map(([c]) => c).sort(), ids);
+});
+
+test("relay recovery: a failed draft read cannot overwrite other conversations", async () => {
+  const { listeners, chrome } = load(
+    [{ id: 2, url: "https://chatgpt.com/c/" + P(4) }],
+    { watched: [P(4)], now: true },
+  );
+  await tick();
+  await chrome.storage.session.set({ words: [[P(1), "keep", P(2)]] });
+  const get = chrome.storage.session.get;
+  chrome.storage.session.get = async (key) => {
+    if (key === "words") throw new Error("unavailable");
+    return get(key);
+  };
+  await listeners.port({
+    type: "send",
+    conversation: P(4),
+    requestId: "r",
+    text: "next",
+  });
+  assert.deepEqual((await get("words")).words, [[P(1), "keep", P(2)]]);
+});
+
+function openingRecovery() {
+  const posted = [],
+    stored = {},
+    tabs = [];
+  const { listeners, chrome } = load(tabs, { now: true, posted, stored });
+  let n = 0;
+  chrome.tabs.create = async ({ url }) => {
+    const tab = { id: ++n, url, windowId: 1 };
+    tabs.push(tab);
+    setImmediate(() =>
+      listeners.message(
+        { type: "page", conversation: null, hidden: true },
+        { tab },
+      ),
+    );
+    return tab;
+  };
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op !== "submit") return original(id, msg);
+    const tab = tabs.find((t) => t.id === id);
+    const conversation = P(id);
+    tab.url = "https://chatgpt.com/c/" + conversation;
+    listeners.message({ type: "page", conversation, hidden: true }, { tab });
+    return { ok: true, promptId: M(id) };
+  };
+  const open = (i) =>
+    listeners.port({ type: "open", text: "hello" + i, requestId: "r" + i });
+  return { chrome, stored, open, posted };
+}
+
+test("relay recovery: concurrent openings retain both fingerprints", async () => {
+  const { chrome, stored, open } = openingRecovery();
+  const set = chrome.storage.local.set;
+  chrome.storage.local.set = async (values) => {
+    if (values.openedPrints)
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    return set(values);
+  };
+  await Promise.all([open(1), open(2)]);
+  const expected = [1, 2].map((i) =>
+    createHash("sha256")
+      .update("hello" + i)
+      .digest("hex"),
+  );
+  assert.deepEqual(stored.openedPrints.sort(), expected.sort());
+});
+
+test("relay recovery: watched cache failure cannot swallow a proven opening", async () => {
+  const { chrome, open, posted } = openingRecovery();
+  const set = chrome.storage.local.set;
+  chrome.storage.local.set = async (v) => {
+    if (v.watched) throw new Error("cache unavailable");
+    return set(v);
+  };
+  await open(1);
+  assert.deepEqual(
+    posted
+      .filter((m) => m.type === "opened")
+      .map((m) => [m.ok, m.conversation, m.promptId]),
+    [[true, P(1), M(1)]],
+  );
+});
+
+async function stuckTab({
+  other = false,
+  focused = false,
+  growing = false,
+  stays = false,
+} = {}) {
+  const conversation = P(20),
+    promptId = P(22);
+  const url = "https://chatgpt.com/c/" + conversation;
+  const tabs = [
+    { id: 2, url, windowId: 1, active: false },
+    {
+      id: 5,
+      url: other ? url : "https://example.com/",
+      windowId: 1,
+      active: true,
+    },
+  ];
+  const clock = { now: 100000 },
+    posted = [],
+    fronted = [],
+    reloaded = [],
+    reads = [];
+  const { listeners, chrome } = load(tabs, {
+    clock,
+    now: true,
+    posted,
+    fronted,
+    reloaded,
+    windows: { 1: { focused, state: "normal" } },
+  });
+  await tick();
+  await listeners.port({ type: "watch", conversations: [conversation] });
+  for (const tab of tabs)
+    if (tab.url === url)
+      listeners.message(
+        { type: "page", conversation, hidden: !tab.active },
+        { tab },
+      );
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (!["reread", "rereadSame"].includes(msg.op)) return original(id, msg);
+    reads.push(id);
+    if (id === 5) {
+      assert.equal(msg.op, "rereadSame");
+      assert.equal(msg.promptId, promptId);
+      assert.equal(msg.conversation, conversation);
+    }
+    if (id === 5 || (tabs[0].active && !stays)) return { ...told669, promptId };
+    return {
+      ok: true,
+      streaming: true,
+      told: false,
+      loaded: true,
+      promptId,
+      progress: { id: M(10), chars: growing ? reads.length : 50 },
+    };
+  };
+  for (let i = 0; i < 7; i++) {
+    clock.now += 120000;
+    await listeners.port({ type: "reread", conversation });
+    if (readsOf(posted).at(-1)?.outcome === "told") break;
+  }
+  return {
+    fronted,
+    reloaded,
+    reads,
+    results: readsOf(posted).map((m) => m.outcome),
+  };
+}
+test("relay recovery: a stale first tab cannot hide the same prompt answered in another", async () => {
+  const r = await stuckTab({ other: true });
+  assert.equal(r.results.at(-1), "told");
+  assert.equal(r.reads.at(-1), 5);
+  assert.deepEqual(r.fronted, []);
+  assert.deepEqual(r.reloaded, []);
+});
+test("relay recovery: repeated unchanged hidden stream gets one guarded redraw", async () => {
+  const r = await stuckTab();
+  assert.equal(r.results.at(-1), "told");
+  assert.deepEqual(r.fronted, [2, 5]);
+  assert.deepEqual(r.reloaded, []);
+  const slow = await stuckTab({ stays: true });
+  assert.deepEqual(slow.fronted, [2, 5]);
+  assert.ok(slow.results.every((x) => x === "streaming"));
+  for (const options of [{ focused: true }, { growing: true }]) {
+    const keep = await stuckTab(options);
+    assert.deepEqual(keep.fronted, []);
+    assert.deepEqual(keep.reloaded, []);
+    assert.ok(keep.results.every((x) => x === "streaming"));
+  }
+});
