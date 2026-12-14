@@ -347,11 +347,15 @@
   // goes, after `pagehide`: said then, it is taken for the page coming in,
   // which is not there yet (#509, Chromium 156). Back from the cache
   // (`pageshow`), it is there again.
-  let leaving = false;
-  const hidden = () => leaving || report();
-  const left = () => (leaving = true);
+  // The new listener takes over synchronously on reinjection. Keep watching
+  // the same operation across that handoff, but never send after pagehide
+  // or disconnection without a successor (#732, #669).
+  way.listening = true;
+  way.leaving ??= false;
+  const hidden = () => way.leaving || report();
+  const left = () => (way.leaving = true);
   const back = (event) => {
-    leaving = false;
+    way.leaving = false;
     if (event.persisted) report();
   };
   document.addEventListener("visibilitychange", hidden);
@@ -456,8 +460,8 @@
       // Keep this guard across awaits, reinjection and the gap between tries.
       const action = way.action;
       const untouched = () =>
-        !stopped &&
-        !leaving &&
+        way.listening &&
+        !way.leaving &&
         way.action === action &&
         !(command.retrySince && way.touchedAt >= command.retrySince);
       if (!untouched() || way.going) {
@@ -615,7 +619,7 @@
         const now = page.lastReply(document);
         const told =
           !stopped &&
-          !leaving &&
+          !way.leaving &&
           !stale &&
           !page.cutOff(document) &&
           !page.broke(document) &&
@@ -749,6 +753,7 @@
 
   function stop() {
     stopped = true;
+    way.listening = false;
     observer.disconnect();
     clearTimeout(timer);
     clearInterval(beating);
