@@ -5682,3 +5682,39 @@ test("relay recovery: a stalled draft cache cannot block a send or swallow its r
     assert.equal(submits.length, 1);
   }
 });
+
+test("relay recovery: a clicked opening gets the normal address window even after a lost receipt", async () => {
+  const posted = [],
+    waits = [];
+  let tab,
+    clicks = 0;
+  const { chrome, listeners } = load([], {
+    now: true,
+    posted,
+    waits,
+    parked: [60000],
+    onCreate(t) {
+      tab = t;
+      setImmediate(() =>
+        listeners.message({ type: "page", conversation: null }, { tab }),
+      );
+    },
+  });
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op !== "submit") return original(id, msg);
+    clicks++;
+    // Allow the accelerated 10s deadline to pass before the address.
+    setImmediate(() =>
+      setImmediate(() => {
+        tab.url = "https://chatgpt.com/c/" + P(11);
+        listeners.message({ type: "page", conversation: P(11) }, { tab });
+      }),
+    );
+    return unsent("send-failed", true);
+  };
+  await listeners.port({ type: "open", requestId: "r11", text: "hello" });
+  assert.equal(clicks, 1);
+  assert.ok(waits.includes(60000));
+  assert.equal(posted.find((m) => m.type === "opened")?.conversation, P(11));
+});

@@ -1137,3 +1137,141 @@ test("relay recovery: a missing click receipt is resolved by its unique prompt o
     await page.close();
   }
 });
+
+// First try loses the composer on focus. On the retry the real user clicks
+// before ChatGPT exposes its enabled submit control to the content script.
+test("relay recovery: a manual send during the second paste never gets a fallback click", async () => {
+  const { page, tabId, id } = await open(735);
+  const text = "【驿窗送审 h1~send42】\nsecond paste";
+  try {
+    await page.evaluate(() => {
+      const slot = document.querySelector("#slot");
+      slot.type = "button";
+      slot.style.cssText = "display:block;width:80px;height:30px";
+      const box = document.querySelector(".ProseMirror");
+      // #729: when the box is redrawn on focus the first try never presses.
+      box.addEventListener(
+        "focus",
+        () => {
+          const next = box.cloneNode(true);
+          box.replaceWith(next);
+          next.addEventListener("paste", (e) => {
+            e.preventDefault();
+            next.textContent = e.clipboardData.getData("text/plain");
+            slot.disabled = false;
+          });
+          new MutationObserver(
+            () => (slot.disabled = !next.textContent.trim()),
+          ).observe(next, {
+            childList: true,
+            characterData: true,
+            subtree: true,
+          });
+        },
+        { once: true },
+      );
+      window.clicks = [];
+      slot.addEventListener(
+        "click",
+        (e) => {
+          e.stopImmediatePropagation();
+          const box = document.querySelector(".ProseMirror");
+          window.clicks.push([e.isTrusted, box.textContent]);
+          box.textContent = "";
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+          setTimeout(() => {
+            slot.type = "submit";
+            slot.setAttribute("aria-label", "发送");
+          }, 80);
+        },
+        true,
+      );
+    });
+    const pending = worker.evaluate(
+      ({ tabId, text, id }) => submit(tabId, text, Date.now() + 15000, id),
+      { tabId, text, id },
+    );
+    await page.locator("#slot").click({ timeout: 8000 });
+    const result = await pending;
+    assert.deepEqual(await page.evaluate(() => window.clicks), [[true, text]]);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.pressed, false);
+    assert.equal(await page.locator(".ProseMirror").textContent(), "");
+  } finally {
+    await page.close();
+  }
+});
+
+test("relay recovery: timed-out removal cannot authorize a close or undo newer writes", async () => {
+  const { page, tabId, id } = await open(736);
+  const old = "【驿窗送审 h1~send5】\nold";
+  try {
+    await page.locator(".ProseMirror").fill(old);
+    const result = await worker.evaluate(
+      async ({ id, old, tabId }) => {
+        const session = chrome.storage.session;
+        const write = session.set.bind(session);
+        const close = async () =>
+          chrome.tabs.sendMessage(tabId, {
+            op: "closable",
+            conversation: id,
+            own: await ownWords(id),
+          });
+        await keepWords(id, old, "p1");
+        const prior = await close();
+        let release;
+        const gate = new Promise((resolve) => (release = resolve));
+        let held = false;
+        session.set = async (value) => {
+          if ("words" in value && !held) {
+            held = true;
+            await gate;
+          }
+          return write(value);
+        };
+        try {
+          await dropWords(id, "p1", true);
+          const after = await close();
+          const missing = await ownWords(id);
+          await keepWords(id, "fresh", "p2");
+          const fresh = await ownWords(id);
+          release();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const later = await ownWords(id);
+          const persisted = (await session.get("words")).words
+            .filter((row) => row[0] === id)
+            .map((row) => row[1]);
+          await dropWords(id, "p2", true);
+          return {
+            held,
+            prior,
+            after,
+            missing,
+            fresh,
+            later,
+            persisted,
+            end: await ownWords(id),
+          };
+        } finally {
+          release();
+          session.set = write;
+        }
+      },
+      { id, old, tabId },
+    );
+    assert.deepEqual(result, {
+      held: true,
+      prior: false,
+      after: false,
+      missing: [],
+      fresh: ["fresh"],
+      later: ["fresh"],
+      persisted: ["fresh"],
+      end: [],
+    });
+    assert.equal(await page.locator(".ProseMirror").textContent(), old);
+  } finally {
+    await page.close();
+  }
+});
