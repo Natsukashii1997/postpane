@@ -286,11 +286,17 @@ async function submit(tabId, text, until, conversation, own, prints) {
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
+  if (first.pressed !== false && !conversation) return first;
+  // Give the existing page a chance to draw the receipt in front. The
+  // focus change and both phases share the original worker budget.
+  const front = await by(askUntil, () =>
+    chrome.tabs.update(tabId, { active: true }),
+  );
+  if (!front) return first;
   if (first.pressed !== false) {
     // New chats are proven by address and prompt in openIn. For an
     // existing chat the second phase of submit is read-only. No text to
     // send, no time to press even under an older copy of page.js.
-    if (!conversation) return first;
     const proof = await attempt({
       op: "submit",
       conversation,
@@ -299,12 +305,6 @@ async function submit(tabId, text, until, conversation, own, prints) {
     });
     return proof.ok ? proof : both(first, proof);
   }
-  // Only a known non-click can be retried in front. Share the original
-  // budget even for a new chat whose first long paste has no page deadline.
-  const front = await by(askUntil, () =>
-    chrome.tabs.update(tabId, { active: true }),
-  );
-  if (!front) return first;
   return attempt({ ...ask, until: askUntil });
 }
 
@@ -677,20 +677,26 @@ async function send(conversation, text) {
 const WORDS_MOST = 10;
 // Per-key read/modify/write, including the reply's removal. Never turn a
 // failed read into an empty list that overwrites everybody else's drafts.
+const CACHE_BY = 1500;
 function serialEdits() {
   let tail = Promise.resolve();
   return (edit) => {
-    const done = tail.then(edit);
+    // Give up waiting for a cache, never let a late write overtake its
+    // successor. An edit still queued at its deadline has no work to do.
+    const until = Date.now() + CACHE_BY;
+    const done = tail.then(() => Date.now() < until && edit());
     tail = done.catch(() => {});
-    return done;
+    return by(until, () => done);
   };
 }
 const editWords = serialEdits();
 const editPrints = serialEdits();
 async function wordsKept() {
   try {
-    const saved = await chrome.storage.session?.get("words");
-    return saved ? (saved.words ?? []) : null;
+    const saved = await by(Date.now() + CACHE_BY, () =>
+      chrome.storage.session?.get("words"),
+    );
+    return saved && saved !== true ? (saved.words ?? []) : null;
   } catch {
     return null;
   }
@@ -734,10 +740,9 @@ async function ownWords(conversation) {
 const PRINTS_MOST = 20;
 /** Those kept; null when Chrome did not say. */
 const readPrints = () =>
-  chrome.storage.local.get("openedPrints").then(
-    (got) => got?.openedPrints ?? [],
-    () => null,
-  );
+  by(Date.now() + CACHE_BY, () =>
+    chrome.storage.local.get("openedPrints"),
+  ).then((got) => (got && got !== true ? (got.openedPrints ?? []) : null));
 const openedPrints = async () => (await readPrints()) ?? [];
 async function keepPrint(text) {
   const made = await print(text);
@@ -884,7 +889,7 @@ async function answeredElsewhere(tabId, conversation, answer) {
   const other = [...pages].find(
     ([id, p]) => id !== tabId && p.conversation === conversation,
   );
-  if (!other || !answer.progress) return null;
+  if (!other || !answer.progress?.id) return null;
   const proof = await by(Date.now() + ASK_BY, () =>
     chrome.tabs.sendMessage(other[0], {
       op: "rereadSame",

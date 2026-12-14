@@ -422,6 +422,10 @@
           id &&
           matches?.length === 1 &&
           matches[0] === id &&
+          // A prompt alone can be an optimistic echo while offline (#669).
+          ((page.streaming(document) && writingFor() === id) ||
+            (page.answered(document) &&
+              !!page.lastReply(document)?.markdown.trim())) &&
           words(page.lastPrompt(document)) === words(text);
         reply(
           found
@@ -496,7 +500,7 @@
           newest === command.promptId &&
           !!current?.messageId &&
           !!command.progress &&
-          (!command.progress.id || current.messageId === command.progress.id) &&
+          current.messageId === command.progress.id &&
           current.markdown.length >= command.progress.chars);
       if (
         sibling &&

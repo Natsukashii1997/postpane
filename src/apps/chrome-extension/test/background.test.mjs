@@ -5506,7 +5506,14 @@ function openingRecovery() {
   const posted = [],
     stored = {},
     tabs = [];
-  const { listeners, chrome } = load(tabs, { now: true, posted, stored });
+  // The delayed cache write uses real timers. Do not fast-forward
+  // the cache deadline while waiting for that write.
+  const { listeners, chrome } = load(tabs, {
+    now: true,
+    posted,
+    stored,
+    parked: [1500],
+  });
   let n = 0;
   chrome.tabs.create = async ({ url }) => {
     const tab = { id: ++n, url, windowId: 1 };

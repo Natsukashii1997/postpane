@@ -95,10 +95,15 @@ impl Desk {
                 book.unconfirmed(id, &super::guard::send_unconfirmed(), false, now);
                 return false;
             }
+            // Step.text is an excerpt. Its first line identifies this attempt,
+            // the stored key covers the full brief, including long reviews.
+            let tag = super::book::tagged(request, "");
             h.gate.pending.is_none()
                 && h.last_asked().is_some_and(|s| {
-                    s.kind == super::StepKind::Ask && s.text.as_deref() == Some(sent)
+                    s.kind == super::StepKind::Ask
+                        && s.text.as_deref().is_some_and(|text| text.starts_with(&tag))
                 })
+                && book.asked_already(id, super::book::untagged(sent))
         })
     }
 
@@ -177,10 +182,19 @@ impl Desk {
 
     pub(super) fn after_open(
         &self,
-        _id: &str,
-        _request: &str,
+        id: &str,
+        request: &str,
         opened: Result<String, String>,
     ) -> Result<String, String> {
+        // After releasing the opening claim, recheck a failure once. A
+        // receipt in the gap bound its chat but had to leave turns queued.
+        let opened = opened.or_else(|error| {
+            self.lock()
+                .get(id)
+                .filter(|h| h.request() == request)
+                .and_then(|h| h.chatgpt_conversation.clone())
+                .ok_or(error)
+        });
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);
         }
