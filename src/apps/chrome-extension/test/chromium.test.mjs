@@ -1208,6 +1208,8 @@ test("relay recovery: timed-out removal cannot authorize a close or undo newer w
   const old = "【驿窗送审 h1~send5】\nold";
   try {
     await page.locator(".ProseMirror").fill(old);
+    const before = await page.locator(".ProseMirror").innerText();
+    assert.equal(before, old);
     const result = await worker.evaluate(
       async ({ id, old, tabId }) => {
         const session = chrome.storage.session;
@@ -1270,7 +1272,7 @@ test("relay recovery: timed-out removal cannot authorize a close or undo newer w
       persisted: ["fresh"],
       end: [],
     });
-    assert.equal(await page.locator(".ProseMirror").textContent(), old);
+    assert.equal(await page.locator(".ProseMirror").innerText(), before);
   } finally {
     await page.close();
   }

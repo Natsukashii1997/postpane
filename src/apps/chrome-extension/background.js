@@ -258,7 +258,8 @@ function both(first, second) {
  * A missed acknowledgement is not permission for a second click. */
 async function submit(tabId, text, until, conversation, own, prints) {
   const closed = { ok: false, reason: "tab-closed" };
-  const askUntil = until || Date.now() + PRESS_BY;
+  const started = Date.now();
+  const askUntil = until || started + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
   // review P1-03): a tab may be moved to another between being asked whether
   // it is there and pressing send. Null: while it shows none, a new chat's
@@ -305,7 +306,7 @@ async function submit(tabId, text, until, conversation, own, prints) {
     });
     return proof.ok ? proof : both(first, proof);
   }
-  return attempt({ ...ask, until: askUntil });
+  return attempt({ ...ask, until: askUntil, retrySince: started });
 }
 
 // The host owns this list. A cache write cannot annul a verified send.
@@ -362,11 +363,7 @@ async function openIn(tab, text, whole = false) {
   // address. Only the existing proof of these words can turn it into success.
   // Pressed, and no address in time: the words may be in a new chat all the
   // same, so a retry is not to send them blind (#544, gap 3).
-  const page = await ready(
-    tab.id,
-    result.ok ? 60000 : 10000,
-    (p) => !!p.conversation,
-  );
+  const page = await ready(tab.id, 60000, (p) => !!p.conversation);
   if (!page && !result.ok) return result;
   if (!page) return { ok: false, reason: "timeout", pressed: true };
   const state = await proven(
@@ -675,87 +672,110 @@ async function send(conversation, text) {
 // Changhao's. With ChatGPT's id of the prompt they became, when known. For
 // as long as the browser runs, and never on disk: they are whole.
 const WORDS_MOST = 10;
-// Per-key read/modify/write, including the reply's removal. Never turn a
-// failed read into an empty list that overwrites everybody else's drafts.
+// One authoritative snapshot per worker. Apply edits in order, but never
+// pin that queue to a Chrome storage Promise. A stale write that finally
+// lands must write back the newest snapshot, not its own old contents.
 const CACHE_BY = 1500;
-function serialEdits() {
+function cachedList(read, write) {
+  let current = null;
   let tail = Promise.resolve();
-  return (edit) => {
-    // Give up waiting for a cache, never let a late write overtake its
-    // successor. An edit still queued at its deadline has no work to do.
-    const until = Date.now() + CACHE_BY;
-    const done = tail.then(() => Date.now() < until && edit());
-    tail = done.catch(() => {});
-    return by(until, () => done);
+  const load = (until = Date.now() + CACHE_BY) =>
+    by(until, read).then((value) => (Array.isArray(value) ? value : null));
+  const flush = async (snapshot) => {
+    try {
+      await write(snapshot, () => current === snapshot);
+    } catch {
+      // A cache failure must not become a send failure.
+    }
+    if (snapshot !== current) await flush(current);
+  };
+  return {
+    async get() {
+      // Ownership requires a fresh read consistent with our latest edits.
+      // While a removal is queued or a late write is being repaired, fail closed.
+      const until = Date.now() + CACHE_BY;
+      const pending = tail;
+      if (!(await by(until, () => pending))) return [];
+      const saved = await load(until);
+      if (!saved || pending !== tail) return [];
+      if (current && JSON.stringify(current) !== JSON.stringify(saved))
+        return [];
+      return saved;
+    },
+    edit(change) {
+      const apply = async () => {
+        const before = current ?? (await load());
+        if (!before) return;
+        const next = change(before);
+        if (next === before) return;
+        current = next;
+        await by(Date.now() + CACHE_BY, () => flush(next));
+      };
+      tail = tail.then(apply).catch(() => {});
+      // Even a caller behind another edit has a single bounded wait.
+      return by(Date.now() + CACHE_BY, () => tail);
+    },
   };
 }
-const editWords = serialEdits();
-const editPrints = serialEdits();
-async function wordsKept() {
-  try {
-    const saved = await by(Date.now() + CACHE_BY, () =>
-      chrome.storage.session?.get("words"),
-    );
-    return saved && saved !== true ? (saved.words ?? []) : null;
-  } catch {
-    return null;
-  }
-}
-const setWords = (words) =>
-  chrome.storage.session?.set({ words }).catch(() => {});
+
+// The session-only intent is written separately, before the list. A
+// service worker restarting in the middle of a removal or late write must
+// not use the previous list as proof that a draft is ours. Legacy lists
+// have neither stamp. No user text goes to persistent storage.
+const drafts = cachedList(
+  async () => {
+    const got = await chrome.storage.session.get([
+      "words",
+      "wordsIntent",
+      "wordsSaved",
+    ]);
+    return got.wordsIntent === got.wordsSaved ? (got.words ?? []) : [];
+  },
+  async (words, latest) => {
+    const stamp = crypto.randomUUID();
+    await chrome.storage.session.set({ wordsIntent: stamp });
+    if (latest())
+      await chrome.storage.session.set({ words, wordsSaved: stamp });
+  },
+);
 function keepWords(conversation, text, promptId = null) {
-  return editWords(async () => {
-    const words = await wordsKept();
-    if (!words) return;
+  return drafts.edit((words) => {
     const others = words.filter(
       ([id, kept]) => id !== conversation || kept !== text,
     );
-    await setWords(
-      [...others, [conversation, text, promptId]].slice(-WORDS_MOST),
-    );
+    return [...others, [conversation, text, promptId]].slice(-WORDS_MOST);
   });
 }
 function dropWords(conversation, promptId, ended) {
-  return editWords(async () => {
-    const words = await wordsKept();
-    if (!words) return;
+  return drafts.edit((words) => {
     const left = words.filter(
       ([id, , became]) =>
         id !== conversation || !(ended || (became && became === promptId)),
     );
-    if (left.length < words.length) await setWords(left);
+    return left.length === words.length ? words : left;
   });
 }
 async function ownWords(conversation) {
-  return ((await wordsKept()) ?? [])
+  return (await drafts.get())
     .filter(([id]) => id === conversation)
     .map(([, text]) => text);
 }
 
-// Fingerprints of the words conversations were opened with (#728):
-// chatgpt.com keeps what is in a new chat's box and puts it back on the next
-// new chat's page, words sent from there included, so the next opening
-// would take them for Changhao's draft. Kept on disk, past a browser
-// restart, as fingerprints only: not the words.
+// Opening fingerprints are persistent. Read again before the first edit
+// (#729), and never replace an unreadable list with just the latest item.
 const PRINTS_MOST = 20;
-/** Those kept; null when Chrome did not say. */
-const readPrints = () =>
-  by(Date.now() + CACHE_BY, () =>
-    chrome.storage.local.get("openedPrints"),
-  ).then((got) => (got && got !== true ? (got.openedPrints ?? []) : null));
-const openedPrints = async () => (await readPrints()) ?? [];
+const fingerprints = cachedList(
+  async () =>
+    (await chrome.storage.local.get("openedPrints")).openedPrints ?? [],
+  (openedPrints) => chrome.storage.local.set({ openedPrints }),
+);
+const openedPrints = () => fingerprints.get();
 async function keepPrint(text) {
   const made = await print(text);
   if (!made) return;
-  // Not known what is kept, those are not written over (#729 review P2-01).
-  return editPrints(async () => {
-    const kept = await readPrints();
-    if (!kept) return;
-    const others = kept.filter((print) => print !== made);
-    await chrome.storage.local
-      .set({ openedPrints: [...others, made].slice(-PRINTS_MOST) })
-      .catch(() => {});
-  });
+  return fingerprints.edit((kept) =>
+    [...kept.filter((print) => print !== made), made].slice(-PRINTS_MOST),
+  );
 }
 /** `text`'s fingerprint, spaces aside, as page.js makes it (`print`). */
 async function print(text) {

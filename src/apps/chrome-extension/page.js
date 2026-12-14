@@ -671,6 +671,7 @@
    * page no longer shows the conversation the words are for. */
   const LATE = Symbol("late");
   const ELSEWHERE = Symbol("elsewhere");
+  const INTERRUPTED = Symbol("interrupted");
 
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;
    * not ok, `pressed` says whether send was pressed (then they may have
@@ -702,10 +703,12 @@
     shows = () => true,
     own = [],
     prints = [],
+    untouched = () => true,
   ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
     const timely = () => {
+      if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
       if (!shows()) throw ELSEWHERE;
     };
@@ -722,6 +725,9 @@
       timely();
       return await press(doc, text, wait, timely, put, shows, own, prints);
     } catch (error) {
+      // The person may already have sent it. Do not undo their edit or
+      // claim that no send occurred, even if our own click never ran.
+      if (error === INTERRUPTED) return { ok: false, reason: "busy" };
       if (error !== LATE && error !== ELSEWHERE) throw error;
       // Out of time, the page may show another conversation as well.
       const left = put.begun && !shows() && takeBack(doc, text);
@@ -801,6 +807,10 @@
     // ones (#435 review P1-01). Typed in when paste is not taken, a few
     // characters either way (`holds`).
     let holding = () => bare(box.textContent) === bare(text);
+    const initialPrompt = lastPromptId(doc);
+    const sameBox = () =>
+      doc.querySelector(SEL.composer) === box &&
+      lastPromptId(doc) === initialPrompt;
     put.begun = true;
     const pasted = await paste(doc, box, text, wait, timely);
     let button = pasted
@@ -810,10 +820,20 @@
       // Send lit with the words not in the box: something else is in the
       // composer, such as a paste ChatGPT made an attachment (#429). Sent,
       // the page would show no words to know the answer by.
-      if (sendReady(doc)) return unsent("composer-mismatch");
+      timely();
+      if (!sameBox() || streaming(doc)) return { ok: false, reason: "busy" };
+      if (sendReady(doc) || !bare(text).startsWith(bare(box.textContent)))
+        return unsent("composer-mismatch");
+      box.focus();
       timely();
       doc.execCommand("selectAll", false);
       timely();
+      if (
+        !sameBox() ||
+        streaming(doc) ||
+        !bare(text).startsWith(bare(box.textContent))
+      )
+        return { ok: false, reason: "busy" };
       doc.execCommand("insertText", false, text);
       holding = () => holds(box, text);
       button = await wait(() => sendReady(doc), 5000);
@@ -833,6 +853,8 @@
         : null;
     const fresh = !conversationId(doc.location.href);
     timely();
+    if (!sameBox() || sendReady(doc) !== button || !holding() || streaming(doc))
+      return { ok: false, reason: "busy" };
     button.click();
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),

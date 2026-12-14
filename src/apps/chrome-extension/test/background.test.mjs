@@ -5490,7 +5490,7 @@ test("relay recovery: a failed draft read cannot overwrite other conversations",
   await chrome.storage.session.set({ words: [[P(1), "keep", P(2)]] });
   const get = chrome.storage.session.get;
   chrome.storage.session.get = async (key) => {
-    if (key === "words") throw new Error("unavailable");
+    if ([key].flat().includes("words")) throw new Error("unavailable");
     return get(key);
   };
   await listeners.port({
@@ -5717,4 +5717,20 @@ test("relay recovery: a clicked opening gets the normal address window even afte
   assert.equal(clicks, 1);
   assert.ok(waits.includes(60000));
   assert.equal(posted.find((m) => m.type === "opened")?.conversation, P(11));
+});
+
+test("relay recovery: a restarted worker never treats an interrupted cache update as draft ownership", async () => {
+  const submits = [];
+  const result = await sending([{ ok: true }], {
+    submits,
+    rig(chrome) {
+      chrome.storage.session.set({
+        words: [["6aff2027-bec4-83e8-b12d-2b531c27937f", "old draft", "p1"]],
+        wordsSaved: "old",
+        wordsIntent: "removing",
+      });
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual([...submits[0].own], []);
 });

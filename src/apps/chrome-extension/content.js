@@ -63,9 +63,25 @@
   // Changhao at the page just now: it is not loaded again under his hands.
   const IN_USE = 60000;
   const using = (event) => {
-    if (event.isTrusted) way.used = Date.now();
+    if (!event.isTrusted) return;
+    way.used = Date.now();
+    way.action = (way.action ?? 0) + 1;
+    way.touchedAt = way.used;
   };
-  const HANDS = ["pointerdown", "keydown", "wheel"];
+  const HANDS = ["pointerdown", "keydown", "wheel", "paste", "drop"];
+  // A trusted edit made outside an automated paste belongs to the person,
+  // even when its words happen to match an earlier review.
+  const edited = (event) => {
+    if (
+      !event.isTrusted ||
+      (way.going && way.action === way.submitAction) ||
+      !event.target?.closest?.(page.SEL.composer)
+    )
+      return;
+    way.draft = !!event.target.closest(page.SEL.composer).textContent.trim();
+    using(event);
+  };
+  window.addEventListener("input", edited, true);
   for (const name of HANDS)
     window.addEventListener(name, using, { capture: true, passive: true });
   const inUse = () =>
@@ -359,7 +375,7 @@
         : "";
     // Looked at after the fingerprint was made: `drafting` holds the box
     // to just what it was (#729 review P1-03).
-    return !busyWith(command, left);
+    return !inUse() && !busyWith(command, left);
   };
   /** Why this page is not idle for `conversation`, as `idleFor` tells:
    * PostPane hears it, so a page that will not be loaded again says why
@@ -373,7 +389,11 @@
         ? "writing"
         : onTheWay()
           ? "sending"
-          : page.drafting(document, own ?? sentWords, left)
+          : page.drafting(
+                document,
+                way.draft ? [] : (own ?? sentWords),
+                way.draft ? "" : left,
+              )
             ? "draft"
             : null;
 
@@ -435,13 +455,30 @@
         return false;
       }
       const shows = bound ? () => here() === command.conversation : undefined;
+      // Keep this guard across awaits, reinjection and the gap between tries.
+      const action = way.action;
+      const untouched = () =>
+        !stopped &&
+        !leaving &&
+        way.action === action &&
+        !(command.retrySince && way.touchedAt >= command.retrySince);
+      if (!untouched() || way.going) {
+        reply({ ok: false, reason: "busy" });
+        return false;
+      }
+      if (way.draft && page.drafting(document, [])) {
+        reply({ ok: false, reason: "draft", pressed: false });
+        return false;
+      }
+      way.draft = false;
+      way.submitAction = action;
       way.going++;
       const { text, until, own } = command;
       // Opening one, an earlier opening's words chatgpt.com put back in the
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      page.submit(document, text, until, shows, own, prints).then(
+      page.submit(document, text, until, shows, own, prints, untouched).then(
         (result) => {
           way.going--;
           if (result.ok || result.pressed !== false) way.at = Date.now();
@@ -721,6 +758,7 @@
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
     window.removeEventListener("offline", lost);
+    window.removeEventListener("input", edited, true);
     for (const name of HANDS)
       window.removeEventListener(name, using, { capture: true });
     try {
