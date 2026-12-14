@@ -392,7 +392,7 @@ test("open timeout before sending reports pressed false", async () => {
   );
 });
 
-test("open gives the page the same deadline as the worker", async () => {
+test("open without until uses PRESS_BY and omits the page deadline", async () => {
   const waits = [];
   const posted = [];
   let api;
@@ -424,9 +424,7 @@ test("open gives the page the same deadline as the worker", async () => {
     text: "长文本".repeat(5000),
   });
   assert.ok(waits.includes(pressBy()), `期限列表：${waits}`);
-  assert.ok(
-    pageAsk.until <= Date.now() + pressBy() && pageAsk.until > Date.now(),
-  );
+  assert.equal(pageAsk.until, undefined);
   assert.equal(
     posted.find((message) => message.type === "opened")?.reason,
     "timeout",
@@ -1595,14 +1593,17 @@ test("a sending says whether send was pressed, on either try", async () => {
     unsent("composer-mismatch", false),
   ];
   assert.equal((await sending(twice)).pressed, false);
-  // It is the first result that stands when send may have been pressed.
-  const pressed = unsent("send-failed", true);
-  for (const second of [unsent("busy", false), { ok: true }]) {
-    const submits = [];
-    const result = await sending([pressed, second], { submits });
-    assert.deepEqual(result, { type: "sent", requestId: "r1", ...pressed });
-    assert.equal(submits.length, 1);
-  }
+  // Pressed the first time: whatever the second try says, it may have gone.
+  const pressedFirst = await sending([
+    unsent("send-failed", true),
+    unsent("busy", false),
+  ]);
+  assert.deepEqual(
+    [pressedFirst.ok, pressedFirst.reason, pressedFirst.pressed],
+    [false, "busy", true],
+  );
+  const wentSecond = await sending([unsent("send-failed", true), { ok: true }]);
+  assert.equal(wentSecond.ok, true);
 });
 
 // #544-6 (2026-11-30, the first daily self-check; relays 11-28 15:31,
@@ -2410,27 +2411,37 @@ test("a tab that is not made, or not put in its group, in time is told as not pr
 // would let the same words go a second time.
 test("two failed tries say not pressed only when both do", async () => {
   const threw = { ok: false, reason: "send-failed", detail: "Error: x" };
-  const submits = [];
-  const unknownFirst = await sending([threw, unsent("busy", false)], {
-    submits,
-  });
-  assert.equal(unknownFirst.reason, "send-failed");
+  const unknownFirst = await sending([threw, unsent("busy", false)]);
+  assert.equal(unknownFirst.reason, "busy");
   assert.equal("pressed" in unknownFirst, false);
-  assert.equal(submits.length, 1);
   const unknownSecond = await sending([notPressed, threw]);
   assert.equal(unknownSecond.reason, "send-failed");
   assert.equal("pressed" in unknownSecond, false);
   const both = await sending([notPressed, unsent("busy", false)]);
   assert.equal(both.pressed, false);
-  const pressedSecond = await sending([
-    notPressed,
-    unsent("send-failed", true),
-  ]);
-  assert.equal(pressedSecond.pressed, true);
-  const pressedThenLost = await sending([unsent("send-failed", true)]);
+  // Pressed on the second: pressed, whatever the first said.
+  for (const first of [notPressed, threw]) {
+    const pressedSecond = await sending([first, unsent("send-failed", true)]);
+    assert.equal(pressedSecond.pressed, true);
+  }
+  // Pressed the first time, no word back of the second: pressed all the same.
+  const lost = (chrome) => {
+    const { sendMessage } = chrome.tabs;
+    let submits = 0;
+    chrome.tabs.sendMessage = async (tabId, message) => {
+      if (message.op === "submit" && ++submits === 2)
+        throw new Error(
+          "The message port closed before a response was received.",
+        );
+      return sendMessage(tabId, message);
+    };
+  };
+  const pressedThenLost = await sending([unsent("send-failed", true)], {
+    rig: lost,
+  });
   assert.deepEqual(
     [pressedThenLost.reason, pressedThenLost.pressed],
-    ["send-failed", true],
+    ["tab-closed", true],
   );
 });
 
@@ -5427,10 +5438,14 @@ test("relay recovery: never resubmit a possibly clicked send", async () => {
   for (const pressed of [true, undefined]) {
     const submits = [];
     const result = await sending(
-      [unsent("send-failed", pressed), { ok: true }],
+      [unsent("send-failed", pressed), unsent("send-failed", false)],
       { submits },
     );
-    assert.equal(submits.length, 1);
+    assert.equal(submits.filter((m) => m.text).length, 1);
+    assert.equal(submits.length, 2);
+    assert.equal(submits[1].verify, submits[0].text);
+    assert.equal(submits[1].until, 0);
+    assert.equal(submits[1].conversation, submits[0].conversation);
     assert.equal(result.ok, false);
     assert.equal(result.pressed, pressed);
     assert.equal(result.reason, "send-failed");

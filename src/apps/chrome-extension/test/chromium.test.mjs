@@ -1064,3 +1064,46 @@ test("relay recovery: a second live tab can confirm the same reply, never a diff
     await page.close();
   }
 });
+
+// Late proof is a read, including when the first click went unacknowledged.
+// Keep a draft in place and verify that no second click or edit occurs.
+test("relay recovery: a missing click receipt is resolved by its unique prompt only", async () => {
+  const { page, id, tabId } = await open(733);
+  const text = "【驿窗送审 h1~send5】\n复审用例";
+  const check = (verify, conversation = id) =>
+    worker.evaluate(
+      ({ tabId, verify, conversation }) =>
+        chrome.tabs.sendMessage(tabId, {
+          op: "submit",
+          until: 0,
+          verify,
+          conversation,
+        }),
+      { tabId, verify, conversation },
+    );
+  try {
+    await page.evaluate((text) => {
+      const unit = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      );
+      unit.setAttribute("data-chatgpt-search-message-ids", "p2");
+      unit.querySelector("[data-user-message-bubble]").textContent = text;
+      document.querySelector(".ProseMirror").textContent = "draft";
+      window.clicks = 0;
+      document.addEventListener("click", () => window.clicks++);
+    }, text);
+    assert.deepEqual(await check(text), { ok: true, promptId: "p2" });
+    assert.equal((await check(text, conversation(734))).ok, false);
+    assert.equal((await check(text.replace("send5", "send4"))).ok, false);
+    assert.equal((await check(text + " extra")).ok, false);
+    await page.evaluate((text) => {
+      const first = document.querySelector("[data-user-message-bubble]");
+      first.textContent = text;
+    }, text);
+    assert.equal((await check(text)).ok, false);
+    assert.equal(await page.evaluate(() => window.clicks), 0);
+    assert.equal(await page.locator(".ProseMirror").textContent(), "draft");
+  } finally {
+    await page.close();
+  }
+});
