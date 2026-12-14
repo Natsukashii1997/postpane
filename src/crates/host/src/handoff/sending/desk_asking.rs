@@ -174,4 +174,16 @@ impl Desk {
             }
         })
     }
+
+    pub(super) fn after_open(
+        &self,
+        _id: &str,
+        _request: &str,
+        opened: Result<String, String>,
+    ) -> Result<String, String> {
+        if let Ok(conversation) = &opened {
+            self.caught_up(conversation);
+        }
+        opened
+    }
 }

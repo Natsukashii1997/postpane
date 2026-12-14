@@ -1049,6 +1049,27 @@ test("relay recovery: a second live tab can confirm the same reply, never a diff
     const read = () => worker.evaluate((id) => readAgain(id), id);
     assert.equal((await read()).outcome, "streaming");
     await show(sibling, "p2", false);
+    // A regeneration can leave a previous answer on its sibling.
+    const removeId = () => {
+      const unit = [
+        ...document.querySelectorAll(
+          '[data-chatgpt-search-unit-key$=":assistant"]',
+        ),
+      ].at(-1);
+      const id = unit.getAttribute("data-chatgpt-search-message-ids");
+      unit.removeAttribute("data-chatgpt-search-message-ids");
+      return id;
+    };
+    const message = await page.evaluate(removeId);
+    assert.equal((await read()).outcome, "streaming");
+    await page.evaluate((id) => {
+      const unit = [
+        ...document.querySelectorAll(
+          '[data-chatgpt-search-unit-key$=":assistant"]',
+        ),
+      ].at(-1);
+      unit.setAttribute("data-chatgpt-search-message-ids", id);
+    }, message);
     const answer = await read();
     assert.equal(answer.outcome, "told");
     assert.equal(answer.promptId, "p2");
@@ -1100,6 +1121,15 @@ test("relay recovery: a missing click receipt is resolved by its unique prompt o
       const first = document.querySelector("[data-user-message-bubble]");
       first.textContent = text;
     }, text);
+    assert.equal((await check(text)).ok, false);
+    // The prompt alone can be optimistic until ChatGPT starts.
+    await page.evaluate(() => {
+      document.querySelector("[data-user-message-bubble]").textContent =
+        "first";
+      document
+        .querySelector('[data-chatgpt-search-unit-key$=":3:assistant"]')
+        .remove();
+    });
     assert.equal((await check(text)).ok, false);
     assert.equal(await page.evaluate(() => window.clicks), 0);
     assert.equal(await page.locator(".ProseMirror").textContent(), "draft");

@@ -5658,3 +5658,20 @@ test("relay recovery: repeated unchanged hidden stream gets one guarded redraw",
     assert.ok(keep.results.every((x) => x === "streaming"));
   }
 });
+
+test("relay recovery: a stalled draft cache cannot block a send or swallow its receipt", async () => {
+  for (const op of ["get", "set"]) {
+    const submits = [];
+    const result = await Promise.race([
+      sending([{ ok: true, promptId: P(3) }], {
+        submits,
+        rig(chrome) {
+          chrome.storage.session[op] = never;
+        },
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(null), 500)),
+    ]);
+    assert.equal(result?.promptId, P(3));
+    assert.equal(submits.length, 1);
+  }
+});

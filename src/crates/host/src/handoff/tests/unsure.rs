@@ -436,6 +436,15 @@ fn the_latest_format_owns_the_answer_instead_of_the_older_ask() {
 // may be processed between recv_timeout expiring and the waiter taking the lock.
 #[test]
 fn relay_recovery_sent_beats_a_timeout_for_the_same_request() {
+    receipt_before_waiter(false);
+}
+
+#[test]
+fn relay_recovery_a_long_send_is_confirmed_by_request_and_key() {
+    receipt_before_waiter(true);
+}
+
+fn receipt_before_waiter(long: bool) {
     let (_temp, desk) = desk();
     let desk = std::rc::Rc::new(desk);
     let mut lines = Fake::default();
@@ -464,7 +473,18 @@ fn relay_recovery_sent_beats_a_timeout_for_the_same_request() {
             6
         ));
     }));
-    let result = ruled(&desk, &lines, "s1", "L2", None, 5);
+    let result = if long {
+        engineering(
+            &desk,
+            &lines,
+            "s1",
+            "/w",
+            &format!("{PR}\nhead_sha {HEAD}\n{}", "长".repeat(800)),
+            5,
+        )
+    } else {
+        ruled(&desk, &lines, "s1", "L2", None, 5)
+    };
     assert_eq!(lines.requests.borrow().len(), 1);
     let Ok(Started::Sent {
         handoff,

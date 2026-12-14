@@ -1044,7 +1044,7 @@ impl Desk {
         project: Option<&str>,
         now: impl Fn() -> i64,
     ) -> Result<String, String> {
-        let opened = {
+        let (request, opened) = {
             // Held while it opens, so 结束接力 waits for it (#223).
             let _opening = self.claim(id)?;
             let (title, request, kept) = self
@@ -1069,12 +1069,10 @@ impl Desk {
                     .open(&sent, project, &title, &request)
                     .map(|(conversation, asked_id)| (conversation, asked_id, false)),
             };
-            self.finish_open(id, &request, opened, now())
+            let result = self.finish_open(id, &request, opened, now());
+            (request, result)
         };
-        if let Ok(conversation) = &opened {
-            self.caught_up(conversation);
-        }
-        opened
+        self.after_open(id, &request, opened)
     }
 
     /// A conversation just bound, or words just sent into it: the turns

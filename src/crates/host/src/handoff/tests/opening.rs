@@ -631,3 +631,36 @@ fn relay_recovery_opened_during_timeout_keeps_the_chat_and_early_answer() {
     );
     assert_eq!(kept.last_asked().unwrap().asked_id.as_deref(), Some("p1"));
 }
+
+#[test]
+fn relay_recovery_opened_after_failure_before_release_drains_the_reply() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening { handoff, .. } = desk
+        .start(&lines, "s1", None, "验收", None, "请审核", false, 1)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let request = handoff.request();
+    let hold = desk.claim(&handoff.id).unwrap();
+    desk.observe(
+        &json!({"type":"turn","conversation":"c-new","phase":"complete",
+        "messageId":"m1","promptId":"p1","reply":FIX}),
+        2,
+    );
+    let failed = desk.finish_open(&handoff.id, &request, Err("timeout".into()), 3);
+    assert!(failed.is_err());
+    assert!(desk.observe(
+        &json!({"type":"opened","requestId":request,"ok":true,
+        "conversation":"c-new","promptId":"p1"}),
+        4
+    ));
+    drop(hold);
+    assert_eq!(
+        desk.after_open(&handoff.id, &request, failed).as_deref(),
+        Ok("c-new")
+    );
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Replied);
+    assert!(!desk.caught_up("c-new"));
+}
