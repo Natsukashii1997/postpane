@@ -206,6 +206,12 @@ pub struct LocalClientPaths {
     pub receipts: PathBuf,
 }
 
+/// The reason a receipt reads expired when only Agent HUD's clock says so:
+/// its words' hour is over and the plugin has written nothing yet, so it may
+/// still have taken them a moment before (#721 review round 8).
+pub const EXPIRED_BY_CLOCK: &str =
+    "Its hour is over by Agent HUD's clock; the plugin has not said it took or let go of the words";
+
 /// One host owns this service. Clone the Arc, not a second service instance: the
 /// per-session gate preserves send order without serializing unrelated clients.
 pub struct LocalClients {

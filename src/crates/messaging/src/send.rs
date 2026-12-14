@@ -70,7 +70,7 @@ impl Messaging {
             }
             held = Some(held::held_reason(zh, &reason));
         }
-        let (chain, count) = self.next_pass(caller, host, replied.as_ref());
+        let passes::Pass { chain, count, also } = self.next_pass(caller, host, replied.as_ref());
         let left = chain
             .as_deref()
             .map(|chain| self.left_of(chain, &caller.session_id))
@@ -113,7 +113,7 @@ impl Messaging {
         // taken back still is. Nothing is taken back to make room (#721
         // review round 2): a replacement past the cap is refused, and the
         // old messages stay as they were.
-        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        let round = self.review_round(chain.as_deref(), &left, caller, client, &also);
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &recipient, from_left, false, true));
             return Ok(refused(&words::review_limit(zh, cap)));
@@ -223,11 +223,26 @@ impl Messaging {
         asker: &str,
         caller: &Caller,
         to_client: &str,
+        also: &[String],
     ) -> Option<u32> {
-        if !same_session(asker, &caller.session_id) || to_client == caller.client {
+        if to_client == caller.client {
             return None;
         }
-        Some(chain.map_or(0, |chain| self.journal.rounds(chain, asker)) + 1)
+        // The chain it joins, when the caller began it; and any other chain
+        // its turn's words matched alike that the caller began (#721 review
+        // round 8): the most rounds spent in them count.
+        let joined = same_session(asker, &caller.session_id)
+            .then(|| chain.map_or(0, |chain| self.journal.rounds(chain, asker)));
+        let others = also.iter().filter_map(|other| {
+            let began = self.left_of(other, "");
+            same_session(&began, &caller.session_id)
+                .then(|| self.journal.rounds(other, &caller.session_id))
+        });
+        joined
+            .into_iter()
+            .chain(others)
+            .max()
+            .map(|spent| spent + 1)
     }
 
     /// The cap `round` would go past, read from Settings each time (#631).

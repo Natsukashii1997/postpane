@@ -99,11 +99,14 @@ impl LocalClients {
             return Ok(None);
         };
         let receipt = self.refresh_receipt(latest, file, now)?;
-        // Taken or uncertain an hour on, no plugin moves it any more.
-        let stale = matches!(
+        // Taken or uncertain an hour on, or expired by the clock two hours
+        // on, no plugin moves it any more.
+        let age = millis(now).saturating_sub(receipt.at_ms);
+        let stale = (matches!(
             receipt.state,
             DeliveryState::Taken | DeliveryState::Uncertain
-        ) && millis(now).saturating_sub(receipt.at_ms) > 3_600_000;
+        ) && age > 3_600_000)
+            || (by_clock(&receipt) && age > 2 * 3_600_000);
         Ok((!maintained(&receipt) || stale).then_some(receipt.at_ms))
     }
     pub(super) fn refresh_receipt(
@@ -186,6 +189,11 @@ fn maintained(receipt: &Receipt) -> bool {
                 | DeliveryState::CancelRequested
                 | DeliveryState::Uncertain
         )
+        || by_clock(receipt)
+}
+/// Expired by Agent HUD's clock alone: the plugin may still say otherwise.
+fn by_clock(receipt: &Receipt) -> bool {
+    receipt.state == DeliveryState::Expired && receipt.reason.as_deref() == Some(EXPIRED_BY_CLOCK)
 }
 /// The file's name when it is one of the journal's receipts.
 fn owned_attempt(path: &Path) -> Option<String> {

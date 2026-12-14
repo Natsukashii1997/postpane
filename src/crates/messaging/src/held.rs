@@ -136,6 +136,13 @@ impl Messaging {
             let (state, reason) = match read {
                 Ok(Some(receipt)) => match receipt.state {
                     DeliveryState::Uncertain => continue,
+                    // Its hour is over by the clock alone: the plugin may
+                    // have taken it just before (#721 review round 8).
+                    DeliveryState::Expired
+                        if receipt.reason.as_deref() == Some(delivery::EXPIRED_BY_CLOCK) =>
+                    {
+                        continue
+                    }
                     state => (delivered(state), receipt.reason.as_deref().map(plain)),
                 },
                 Ok(None) => ("expired", Some("Agent HUD restarted before handing the held message over; it was not sent.".into())),

@@ -4085,6 +4085,136 @@ fn a_labelled_reply_after_the_user_spoke_still_starts_the_count_again() {
     );
 }
 
+/// `from` sends `text` to `to`, and `to`'s next turn begins with the words
+/// it was handed. The answer.
+fn pass_to(world: &mut World, from: (&str, &str), to: &str, text: &str, turn: &str) -> Value {
+    let sent = world.send(from, to, text);
+    assert_ne!(sent["state"], "refused", "{sent}");
+    let id = sent["id"].as_str().unwrap().to_owned();
+    let words = if to == CODEX {
+        world.codex.0.lock().unwrap().last().unwrap().text.clone()
+    } else {
+        world.claude_words(to, &id)
+    };
+    world.transcripts.prompt(to, turn, &words);
+    sent
+}
+
+/// Sent as the user, passes up to 10, cross-AI review cap 3. Chain A, begun
+/// by Quiet, reaches Claude at pass 7 with "Done"; chain B, begun by the user
+/// in Claude, has Claude hand Codex three reviews, and Codex's pass 6 back
+/// to Claude says "Done" too. Claude's turn now begins with "Done".
+fn two_chains_alike(world: &mut World) {
+    world.check_in(QUIET);
+    review_cap(world, json!(3));
+    world
+        .transcripts
+        .prompt(QUIET, "qa", "Work this out with Claude");
+    for pass in 1..=7 {
+        let text = if pass == 7 {
+            "Done".to_owned()
+        } else {
+            format!("a{pass}")
+        };
+        let (from, to) = if pass % 2 == 1 {
+            (("claude", QUIET), CLAUDE)
+        } else {
+            (("claude", CLAUDE), QUIET)
+        };
+        let sent = pass_to(world, from, to, &text, &format!("a{pass}"));
+        assert_eq!(sent["pass"], pass, "{sent}");
+    }
+    world
+        .transcripts
+        .prompt(CLAUDE, "cb", "New task: get Codex to review");
+    for pass in 1..=6 {
+        let text = if pass == 6 {
+            "Done".to_owned()
+        } else {
+            format!("b{pass}")
+        };
+        let (from, to) = if pass % 2 == 1 {
+            (("claude", CLAUDE), CODEX)
+        } else {
+            (("codex", CODEX), CLAUDE)
+        };
+        let sent = pass_to(world, from, to, &text, &format!("b{pass}"));
+        assert_eq!(sent["pass"], pass, "{sent}");
+    }
+}
+
+#[test]
+fn alike_words_from_two_chains_keep_the_review_rounds_spent() {
+    // #721 review round 8, R8-P1-01: the higher pass is chain A's, but the
+    // three reviews Claude handed Codex are chain B's; the fourth is refused.
+    let mut world = World::new(Preferences {
+        enabled: true,
+        as_user: true,
+        limit: Some(10),
+        ..Default::default()
+    });
+    two_chains_alike(&mut world);
+    let fourth = world.send(("claude", CLAUDE), CODEX, "Review once more");
+    assert_eq!(fourth["state"], "refused", "{fourth}");
+    assert!(
+        fourth["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cross-AI review"),
+        "{fourth}"
+    );
+    let started = world.call(
+        Some(("claude", CLAUDE)),
+        "start_session",
+        json!({"client":"codex","text":"Review once more"}),
+    );
+    assert_eq!(started["state"], "refused", "{started}");
+    assert!(
+        started["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cross-AI review"),
+        "{started}"
+    );
+}
+
+#[test]
+fn a_message_its_plugin_may_still_take_past_its_hour_stays_unproven() {
+    // #721 review round 8, R8-P1-02: past its expiry by Agent HUD's clock,
+    // with no word from the plugin, it may still have been taken just
+    // before: going in, uncertain, never resent. Taken later, it reads
+    // taken; only the plugin's own expiredAt lets it go.
+    for plugin_says in ["taken", "expired"] {
+        let mut world = World::on();
+        let id = cut_off_while_going_in(&mut world, "Are you there?", SENT_AT + 10_000);
+        let file = world.channel.join(format!("prompts/{QUIET}/{id}.json"));
+        let mut left: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        left["expiresAt"] = json!(1);
+        std::fs::write(&file, left.to_string()).unwrap();
+        world.restart();
+        let read = world.get(&json!(id));
+        assert_eq!(read["state"], "uncertain", "{read}");
+        assert!(read["delivered"].is_null(), "{read}");
+        world.maintain(SENT_AT + 20_000);
+        assert_eq!(copies_for_quiet(&world), 1, "never sent again");
+        let word = if plugin_says == "taken" {
+            br#"{"takenAt":1}"#.to_vec()
+        } else {
+            br#"{"expiredAt":1}"#.to_vec()
+        };
+        std::fs::write(&file, word).unwrap();
+        world.maintain(SENT_AT + 30_000);
+        let read = world.get(&json!(id));
+        if plugin_says == "taken" {
+            assert_eq!(read["state"], "taken", "{read}");
+            assert_eq!(read["delivered"], true, "{read}");
+        } else {
+            assert_eq!(read["state"], "expired", "{read}");
+            assert_eq!(read["delivered"], false, "{read}");
+        }
+    }
+}
+
 impl Preferences {
     /// The app's settings that say these choices.
     fn settings(&self) -> Value {

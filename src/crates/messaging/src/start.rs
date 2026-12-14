@@ -41,7 +41,7 @@ impl Messaging {
         if !offered {
             return Ok(refused(&words::folder(zh, &folder, &offer.folders)));
         }
-        let (chain, count) = self.next_pass(caller, host, None);
+        let passes::Pass { chain, count, also } = self.next_pass(caller, host, None);
         let sender = party(host.snapshot, &caller.client, &caller.session_id);
         let newcomer = Party {
             client: client.into(),
@@ -57,7 +57,7 @@ impl Messaging {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        let round = self.review_round(chain.as_deref(), &left, caller, client, &also);
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::review_limit(zh, cap)));
