@@ -1822,10 +1822,12 @@ test("relay recovery: a changed prompt during the stability wait cannot claim th
   const result = await page.evaluate(
     () =>
       new Promise((resolve) => {
+        const prompt = document.querySelector(
+          '[data-chatgpt-search-unit-key$=":2:user"]',
+        );
+        prompt.setAttribute("data-chatgpt-search-message-ids", "original");
         window.listener({ op: "reread" }, {}, resolve);
-        document
-          .querySelector('[data-chatgpt-search-message-ids="m1 m1"]')
-          .setAttribute("data-chatgpt-search-message-ids", "other");
+        prompt.setAttribute("data-chatgpt-search-message-ids", "other");
       }),
   );
   assert.equal(result.told, false);

@@ -1021,3 +1021,46 @@ test("the toolbar button with a native host that tells the list: 正常, then gr
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+// Two real tabs. The first has a stuck stop button while the second has
+// the finished answer. Only a matching prompt and message qualify.
+test("relay recovery: a second live tab can confirm the same reply, never a different prompt", async () => {
+  const { page, id, tabId } = await open(732);
+  const sibling = await context.newPage();
+  try {
+    await sibling.goto(address(id));
+    const show = (target, prompt, streaming) =>
+      target.evaluate(
+        ({ prompt, streaming }) => {
+          document
+            .querySelector('[data-chatgpt-search-unit-key$=":2:user"]')
+            .setAttribute("data-chatgpt-search-message-ids", prompt);
+          if (streaming) {
+            const slot = document.querySelector("#slot");
+            slot.type = "button";
+            slot.setAttribute("aria-label", "停止");
+          }
+        },
+        { prompt, streaming },
+      );
+    await show(page, "p2", true);
+    await show(sibling, "other", false);
+    await sibling.bringToFront();
+    const read = () => worker.evaluate((id) => readAgain(id), id);
+    assert.equal((await read()).outcome, "streaming");
+    await show(sibling, "p2", false);
+    const answer = await read();
+    assert.equal(answer.outcome, "told");
+    assert.equal(answer.promptId, "p2");
+    assert.equal(
+      await worker.evaluate(
+        async (tabId) => (await chrome.tabs.get(tabId)).active,
+        tabId,
+      ),
+      false,
+    );
+  } finally {
+    await sibling.close();
+    await page.close();
+  }
+});
