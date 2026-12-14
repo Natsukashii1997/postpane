@@ -580,6 +580,25 @@ test("an earlier opening's words in a new chat's box neither stop an opening nor
     await command(blank, { op: "closable", conversation: null, prints }),
     true,
   );
+  // #729 review P1-03: changed while the fingerprint is made, it is his.
+  await blank.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      if (window.typeOnce) {
+        window.typeOnce = false;
+        document.querySelector(".ProseMirror").textContent += "我补一句";
+      }
+      return digest;
+    };
+    window.typeOnce = true;
+  });
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
+    false,
+  );
+  await box(blank, LEFT);
   const sent = await command(blank, {
     op: "submit",
     text: "【驿窗送审 h1a2730922f305~0】\n这一次",

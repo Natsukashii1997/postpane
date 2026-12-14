@@ -263,8 +263,9 @@
    * put there (they came back, unsent, #669) are not his: they light send
    * as well. Not with a file beside them, which is. Nor, on a new chat's
    * page, are an earlier opening's words chatgpt.com put back, when the
-   * caller found the box holds them (`left`, by `leftBefore`, #728). */
-  function drafting(doc, own, left = false) {
+   * box still holds just what the caller found to be them (`left`, as
+   * `leftBefore` gives it, #728). */
+  function drafting(doc, own, left = "") {
     const box = doc.querySelector(SEL.composer);
     const editing = ["textarea", '[contenteditable="true"]']
       .flatMap((field) => [
@@ -273,7 +274,8 @@
       ])
       .join(", ");
     const held = !!(box && bare(box.textContent)) || !!sendReady(doc);
-    const ours = (holdsOwn(doc, own) || left) && !doc.querySelector(SEL.files);
+    const ours =
+      (holdsOwn(doc, own) || still(box, left)) && !doc.querySelector(SEL.files);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
@@ -325,13 +327,24 @@
    * after). One character more or less, words beginning as PostPane's do,
    * a request named as PostPane names one (#729 review P1-01, P1-02): they
    * are Changhao's. Only for a new chat's page: in a conversation PostPane's
-   * words are the ones it put in there (`holdsOwn`). */
+   * words are the ones it put in there (`holdsOwn`). What the box held,
+   * spaces aside, when it was so; "" when not. The fingerprint takes a
+   * moment to make, and words typed meanwhile are his (#729 review P1-03):
+   * whoever acts on it looks again first that the box holds just that
+   * (`still`). */
   async function leftBefore(doc, prints) {
-    if (!prints?.length) return false;
+    if (!prints?.length) return "";
     const box = doc.querySelector(SEL.composer);
-    const found = await print(box ? box.textContent : "");
-    return !!found && prints.includes(found);
+    const held = box ? bare(box.textContent) : "";
+    const found = await print(held);
+    return found && prints.includes(found) ? held : "";
   }
+
+  /** Whether `box` holds just `left`, spaces aside: words `leftBefore`
+   * found to be an earlier opening's, not changed since (#729 review
+   * P1-03). */
+  const still = (box, left) =>
+    !!left && !!box && bare(box.textContent) === left;
 
   /** The box the conversation scrolls in, and its last drawn turn. */
   function scroller(doc) {
@@ -753,11 +766,13 @@
     // chat's page, so are an earlier opening's, word for word (#728). Any
     // other words there are Changhao's: they stay, and these do not go
     // (#669).
-    const held = bare(box.textContent);
-    const left = held && (await leftBefore(doc, prints));
+    const left = bare(box.textContent) ? await leftBefore(doc, prints) : "";
     timely();
+    // Read now, after the fingerprint was made: what is emptied next is
+    // what was looked at, with nothing done to the page in between.
+    const held = bare(box.textContent);
     const ours = () =>
-      (holdsOwn(doc, [own, text].flat()) || left) &&
+      (holdsOwn(doc, [own, text].flat()) || still(box, left)) &&
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {

@@ -718,15 +718,22 @@ async function ownWords(conversation) {
 // would take them for Changhao's draft. Kept on disk, past a browser
 // restart, as fingerprints only: not the words.
 const PRINTS_MOST = 20;
-const openedPrints = async () =>
-  (await chrome.storage.local.get("openedPrints").catch(() => null))
-    ?.openedPrints ?? [];
+/** Those kept; null when Chrome did not say. */
+const readPrints = () =>
+  chrome.storage.local.get("openedPrints").then(
+    (got) => got?.openedPrints ?? [],
+    () => null,
+  );
+const openedPrints = async () => (await readPrints()) ?? [];
 async function keepPrint(text) {
   const made = await print(text);
   if (!made) return;
-  const kept = (await openedPrints()).filter((kept) => kept !== made);
+  // Not known what is kept, those are not written over (#729 review P2-01).
+  const kept = await readPrints();
+  if (!kept) return;
+  const others = kept.filter((print) => print !== made);
   await chrome.storage.local
-    .set({ openedPrints: [...kept, made].slice(-PRINTS_MOST) })
+    .set({ openedPrints: [...others, made].slice(-PRINTS_MOST) })
     .catch(() => {});
 }
 /** `text`'s fingerprint, spaces aside, as page.js makes it (`print`). */

@@ -243,29 +243,71 @@ test("an opening's fingerprint is the words', spaces aside", async () => {
       (prints) => PostPanePage.leftBefore(document, prints),
       [spaced],
     ),
-    true,
+    EARLIER.replace(/\s/g, ""),
   );
   assert.equal(
     await fresh.evaluate(() => PostPanePage.leftBefore(document, [])),
-    false,
+    "",
   );
   await fresh.close();
 });
 
 // A new chat's page holding only an earlier opening's words loses nothing
 // loaded again or closed (#728): a tab a failed opening left is closed once
-// its relay ends. Not unless the caller found them there; nor with a file
-// beside them.
-test("an earlier opening's words are no draft once found in the box", async () => {
+// its relay ends. Only while the box holds just what was found to be them;
+// nor with a file beside them.
+test("an earlier opening's words are no draft while the box holds just them", async () => {
   const drafting = (page, left) =>
     page.evaluate((left) => PostPanePage.drafting(document, [], left), left);
+  const found = (page) =>
+    printsOf(page, [EARLIER]).then((prints) =>
+      page.evaluate(
+        (prints) => PostPanePage.leftBefore(document, prints),
+        prints,
+      ),
+    );
   const fresh = await composer({ draft: EARLIER, secure: true });
-  assert.equal(await drafting(fresh, true), false);
-  assert.equal(await drafting(fresh, false), true);
+  const left = await found(fresh);
+  assert.equal(left, EARLIER.replace(/\s/g, ""));
+  assert.equal(await drafting(fresh, left), false);
+  assert.equal(await drafting(fresh, ""), true);
+  await fresh.evaluate(() => {
+    document.querySelector(".ProseMirror").textContent += "我补一句";
+  });
+  assert.equal(await drafting(fresh, left), true, "changed since");
   const filed = await composer({ draft: EARLIER, secure: true });
   await withFile(filed);
-  assert.equal(await drafting(filed, true), true);
+  assert.equal(await drafting(filed, await found(filed)), true);
   await Promise.all([fresh, filed].map((page) => page.close()));
+});
+
+// #729 review P1-03: words he types while the fingerprint is made are his.
+// The box is looked at again, after, and nothing is emptied.
+test("words typed while the fingerprint is made keep the box as it is", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const prints = await printsOf(fresh, [EARLIER]);
+  await fresh.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      document.querySelector(".ProseMirror").textContent += "我补一句";
+      return digest;
+    };
+  });
+  assert.deepEqual(await open(fresh, NOW, prints), {
+    ok: false,
+    reason: "draft",
+    pressed: false,
+  });
+  assert.equal(
+    await fresh.evaluate(
+      () => document.querySelector(".ProseMirror").textContent,
+    ),
+    `${EARLIER}我补一句`,
+  );
+  assert.equal(await fresh.evaluate(() => window.sent), undefined);
+  await fresh.close();
 });
 
 // In a conversation the rule is as it was (#669): PostPane's words there are

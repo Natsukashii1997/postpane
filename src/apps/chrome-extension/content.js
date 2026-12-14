@@ -352,18 +352,21 @@
    * are an earlier opening's words chatgpt.com put back, word for word as
    * one of `prints` (#728). Only asked of such a page to close it: one is
    * never loaded again to be read. */
-  const idleFor = async (command) =>
-    !busyWith(
-      command,
-      command.conversation === null &&
-        (await page.leftBefore(document, command.prints)),
-    );
+  const idleFor = async (command) => {
+    const left =
+      command.conversation === null
+        ? await page.leftBefore(document, command.prints)
+        : "";
+    // Looked at after the fingerprint was made: `drafting` holds the box
+    // to just what it was (#729 review P1-03).
+    return !busyWith(command, left);
+  };
   /** Why this page is not idle for `conversation`, as `idleFor` tells:
    * PostPane hears it, so a page that will not be loaded again says why
-   * (#702: on 2026-12-12 only a look at the page could tell). `left`: a
-   * new chat's box holds an earlier opening's words, as `drafting` takes
-   * it (#728). */
-  const busyWith = ({ conversation, own }, left = false) =>
+   * (#702: on 2026-12-12 only a look at the page could tell). `left`: an
+   * earlier opening's words found in a new chat's box, as `drafting` takes
+   * them (#728). */
+  const busyWith = ({ conversation, own }, left = "") =>
     page.conversationId(location.href) !== conversation
       ? "elsewhere"
       : page.streaming(document)
