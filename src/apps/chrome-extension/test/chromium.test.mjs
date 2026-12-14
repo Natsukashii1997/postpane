@@ -1285,15 +1285,14 @@ test("relay recovery: a trusted press before the first message owns the composer
     await page.evaluate((old) => {
       document.querySelector(".ProseMirror").textContent = old;
       window.clicks = [];
+      document.querySelector("#slot").addEventListener("pointerdown", (e) => {
+        window.pressedSend = e.isTrusted;
+      });
       document.querySelector("#slot").addEventListener("click", (e) => {
         window.clicks.push([e.isTrusted, window.sent]);
       });
     }, old);
-    const point = await page.locator("#slot").boundingBox();
-    await page.mouse.move(
-      point.x + point.width / 2,
-      point.y + point.height / 2,
-    );
+    await page.locator("#slot").hover();
     await worker.evaluate(
       async ({ tabId, id, old }) => {
         const post = chrome.tabs.sendMessage;
@@ -1318,6 +1317,7 @@ test("relay recovery: a trusted press before the first message owns the composer
       { tabId, id, old },
     );
     await page.mouse.down();
+    assert.equal(await page.evaluate(() => window.pressedSend), true);
     const result = await worker.evaluate(() => resumeFirst());
     const before = await page.locator(".ProseMirror").textContent();
     await page.mouse.up();

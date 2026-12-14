@@ -256,10 +256,17 @@ function both(first, second) {
 
 /** Retry in front only when the page knows it never clicked (#732).
  * A missed acknowledgement is not permission for a second click. */
-async function submit(tabId, text, until, conversation, own, prints) {
+async function submit(
+  tabId,
+  text,
+  until,
+  conversation,
+  own,
+  prints,
+  started = Date.now(),
+) {
   const closed = { ok: false, reason: "tab-closed" };
-  const started = Date.now();
-  const askUntil = until || started + PRESS_BY;
+  const askUntil = until || Date.now() + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
   // review P1-03): a tab may be moved to another between being asked whether
   // it is there and pressing send. Null: while it shows none, a new chat's
@@ -267,6 +274,7 @@ async function submit(tabId, text, until, conversation, own, prints) {
   const ask = {
     op: "submit",
     text,
+    retrySince: started,
     ...(until && { until }),
     ...(conversation !== undefined && { conversation }),
     ...(own && { own }),
@@ -306,7 +314,7 @@ async function submit(tabId, text, until, conversation, own, prints) {
     });
     return proof.ok ? proof : both(first, proof);
   }
-  return attempt({ ...ask, until: askUntil, retrySince: started });
+  return attempt({ ...ask, until: askUntil });
 }
 
 // The host owns this list. A cache write cannot annul a verified send.
@@ -347,6 +355,7 @@ const CHECK = /^check-/;
  * shows the words (#542 review round 4, P1-06), not one Changhao moved the
  * tab on to meanwhile. */
 async function openIn(tab, text, whole = false) {
+  const started = Date.now();
   const first = await ready(tab.id, 30000);
   if (!first) return { ok: false, reason: "timeout" };
   if (first.conversation)
@@ -356,7 +365,15 @@ async function openIn(tab, text, whole = false) {
   // word for word, are emptied out (#728); these may come back as well.
   const prints = await openedPrints();
   await keepPrint(text);
-  const result = await submit(tab.id, text, undefined, null, undefined, prints);
+  const result = await submit(
+    tab.id,
+    text,
+    undefined,
+    null,
+    undefined,
+    prints,
+    started,
+  );
   if (result.pressed === false) outOf(entry);
   if (!result.ok && result.pressed === false) return result;
   // A clicked opening whose acknowledgement was lost may still get its
@@ -649,7 +666,8 @@ async function send(conversation, text) {
   // Not begun: send was not pressed (#466).
   if (!watched.has(conversation))
     return { ok: false, reason: "not-watched", pressed: false };
-  const until = Date.now() + PRESS_BY;
+  const started = Date.now();
+  const until = started + PRESS_BY;
   // No tab that says it shows the conversation, made, grouped and loaded in
   // time: the page is not asked, so send was not pressed (a page there all
   // the same is not asked late).
@@ -660,7 +678,15 @@ async function send(conversation, text) {
   const entry = await goingOut(text, conversation);
   const own = await ownWords(conversation);
   await keepWords(conversation, text);
-  const result = await submit(tabId, text, until, conversation, own);
+  const result = await submit(
+    tabId,
+    text,
+    until,
+    conversation,
+    own,
+    undefined,
+    started,
+  );
   if (result.promptId) await keepWords(conversation, text, result.promptId);
   if (result.promptId || result.pressed === false) outOf(entry);
   await ownPrompt(conversation, result.promptId, entry.at);
@@ -670,7 +696,7 @@ async function send(conversation, text) {
 // The words put in each conversation's box, till they are answered (#669):
 // still in it, or back in it unsent, they are PostPane's, not a draft of
 // Changhao's. With ChatGPT's id of the prompt they became, when known. For
-// as long as the browser runs, and never on disk: they are whole.
+// this worker only, never on disk: they are whole.
 const WORDS_MOST = 10;
 // One authoritative snapshot per worker. Apply edits in order, but never
 // pin that queue to a Chrome storage Promise. A stale write that finally
@@ -721,7 +747,10 @@ function cachedList(read, write) {
 // The session-only intent is written separately, before the list. A
 // service worker restarting in the middle of a removal or late write must
 // not use the previous list as proof that a draft is ours. Legacy lists
-// have neither stamp. No user text goes to persistent storage.
+// have neither stamp. Even two equal stamps from a previous worker are
+// insufficient: its first write to revoke them could have failed. Only
+// accept a stamp this live worker issued. No text goes to persistent storage.
+let draftStamp;
 const drafts = cachedList(
   async () => {
     const got = await chrome.storage.session.get([
@@ -729,10 +758,15 @@ const drafts = cachedList(
       "wordsIntent",
       "wordsSaved",
     ]);
-    return got.wordsIntent === got.wordsSaved ? (got.words ?? []) : [];
+    return draftStamp &&
+      got.wordsIntent === draftStamp &&
+      got.wordsSaved === draftStamp
+      ? (got.words ?? [])
+      : [];
   },
   async (words, latest) => {
     const stamp = crypto.randomUUID();
+    draftStamp = stamp;
     await chrome.storage.session.set({ wordsIntent: stamp });
     if (latest())
       await chrome.storage.session.set({ words, wordsSaved: stamp });
