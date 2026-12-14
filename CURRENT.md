@@ -5,9 +5,10 @@
 ## 接力发送与回信恢复（#732，2026-12-15，Codex，获准公开脱敏修复、审查通过后合并装机，已提交代码，未发布）
 
 - 时间：开工 `2026-12-15 01:23`。排查送审失败、长时间等回信和接力回程停滞。
+- 复审：首轮发现重试过程中用户抢先发送可能再次点击，缓存写入不返回时又可能放行误关。两项均在隔离 Chromium 先复现再修复，涉及 `page.js`、`content.js` 与 `background.js`。延长新开会话不明回执的只读等地址时间至正常 60 秒。
 - 主线：✅ 复现与回归保护，✅ 宿主与插件修复，▶ 当前版本审查及 CI，待合并装机和本人验收。
 - 改了哪些文件：宿主 `handoff.rs` 及其子模块按请求核实超时边界上的确认，单独更新各封回程信，区分其他提问的进度。插件 `background.js`、`content.js`、`manifest.json` 0.2.31 处理只读查证、并发缓存、后台重读。相应测试和异常表同步。
-- 测试：先复现后修复。代码 `ce73efe9` 的 `pnpm run check` 退出 0，`cargo test -p agent-hud-host --lib relay_recovery` 结果 `8 passed; 0 failed`，插件后台 `ℹ pass 154` / `ℹ fail 0`，Chromium 和页面补读专项 `ℹ pass 4` / `ℹ fail 0`。首轮 `pnpm test` 原样结果「全量测试汇总：6 套，失败 0 套」，`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。补强后全量复跑结果见 PR。
+- 测试：先复现后修复。代码 `ce73efe9` 的 `pnpm run check` 退出 0，`cargo test -p agent-hud-host --lib relay_recovery` 结果 `8 passed; 0 failed`，插件后台 `ℹ pass 154` / `ℹ fail 0`，Chromium 和页面补读专项 `ℹ pass 4` / `ℹ fail 0`。首轮 `pnpm test` 原样结果「全量测试汇总：6 套，失败 0 套」，`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。首轮补强后全量复跑 6 套失败 0 套，Chrome 347/347。返修 `90ef859c` 新增四项专项 `ℹ pass 4` / `ℹ fail 0`，三组各 1000 次故障重放结果不变，最终全量复跑结果见 PR。
 - 验证：替身通过。隔离 Chromium 加载真实插件，站点为本地合成页面。与 `52869592` 对照，每场景重复 1000 次，可能点过时第二次携带待发正文、并发丢失草稿记录分别从 1000 次降至 0 次，明确没点后重试失败均为 0。未测线上故障率。保留原有全部测试和断言。证据在本机 `evidence/20261215-relay-stability-01a27593/`。
 - 截图：无界面改动。
 - 发布与回读：未发布。待通过后从 main 打包、备份安装并核对插件加载版本。
