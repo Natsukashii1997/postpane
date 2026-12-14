@@ -581,3 +581,53 @@ fn an_openings_answer_is_not_a_prompt_naming_another_request() {
         assert!(desk.observe(&turn("complete", GATE_PASS), 4));
     }
 }
+
+#[test]
+fn relay_recovery_opened_during_timeout_keeps_the_chat_and_early_answer() {
+    let (_temp, desk) = desk();
+    let desk = std::rc::Rc::new(desk);
+    let mut lines = Fake::default();
+    let Started::Opening { handoff, .. } = desk
+        .start(&lines, "s1", None, "验收", None, "请审核", false, 1)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let listener = desk.clone();
+    let request = handoff.request();
+    lines.open_fails = true;
+    lines.on_open = Some(Box::new(move || {
+        listener.observe(
+            &json!({"type":"opened","requestId":request,"ok":true,
+            "conversation":"c-new","promptId":"p1"}),
+            3,
+        );
+        listener.observe(
+            &json!({"type":"turn","conversation":"c-new","phase":"complete",
+            "messageId":"m1","promptId":"p1","reply":FIX}),
+            4,
+        );
+    }));
+    assert_eq!(
+        desk.open(&lines, &handoff.id, "请审核", None, || 5)
+            .as_deref(),
+        Ok("c-new")
+    );
+    let kept = desk.lock().get(&handoff.id).unwrap().clone();
+    assert_eq!(kept.phase, Phase::Replied);
+    assert_eq!(
+        kept.steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Ask)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kept.steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Reply)
+            .count(),
+        1
+    );
+    assert_eq!(kept.last_asked().unwrap().asked_id.as_deref(), Some("p1"));
+}
