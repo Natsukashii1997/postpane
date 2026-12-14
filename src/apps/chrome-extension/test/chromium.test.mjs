@@ -1021,3 +1021,315 @@ test("the toolbar button with a native host that tells the list: 正常, then gr
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+// Two real tabs. The first has a stuck stop button while the second has
+// the finished answer. Only a matching prompt and message qualify.
+test("relay recovery: a second live tab can confirm the same reply, never a different prompt", async () => {
+  const { page, id, tabId } = await open(732);
+  const sibling = await context.newPage();
+  try {
+    await sibling.goto(address(id));
+    const show = (target, prompt, streaming) =>
+      target.evaluate(
+        ({ prompt, streaming }) => {
+          document
+            .querySelector('[data-chatgpt-search-unit-key$=":2:user"]')
+            .setAttribute("data-chatgpt-search-message-ids", prompt);
+          if (streaming) {
+            const slot = document.querySelector("#slot");
+            slot.type = "button";
+            slot.setAttribute("aria-label", "停止");
+          }
+        },
+        { prompt, streaming },
+      );
+    await show(page, "p2", true);
+    await show(sibling, "other", false);
+    await sibling.bringToFront();
+    const read = () => worker.evaluate((id) => readAgain(id), id);
+    assert.equal((await read()).outcome, "streaming");
+    await show(sibling, "p2", false);
+    // A regeneration can leave a previous answer on its sibling.
+    const removeId = () => {
+      const unit = [
+        ...document.querySelectorAll(
+          '[data-chatgpt-search-unit-key$=":assistant"]',
+        ),
+      ].at(-1);
+      const id = unit.getAttribute("data-chatgpt-search-message-ids");
+      unit.removeAttribute("data-chatgpt-search-message-ids");
+      return id;
+    };
+    const message = await page.evaluate(removeId);
+    assert.equal((await read()).outcome, "streaming");
+    await page.evaluate((id) => {
+      const unit = [
+        ...document.querySelectorAll(
+          '[data-chatgpt-search-unit-key$=":assistant"]',
+        ),
+      ].at(-1);
+      unit.setAttribute("data-chatgpt-search-message-ids", id);
+    }, message);
+    const answer = await read();
+    assert.equal(answer.outcome, "told");
+    assert.equal(answer.promptId, "p2");
+    assert.equal(
+      await worker.evaluate(
+        async (tabId) => (await chrome.tabs.get(tabId)).active,
+        tabId,
+      ),
+      false,
+    );
+  } finally {
+    await sibling.close();
+    await page.close();
+  }
+});
+
+// Late proof is a read, including when the first click went unacknowledged.
+// Keep a draft in place and verify that no second click or edit occurs.
+test("relay recovery: a missing click receipt is resolved by its unique prompt only", async () => {
+  const { page, id, tabId } = await open(733);
+  const text = "【驿窗送审 h1~send5】\n复审用例";
+  const check = (verify, conversation = id) =>
+    worker.evaluate(
+      ({ tabId, verify, conversation }) =>
+        chrome.tabs.sendMessage(tabId, {
+          op: "submit",
+          until: 0,
+          verify,
+          conversation,
+        }),
+      { tabId, verify, conversation },
+    );
+  try {
+    await page.evaluate((text) => {
+      const unit = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      );
+      unit.setAttribute("data-chatgpt-search-message-ids", "p2");
+      unit.querySelector("[data-user-message-bubble]").textContent = text;
+      document.querySelector(".ProseMirror").textContent = "draft";
+      window.clicks = 0;
+      document.addEventListener("click", () => window.clicks++);
+    }, text);
+    assert.deepEqual(await check(text), { ok: true, promptId: "p2" });
+    assert.equal((await check(text, conversation(734))).ok, false);
+    assert.equal((await check(text.replace("send5", "send4"))).ok, false);
+    assert.equal((await check(text + " extra")).ok, false);
+    await page.evaluate((text) => {
+      const first = document.querySelector("[data-user-message-bubble]");
+      first.textContent = text;
+    }, text);
+    assert.equal((await check(text)).ok, false);
+    // The prompt alone can be optimistic until ChatGPT starts.
+    await page.evaluate(() => {
+      document.querySelector("[data-user-message-bubble]").textContent =
+        "first";
+      document
+        .querySelector('[data-chatgpt-search-unit-key$=":3:assistant"]')
+        .remove();
+    });
+    assert.equal((await check(text)).ok, false);
+    assert.equal(await page.evaluate(() => window.clicks), 0);
+    assert.equal(await page.locator(".ProseMirror").textContent(), "draft");
+  } finally {
+    await page.close();
+  }
+});
+
+// First try loses the composer on focus. On the retry the real user clicks
+// before ChatGPT exposes its enabled submit control to the content script.
+test("relay recovery: a manual send during the second paste never gets a fallback click", async () => {
+  const { page, tabId, id } = await open(735);
+  const text = "【驿窗送审 h1~send42】\nsecond paste";
+  try {
+    await page.evaluate(() => {
+      const slot = document.querySelector("#slot");
+      slot.type = "button";
+      slot.style.cssText = "display:block;width:80px;height:30px";
+      const box = document.querySelector(".ProseMirror");
+      // #729: when the box is redrawn on focus the first try never presses.
+      box.addEventListener(
+        "focus",
+        () => {
+          const next = box.cloneNode(true);
+          box.replaceWith(next);
+          next.addEventListener("paste", (e) => {
+            e.preventDefault();
+            next.textContent = e.clipboardData.getData("text/plain");
+            slot.disabled = false;
+          });
+          new MutationObserver(
+            () => (slot.disabled = !next.textContent.trim()),
+          ).observe(next, {
+            childList: true,
+            characterData: true,
+            subtree: true,
+          });
+        },
+        { once: true },
+      );
+      window.clicks = [];
+      slot.addEventListener(
+        "click",
+        (e) => {
+          e.stopImmediatePropagation();
+          const box = document.querySelector(".ProseMirror");
+          window.clicks.push([e.isTrusted, box.textContent]);
+          box.textContent = "";
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+          setTimeout(() => {
+            slot.type = "submit";
+            slot.setAttribute("aria-label", "发送");
+          }, 80);
+        },
+        true,
+      );
+    });
+    const pending = worker.evaluate(
+      ({ tabId, text, id }) => submit(tabId, text, Date.now() + 15000, id),
+      { tabId, text, id },
+    );
+    await page.locator("#slot").click({ timeout: 8000 });
+    const result = await pending;
+    assert.deepEqual(await page.evaluate(() => window.clicks), [[true, text]]);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.pressed, false);
+    assert.equal(await page.locator(".ProseMirror").textContent(), "");
+  } finally {
+    await page.close();
+  }
+});
+
+test("relay recovery: timed-out removal cannot authorize a close or undo newer writes", async () => {
+  const { page, tabId, id } = await open(736);
+  const old = "【驿窗送审 h1~send5】\nold";
+  try {
+    await page.locator(".ProseMirror").fill(old);
+    const before = await page.locator(".ProseMirror").innerText();
+    assert.equal(before, old);
+    const result = await worker.evaluate(
+      async ({ id, old, tabId }) => {
+        const session = chrome.storage.session;
+        const write = session.set.bind(session);
+        const close = async () =>
+          chrome.tabs.sendMessage(tabId, {
+            op: "closable",
+            conversation: id,
+            own: await ownWords(id),
+          });
+        await keepWords(id, old, "p1");
+        const prior = await close();
+        let release;
+        const gate = new Promise((resolve) => (release = resolve));
+        let held = false;
+        session.set = async (value) => {
+          if ("words" in value && !held) {
+            held = true;
+            await gate;
+          }
+          return write(value);
+        };
+        try {
+          await dropWords(id, "p1", true);
+          const after = await close();
+          const missing = await ownWords(id);
+          await keepWords(id, "fresh", "p2");
+          const fresh = await ownWords(id);
+          release();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const later = await ownWords(id);
+          const persisted = (await session.get("words")).words
+            .filter((row) => row[0] === id)
+            .map((row) => row[1]);
+          await dropWords(id, "p2", true);
+          return {
+            held,
+            prior,
+            after,
+            missing,
+            fresh,
+            later,
+            persisted,
+            end: await ownWords(id),
+          };
+        } finally {
+          release();
+          session.set = write;
+        }
+      },
+      { id, old, tabId },
+    );
+    assert.deepEqual(result, {
+      held: true,
+      prior: false,
+      after: false,
+      missing: [],
+      fresh: ["fresh"],
+      later: ["fresh"],
+      persisted: ["fresh"],
+      end: [],
+    });
+    assert.equal(await page.locator(".ProseMirror").innerText(), before);
+  } finally {
+    await page.close();
+  }
+});
+
+test("relay recovery: a trusted press before the first message owns the composer", async () => {
+  const { page, tabId, id } = await open(737);
+  const old = "【驿窗送审 h1~send1】\nold";
+  try {
+    await page.evaluate((old) => {
+      document.querySelector(".ProseMirror").textContent = old;
+      window.clicks = [];
+      document.querySelector("#slot").addEventListener("pointerdown", (e) => {
+        window.pressedSend = e.isTrusted;
+      });
+      document.querySelector("#slot").addEventListener("click", (e) => {
+        window.clicks.push([e.isTrusted, window.sent]);
+      });
+    }, old);
+    await page.locator("#slot").hover();
+    await worker.evaluate(
+      async ({ tabId, id, old }) => {
+        const post = chrome.tabs.sendMessage;
+        let release, ready;
+        const paused = new Promise((r) => (ready = r));
+        const gate = new Promise((r) => (release = r));
+        chrome.tabs.sendMessage = async (...args) => {
+          if (args[1].op === "submit") {
+            ready();
+            await gate;
+          }
+          return post.apply(chrome.tabs, args);
+        };
+        const pending = submit(tabId, "next", Date.now() + 8000, id, [old]);
+        globalThis.resumeFirst = () => {
+          chrome.tabs.sendMessage = post;
+          release();
+          return pending;
+        };
+        await paused;
+      },
+      { tabId, id, old },
+    );
+    await page.mouse.down();
+    assert.equal(await page.evaluate(() => window.pressedSend), true);
+    const result = await worker.evaluate(() => resumeFirst());
+    const before = await page.locator(".ProseMirror").textContent();
+    await page.mouse.up();
+    assert.equal(before, old);
+    assert.deepEqual(await page.evaluate(() => window.clicks), [[true, old]]);
+    assert.equal(result.ok, false);
+    assert.notEqual(result.pressed, false);
+  } finally {
+    await worker.evaluate(() => {
+      globalThis.resumeFirst?.();
+      delete globalThis.resumeFirst;
+    });
+    await page.close();
+  }
+});

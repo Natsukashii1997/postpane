@@ -63,9 +63,23 @@
   // Changhao at the page just now: it is not loaded again under his hands.
   const IN_USE = 60000;
   const using = (event) => {
-    if (event.isTrusted) way.used = Date.now();
+    if (!event.isTrusted) return;
+    way.used = Date.now();
+    way.action = (way.action ?? 0) + 1;
+    way.touchedAt = way.used;
   };
-  const HANDS = ["pointerdown", "keydown", "wheel"];
+  const HANDS = ["pointerdown", "keydown", "wheel", "paste", "drop"];
+  // A trusted edit made outside an automated paste belongs to the person,
+  // even when its words happen to match an earlier review.
+  const edited = (event) => {
+    if (!event.isTrusted || (way.going && way.action === way.submitAction))
+      return;
+    const draft = page.editedDraft(event.target);
+    if (draft === null) return;
+    way.draft = draft;
+    using(event);
+  };
+  window.addEventListener("input", edited, true);
   for (const name of HANDS)
     window.addEventListener(name, using, { capture: true, passive: true });
   const inUse = () =>
@@ -333,11 +347,15 @@
   // goes, after `pagehide`: said then, it is taken for the page coming in,
   // which is not there yet (#509, Chromium 156). Back from the cache
   // (`pageshow`), it is there again.
-  let leaving = false;
-  const hidden = () => leaving || report();
-  const left = () => (leaving = true);
+  // The new listener takes over synchronously on reinjection. Keep watching
+  // the same operation across that handoff, but never send after pagehide
+  // or disconnection without a successor (#732, #669).
+  way.listening = true;
+  way.leaving ??= false;
+  const hidden = () => way.leaving || report();
+  const left = () => (way.leaving = true);
   const back = (event) => {
-    leaving = false;
+    way.leaving = false;
     if (event.persisted) report();
   };
   document.addEventListener("visibilitychange", hidden);
@@ -359,7 +377,7 @@
         : "";
     // Looked at after the fingerprint was made: `drafting` holds the box
     // to just what it was (#729 review P1-03).
-    return !busyWith(command, left);
+    return !inUse() && !busyWith(command, left);
   };
   /** Why this page is not idle for `conversation`, as `idleFor` tells:
    * PostPane hears it, so a page that will not be loaded again says why
@@ -373,7 +391,11 @@
         ? "writing"
         : onTheWay()
           ? "sending"
-          : page.drafting(document, own ?? sentWords, left)
+          : page.drafting(
+                document,
+                way.draft ? [] : (own ?? sentWords),
+                way.draft ? "" : left,
+              )
             ? "draft"
             : null;
 
@@ -404,14 +426,61 @@
         reply({ ok: false, reason: "other-conversation", pressed: false });
         return false;
       }
+      // Receipt phase only. Require one tagged prompt, newest and whole,
+      // in this same conversation. Do not focus, edit or click.
+      if ("verify" in command) {
+        const text = command.verify;
+        const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(text)?.[1];
+        const id = page.lastPromptId(document);
+        const words = (value) => (value ?? "").replace(/\s/g, "");
+        const matches = request && page.marked(document, request).marked;
+        const found =
+          bound &&
+          command.conversation &&
+          !stale &&
+          !page.cutOff(document) &&
+          !page.broke(document) &&
+          !page.behind(document) &&
+          id &&
+          matches?.length === 1 &&
+          matches[0] === id &&
+          // A prompt alone can be an optimistic echo while offline (#669).
+          ((page.streaming(document) && writingFor() === id) ||
+            (page.answered(document) &&
+              !!page.lastReply(document)?.markdown.trim())) &&
+          words(page.lastPrompt(document)) === words(text);
+        reply(
+          found
+            ? { ok: true, promptId: id }
+            : { ok: false, reason: "send-failed" },
+        );
+        return false;
+      }
       const shows = bound ? () => here() === command.conversation : undefined;
+      // Keep this guard across awaits, reinjection and the gap between tries.
+      const action = way.action;
+      const untouched = () =>
+        way.listening &&
+        !way.leaving &&
+        way.action === action &&
+        !(command.retrySince && way.touchedAt >= command.retrySince);
+      if (!untouched() || way.going) {
+        reply({ ok: false, reason: "busy" });
+        return false;
+      }
+      if (way.draft && page.drafting(document, [])) {
+        reply({ ok: false, reason: "draft", pressed: false });
+        return false;
+      }
+      way.draft = false;
+      way.submitAction = action;
       way.going++;
       const { text, until, own } = command;
       // Opening one, an earlier opening's words chatgpt.com put back in the
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      page.submit(document, text, until, shows, own, prints).then(
+      page.submit(document, text, until, shows, own, prints, untouched).then(
         (result) => {
           way.going--;
           if (result.ok || result.pressed !== false) way.at = Date.now();
@@ -438,7 +507,9 @@
     // `loaded`: the newest prompt shows with its answer after it, or one is
     // being written; a page that shows only a prompt yet (its history still
     // drawing) or nothing is asked again soon.
-    if (command.op === "reread") {
+    if (command.op === "reread" || command.op === "rereadSame") {
+      const sibling = command.op === "rereadSame";
+      const here = page.conversationId(location.href);
       if (
         command.conversation &&
         page.conversationId(location.href) !== command.conversation
@@ -461,6 +532,28 @@
       // earlier one of PostPane's says its last words are not there (#669).
       const newest = page.behind(document) ? null : page.lastPromptId(document);
       if (newest) shown.promptId = newest;
+      const matches = (current) =>
+        !sibling ||
+        (!!command.conversation &&
+          !!newest &&
+          newest === command.promptId &&
+          !!current?.messageId &&
+          !!command.progress &&
+          current.messageId === command.progress.id &&
+          current.markdown.length >= command.progress.chars);
+      if (
+        sibling &&
+        (!matches(seen) ||
+          !ready() ||
+          stale ||
+          page.cutOff(document) ||
+          page.broke(document) ||
+          !seen?.markdown.trim() ||
+          shape.some((x) => x !== "composer"))
+      ) {
+        reply({ ok: false });
+        return false;
+      }
       if (page.cutOff(document)) stale = true;
       if (stale && !page.streaming(document)) {
         reply({
@@ -492,6 +585,15 @@
           told: false,
           loaded,
           ...(undrawn && { undrawn }),
+          ...(newest &&
+            page.streaming(document) && {
+              progress: page.answered(document)
+                ? {
+                    id: seen?.messageId ?? null,
+                    chars: seen?.markdown.length ?? 0,
+                  }
+                : { id: null, chars: 0 },
+            }),
           ...shown,
         });
         return false;
@@ -516,7 +618,16 @@
       setTimeout(() => {
         const now = page.lastReply(document);
         const told =
+          !stopped &&
+          !way.leaving &&
+          !stale &&
+          !page.cutOff(document) &&
+          !page.broke(document) &&
+          here === page.conversationId(location.href) &&
+          !page.behind(document) &&
+          newest === page.lastPromptId(document) &&
           ready() &&
+          matches(now) &&
           now?.messageId === seen.messageId &&
           now.markdown === seen.markdown;
         if (told) tellComplete(now, { reread: true });
@@ -642,6 +753,7 @@
 
   function stop() {
     stopped = true;
+    way.listening = false;
     observer.disconnect();
     clearTimeout(timer);
     clearInterval(beating);
@@ -649,6 +761,7 @@
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
     window.removeEventListener("offline", lost);
+    window.removeEventListener("input", edited, true);
     for (const name of HANDS)
       window.removeEventListener(name, using, { capture: true });
     try {

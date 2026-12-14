@@ -45,20 +45,30 @@ impl Desk {
                 message["conversation"].as_str().unwrap_or("?")
             );
         }
-        self.append_turn(&line);
         let conversation = message["conversation"].as_str().unwrap_or("");
-        let Some(id) = self
-            .lock()
-            .for_conversation(conversation)
-            .map(|h| h.id.clone())
-        else {
+        let Some((id, expected)) = self.lock().for_conversation(conversation).map(|h| {
+            (
+                h.id.clone(),
+                h.last_asked().and_then(|step| step.asked_id.clone()),
+            )
+        }) else {
+            self.append_turn(&line);
             return false;
         };
-        let outcome = message["outcome"].as_str().unwrap_or("");
+        let reported = message["outcome"].as_str();
+        let prompt = message["promptId"].as_str().filter(|id| !id.is_empty());
+        // Another prompt's stop button is neither proof of progress nor
+        // evidence our words vanished. An undrawn prompt still gets time.
+        let unrelated = reported == Some("streaming")
+            && expected.as_deref().zip(prompt).is_some_and(|(a, b)| a != b);
+        let observed = if unrelated { Some("waiting") } else { reported };
+        if unrelated {
+            line["otherPrompt"] = json!(true);
+        }
+        self.append_turn(&line);
+        let outcome = observed.unwrap_or("");
         let taken_back = message["anew"] == true && self.heard_checked(&id, outcome, now);
-        // A page writing may not have drawn the newest prompt yet.
-        let newest = message["promptId"].as_str();
-        let newest = newest.filter(|_| message["outcome"] != "streaming");
+        let newest = prompt.filter(|_| reported != Some("streaming"));
         // An earlier prompt of the handoff's newest on the page, its answer
         // told, the last words gone in: theirs is not drawn (#699, a tab in a
         // minimized window drew only up to an earlier round). Only told: a
@@ -70,7 +80,7 @@ impl Desk {
         } else {
             outcome
         };
-        let changed = self.change(|book| book.reread_result(&id, message["outcome"].as_str(), now));
+        let changed = self.change(|book| book.reread_result(&id, observed, now));
         let changed = changed || taken_back;
         // The same outcome, read after read: one may be passing.
         let times = {

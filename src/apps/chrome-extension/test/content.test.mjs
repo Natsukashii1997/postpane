@@ -1816,3 +1816,34 @@ test("asked to read again, a page not shown says so with what it lacks", async (
   });
   assert.equal((await reread(shown)).away, undefined);
 });
+
+test("relay recovery: a changed prompt during the stability wait cannot claim the old answer", async () => {
+  const page = await open();
+  const result = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const prompt = document.querySelector(
+          '[data-chatgpt-search-unit-key$=":2:user"]',
+        );
+        prompt.setAttribute("data-chatgpt-search-message-ids", "original");
+        window.listener({ op: "reread" }, {}, resolve);
+        prompt.setAttribute("data-chatgpt-search-message-ids", "other");
+      }),
+  );
+  assert.equal(result.told, false);
+  assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+});
+test("relay recovery: a stale or broken page during the stability wait never reports success", async () => {
+  const page = await open();
+  const result = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        window.listener({ op: "reread" }, {}, resolve);
+        const marker = document.createElement("div");
+        marker.className = "text-chatgpt-recovery";
+        document.body.append(marker);
+      }),
+  );
+  assert.equal(result.told, false);
+  assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+});

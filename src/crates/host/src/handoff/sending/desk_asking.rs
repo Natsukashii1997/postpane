@@ -73,3 +73,131 @@ impl Desk {
         })
     }
 }
+
+impl Desk {
+    // The waiter and the receipt listener race. Only the still pending
+    // request may stop the handoff. A missing pending entry alone is not
+    // a receipt: the booked ask must carry these exact tagged words.
+    pub(super) fn confirmed_at_timeout(
+        &self,
+        id: &str,
+        request: &str,
+        sent: &str,
+        now: i64,
+    ) -> bool {
+        self.change(|book| {
+            let Some(h) = book.get(id) else { return false };
+            if h.gate
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.request == request)
+            {
+                book.unconfirmed(id, &super::guard::send_unconfirmed(), false, now);
+                return false;
+            }
+            // Step.text is an excerpt. Its first line identifies this attempt,
+            // the stored key covers the full brief, including long reviews.
+            let tag = super::book::tagged(request, "");
+            h.gate.pending.is_none()
+                && h.last_asked().is_some_and(|s| {
+                    s.kind == super::StepKind::Ask
+                        && s.text.as_deref().is_some_and(|text| text.starts_with(&tag))
+                })
+                && book.asked_already(id, super::book::untagged(sent))
+        })
+    }
+
+    // An opening is reported on both paths. The first matching receipt
+    // binds once, including in the gap between a timeout and its bookkeeping.
+    pub(super) fn heard_opened(
+        &self,
+        message: &serde_json::Value,
+        conversation: &str,
+        now: i64,
+    ) -> bool {
+        if !agent_hud_agents::chatgpt::conversation_id(conversation) {
+            return false;
+        }
+        let request = message["requestId"].as_str().unwrap_or("");
+        let Some((id, _)) = request.rsplit_once('~') else {
+            return false;
+        };
+        let bound = self.change_if(
+            |book| {
+                if book.get(id).is_none_or(|h| h.named.is_some())
+                    || !book.opened_late(request, conversation, now)
+                {
+                    return false;
+                }
+                book.asked_as(id, message["promptId"].as_str());
+                true
+            },
+            |changed| *changed,
+        );
+        if bound && !self.turn_waits(conversation) {
+            self.caught_up(conversation);
+        }
+        bound
+    }
+
+    pub(super) fn finish_open(
+        &self,
+        id: &str,
+        request: &str,
+        result: Result<(String, Option<String>, bool), String>,
+        now: i64,
+    ) -> Result<String, String> {
+        self.change(|book| {
+            let Some(h) = book.get(id).filter(|h| h.request() == request) else {
+                return Err(super::guard::moved_meanwhile());
+            };
+            if let Some(bound) = &h.chatgpt_conversation {
+                return Ok(bound.clone());
+            }
+            match result {
+                Ok((conversation, asked_id, unsure)) => {
+                    if !agent_hud_agents::chatgpt::conversation_id(&conversation) {
+                        let reason = super::guard::moved_meanwhile();
+                        book.failed(id, &reason, now);
+                        return Err(reason);
+                    }
+                    if !book.opened_late(request, &conversation, now) {
+                        return Err(super::guard::moved_meanwhile());
+                    }
+                    book.asked_as(id, asked_id.as_deref());
+                    if unsure {
+                        book.opened_unsure(id, &super::guard::send_unconfirmed(), now);
+                    } else {
+                        book.confirm_pending(id, request);
+                    }
+                    Ok(conversation)
+                }
+                Err(error) => {
+                    book.failed(id, &error, now);
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    pub(super) fn after_open(
+        &self,
+        id: &str,
+        request: &str,
+        opened: Result<String, String>,
+    ) -> Result<String, String> {
+        // After releasing the opening claim, recheck a failure once. A
+        // receipt in the gap bound its chat but had to leave turns queued.
+        let opened = opened.or_else(|error| {
+            self.lock()
+                .get(id)
+                .filter(|h| h.request() == request)
+                .and_then(|h| h.chatgpt_conversation.clone())
+                .ok_or(error)
+        });
+        if let Ok(conversation) = &opened {
+            self.caught_up(conversation);
+        }
+        opened
+    }
+}

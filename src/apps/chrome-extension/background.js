@@ -99,7 +99,7 @@ async function onHost(message) {
       closeEnded();
       listed = true;
       showState();
-      await chrome.storage.local.set({ watched: [...watched] });
+      cacheWatch();
       await setShadow(message.shadow === true);
       statusSoon();
       break;
@@ -254,11 +254,17 @@ function both(first, second) {
   return told;
 }
 
-/** Has the page put `text` in and press send, by `until` when given. Not
- * ok, `pressed` is what the page says of send (#466): false when it was
- * pressed on neither try, true when on either; left out when it is not
- * known: a try did not say, or went out and the tab went away meanwhile. */
-async function submit(tabId, text, until, conversation, own, prints) {
+/** Retry in front only when the page knows it never clicked (#732).
+ * A missed acknowledgement is not permission for a second click. */
+async function submit(
+  tabId,
+  text,
+  until,
+  conversation,
+  own,
+  prints,
+  started = Date.now(),
+) {
   const closed = { ok: false, reason: "tab-closed" };
   const askUntil = until || Date.now() + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
@@ -268,65 +274,52 @@ async function submit(tabId, text, until, conversation, own, prints) {
   const ask = {
     op: "submit",
     text,
+    retrySince: started,
     ...(until && { until }),
     ...(conversation !== undefined && { conversation }),
     ...(own && { own }),
     ...(prints?.length && { prints }),
   };
-  let first;
-  try {
+  const attempt = async (command) => {
     const reply = await by(askUntil, async () => ({
       value: await Promise.resolve()
-        .then(() => chrome.tabs.sendMessage(tabId, ask))
+        .then(() => chrome.tabs.sendMessage(tabId, command))
         .catch(() => ({ failed: true })),
     }));
-    if (!reply) return { ok: false, reason: "timeout" };
-    first = reply.value;
-    if (first?.failed) return closed;
-    if (first == null) return { ok: false, reason: "timeout" };
-    const again =
-      !first.ok &&
-      ["send-failed", "composer-mismatch", "no-composer"].includes(
-        first.reason,
-      );
-    if (!again) return first;
-    // Some pages only accept input while the tab is in front, and a tab in
-    // the background may not draw the composer at all (#544-6: three relays
-    // 11-28 to 11-29, and the first daily self-check, never went); a draft
-    // that came back in the box (#410) is emptied again on the second try.
-    // Not in front by `until`, the second try is not begun, and what the
-    // first said of send stands (#466 review P1-02).
-    const front = () => chrome.tabs.update(tabId, { active: true });
-    if (!(await by(until, front))) return first;
-  } catch {
-    return closed;
+    if (reply?.value?.failed) return closed;
+    return reply?.value ?? { ok: false, reason: "timeout" };
+  };
+  const first = await attempt(ask);
+  if (
+    first.ok ||
+    !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
+  )
+    return first;
+  if (first.pressed !== false && !conversation) return first;
+  // Give the existing page a chance to draw the receipt in front. The
+  // focus change and both phases share the original worker budget.
+  const front = await by(askUntil, () =>
+    chrome.tabs.update(tabId, { active: true }),
+  );
+  if (!front) return first;
+  if (first.pressed !== false) {
+    // New chats are proven by address and prompt in openIn. For an
+    // existing chat the second phase of submit is read-only. No text to
+    // send, no time to press even under an older copy of page.js.
+    const proof = await attempt({
+      op: "submit",
+      conversation,
+      verify: text,
+      until: 0,
+    });
+    return proof.ok ? proof : both(first, proof);
   }
-  try {
-    const reply = await by(askUntil, async () => ({
-      value: await Promise.resolve()
-        .then(() => chrome.tabs.sendMessage(tabId, ask))
-        .catch(() => ({ failed: true })),
-    }));
-    if (!reply)
-      return {
-        ok: false,
-        reason: "timeout",
-        ...(first.pressed === true && { pressed: true }),
-      };
-    const second = reply.value;
-    if (second?.failed)
-      return first.pressed === true ? { ...closed, pressed: true } : closed;
-    if (second == null)
-      return {
-        ok: false,
-        reason: "timeout",
-        ...(first.pressed === true && { pressed: true }),
-      };
-    return second.ok ? second : both(first, second);
-  } catch {
-    // No word back of the second try: it may have pressed.
-    return first.pressed === true ? { ...closed, pressed: true } : closed;
-  }
+  return attempt({ ...ask, until: askUntil });
+}
+
+// The host owns this list. A cache write cannot annul a verified send.
+function cacheWatch() {
+  chrome.storage.local.set({ watched: [...watched] }).catch(() => {});
 }
 
 async function open(text, project, request) {
@@ -362,6 +355,7 @@ const CHECK = /^check-/;
  * shows the words (#542 review round 4, P1-06), not one Changhao moved the
  * tab on to meanwhile. */
 async function openIn(tab, text, whole = false) {
+  const started = Date.now();
   const first = await ready(tab.id, 30000);
   if (!first) return { ok: false, reason: "timeout" };
   if (first.conversation)
@@ -371,12 +365,23 @@ async function openIn(tab, text, whole = false) {
   // word for word, are emptied out (#728); these may come back as well.
   const prints = await openedPrints();
   await keepPrint(text);
-  const result = await submit(tab.id, text, undefined, null, undefined, prints);
+  const result = await submit(
+    tab.id,
+    text,
+    undefined,
+    null,
+    undefined,
+    prints,
+    started,
+  );
   if (result.pressed === false) outOf(entry);
-  if (!result.ok) return result;
+  if (!result.ok && result.pressed === false) return result;
+  // A clicked opening whose acknowledgement was lost may still get its
+  // address. Only the existing proof of these words can turn it into success.
   // Pressed, and no address in time: the words may be in a new chat all the
   // same, so a retry is not to send them blind (#544, gap 3).
   const page = await ready(tab.id, 60000, (p) => !!p.conversation);
+  if (!page && !result.ok) return result;
   if (!page) return { ok: false, reason: "timeout", pressed: true };
   const state = await proven(
     tab.id,
@@ -392,7 +397,7 @@ async function openIn(tab, text, whole = false) {
   if (own) outOf(entry);
   await ownPrompt(page.conversation, own, entry.at);
   watched.add(page.conversation);
-  await chrome.storage.local.set({ watched: [...watched] });
+  cacheWatch();
   statusSoon();
   // The prompt's id ties its answer to it (#410); a new conversation's
   // page may only show it once it has its address.
@@ -661,7 +666,8 @@ async function send(conversation, text) {
   // Not begun: send was not pressed (#466).
   if (!watched.has(conversation))
     return { ok: false, reason: "not-watched", pressed: false };
-  const until = Date.now() + PRESS_BY;
+  const started = Date.now();
+  const until = started + PRESS_BY;
   // No tab that says it shows the conversation, made, grouped and loaded in
   // time: the page is not asked, so send was not pressed (a page there all
   // the same is not asked late).
@@ -672,7 +678,15 @@ async function send(conversation, text) {
   const entry = await goingOut(text, conversation);
   const own = await ownWords(conversation);
   await keepWords(conversation, text);
-  const result = await submit(tabId, text, until, conversation, own);
+  const result = await submit(
+    tabId,
+    text,
+    until,
+    conversation,
+    own,
+    undefined,
+    started,
+  );
   if (result.promptId) await keepWords(conversation, text, result.promptId);
   if (result.promptId || result.pressed === false) outOf(entry);
   await ownPrompt(conversation, result.promptId, entry.at);
@@ -682,59 +696,120 @@ async function send(conversation, text) {
 // The words put in each conversation's box, till they are answered (#669):
 // still in it, or back in it unsent, they are PostPane's, not a draft of
 // Changhao's. With ChatGPT's id of the prompt they became, when known. For
-// as long as the browser runs, and never on disk: they are whole.
+// this worker only, never on disk: they are whole.
 const WORDS_MOST = 10;
-const wordsKept = async () =>
-  (await chrome.storage.session?.get("words").catch(() => null))?.words ?? [];
-const setWords = (words) =>
-  chrome.storage.session?.set({ words }).catch(() => {});
-async function keepWords(conversation, text, promptId = null) {
-  const others = (await wordsKept()).filter(
-    ([id, kept]) => id !== conversation || kept !== text,
-  );
-  await setWords(
-    [...others, [conversation, text, promptId]].slice(-WORDS_MOST),
-  );
+// One authoritative snapshot per worker. Apply edits in order, but never
+// pin that queue to a Chrome storage Promise. A stale write that finally
+// lands must write back the newest snapshot, not its own old contents.
+const CACHE_BY = 1500;
+function cachedList(read, write) {
+  let current = null;
+  let tail = Promise.resolve();
+  const load = (until = Date.now() + CACHE_BY) =>
+    by(until, read).then((value) => (Array.isArray(value) ? value : null));
+  const flush = async (snapshot) => {
+    try {
+      await write(snapshot, () => current === snapshot);
+    } catch {
+      // A cache failure must not become a send failure.
+    }
+    if (snapshot !== current) await flush(current);
+  };
+  return {
+    async get() {
+      // Ownership requires a fresh read consistent with our latest edits.
+      // While a removal is queued or a late write is being repaired, fail closed.
+      const until = Date.now() + CACHE_BY;
+      const pending = tail;
+      if (!(await by(until, () => pending))) return [];
+      const saved = await load(until);
+      if (!saved || pending !== tail) return [];
+      if (current && JSON.stringify(current) !== JSON.stringify(saved))
+        return [];
+      return saved;
+    },
+    edit(change) {
+      const apply = async () => {
+        const before = current ?? (await load());
+        if (!before) return;
+        const next = change(before);
+        if (next === before) return;
+        current = next;
+        await by(Date.now() + CACHE_BY, () => flush(next));
+      };
+      tail = tail.then(apply).catch(() => {});
+      // Even a caller behind another edit has a single bounded wait.
+      return by(Date.now() + CACHE_BY, () => tail);
+    },
+  };
 }
-/** Those `promptId` became were answered; by a turn told as it ended
- * (`ended`), all of the conversation's are done with. */
-async function dropWords(conversation, promptId, ended) {
-  const words = await wordsKept();
-  const left = words.filter(
-    ([id, , became]) =>
-      id !== conversation || !(ended || (became && became === promptId)),
-  );
-  if (left.length < words.length) await setWords(left);
+
+// The session-only intent is written separately, before the list. A
+// service worker restarting in the middle of a removal or late write must
+// not use the previous list as proof that a draft is ours. Legacy lists
+// have neither stamp. Even two equal stamps from a previous worker are
+// insufficient: its first write to revoke them could have failed. Only
+// accept a stamp this live worker issued. No text goes to persistent storage.
+let draftStamp;
+const drafts = cachedList(
+  async () => {
+    const got = await chrome.storage.session.get([
+      "words",
+      "wordsIntent",
+      "wordsSaved",
+    ]);
+    return draftStamp &&
+      got.wordsIntent === draftStamp &&
+      got.wordsSaved === draftStamp
+      ? (got.words ?? [])
+      : [];
+  },
+  async (words, latest) => {
+    const stamp = crypto.randomUUID();
+    draftStamp = stamp;
+    await chrome.storage.session.set({ wordsIntent: stamp });
+    if (latest())
+      await chrome.storage.session.set({ words, wordsSaved: stamp });
+  },
+);
+function keepWords(conversation, text, promptId = null) {
+  return drafts.edit((words) => {
+    const others = words.filter(
+      ([id, kept]) => id !== conversation || kept !== text,
+    );
+    return [...others, [conversation, text, promptId]].slice(-WORDS_MOST);
+  });
+}
+function dropWords(conversation, promptId, ended) {
+  return drafts.edit((words) => {
+    const left = words.filter(
+      ([id, , became]) =>
+        id !== conversation || !(ended || (became && became === promptId)),
+    );
+    return left.length === words.length ? words : left;
+  });
 }
 async function ownWords(conversation) {
-  return (await wordsKept())
+  return (await drafts.get())
     .filter(([id]) => id === conversation)
     .map(([, text]) => text);
 }
 
-// Fingerprints of the words conversations were opened with (#728):
-// chatgpt.com keeps what is in a new chat's box and puts it back on the next
-// new chat's page, words sent from there included, so the next opening
-// would take them for Changhao's draft. Kept on disk, past a browser
-// restart, as fingerprints only: not the words.
+// Opening fingerprints are persistent. Read again before the first edit
+// (#729), and never replace an unreadable list with just the latest item.
 const PRINTS_MOST = 20;
-/** Those kept; null when Chrome did not say. */
-const readPrints = () =>
-  chrome.storage.local.get("openedPrints").then(
-    (got) => got?.openedPrints ?? [],
-    () => null,
-  );
-const openedPrints = async () => (await readPrints()) ?? [];
+const fingerprints = cachedList(
+  async () =>
+    (await chrome.storage.local.get("openedPrints")).openedPrints ?? [],
+  (openedPrints) => chrome.storage.local.set({ openedPrints }),
+);
+const openedPrints = () => fingerprints.get();
 async function keepPrint(text) {
   const made = await print(text);
   if (!made) return;
-  // Not known what is kept, those are not written over (#729 review P2-01).
-  const kept = await readPrints();
-  if (!kept) return;
-  const others = kept.filter((print) => print !== made);
-  await chrome.storage.local
-    .set({ openedPrints: [...others, made].slice(-PRINTS_MOST) })
-    .catch(() => {});
+  return fingerprints.edit((kept) =>
+    [...kept.filter((print) => print !== made), made].slice(-PRINTS_MOST),
+  );
 }
 /** `text`'s fingerprint, spaces aside, as page.js makes it (`print`). */
 async function print(text) {
@@ -830,9 +905,23 @@ async function readAgain(conversation, anew = false) {
   }
   // Loaded again in the background, it may draw nothing (L-96).
   const blank = !!at.reloaded && doubtful(answer) && !answer.streaming;
-  const hidden = !!answer?.undrawn || blank;
-  const fronted = hidden && !stood.active;
-  if (hidden) answer = (await drawnInFront(tabId, ask)) ?? answer;
+  // A hidden page can keep its stop button long after another copy
+  // has drawn the answer. Never reload or resubmit in this branch.
+  let redraw = false;
+  if (!anew && !held && answer?.streaming && answer.promptId && !stood.active) {
+    const other = await answeredElsewhere(tabId, conversation, answer);
+    if (other) answer = other;
+    else redraw = stood.hidden && shouldRedraw(tabId, conversation, answer);
+  } else {
+    stillStreams.delete(tabId);
+  }
+  const hidden = !!answer?.undrawn || blank || redraw;
+  let fronted = hidden && !stood.active;
+  if (hidden) {
+    const redrawn = await drawnInFront(tabId, ask, redraw);
+    if (redrawn) answer = redrawn;
+    else if (redraw) fronted = false;
+  }
   const missing = answer?.missing?.length && { missing: answer.missing };
   return {
     outcome: held && answer ? heldOutcome(answer) : outcomeOf(answer),
@@ -845,6 +934,47 @@ async function readAgain(conversation, anew = false) {
     // one is not (#669).
     ...(answer?.promptId && { promptId: answer.promptId }),
   };
+}
+
+// Ask only another already listed document. The content script matches
+// the conversation, prompt and any visible answer id before AND after
+// settling. The manifest grants no new access and no tab is created.
+async function answeredElsewhere(tabId, conversation, answer) {
+  const other = [...pages].find(
+    ([id, p]) => id !== tabId && p.conversation === conversation,
+  );
+  if (!other || !answer.progress?.id) return null;
+  const proof = await by(Date.now() + ASK_BY, () =>
+    chrome.tabs.sendMessage(other[0], {
+      op: "rereadSame",
+      conversation,
+      promptId: answer.promptId,
+      progress: answer.progress,
+    }),
+  );
+  return proof?.told && proof.promptId === answer.promptId ? proof : null;
+}
+
+// No visible change is a reason to ask the renderer, never proof of
+// completion. Limit a redraw to once per 20 minutes of unchanged output.
+const stillStreams = new Map();
+function shouldRedraw(tabId, conversation, answer) {
+  if (!answer.progress) return false;
+  const key = JSON.stringify([
+    conversation,
+    answer.promptId,
+    answer.progress.id,
+    answer.progress.chars,
+  ]);
+  const previous = stillStreams.get(tabId);
+  const now = Date.now();
+  if (previous?.key !== key) {
+    stillStreams.set(tabId, { key, next: now + 10 * 60000 });
+    return false;
+  }
+  if (now < previous.next) return false;
+  previous.next = now + 20 * 60000;
+  return true;
 }
 
 /** Whether what a page answered a read is not to be gone by until it is
@@ -1022,7 +1152,7 @@ const REREAD_PAUSE = 2000;
 // was in front comes back, unless the person moved on meanwhile. The window
 // itself is not raised: one off screen still draws nothing (#457). What the
 // page last answered in front; null when it was not asked there.
-async function drawnInFront(tabId, ask) {
+async function drawnInFront(tabId, ask, backgroundOnly = false) {
   // Every tab made active from here on, before anything is asked of Chrome
   // (round 7 review P2-05): those of its window but this one are the
   // person's doing. Its window is known only once Chrome says, so they are
@@ -1041,12 +1171,15 @@ async function drawnInFront(tabId, ask) {
     const focused = async () =>
       (await chromeSays(() => chrome.windows.get(tab.windowId)))?.focused;
     const before = await focused();
+    if (backgroundOnly && before !== false) return null;
     const fronts = await chromeSays(() =>
       chrome.tabs.query({ ...active, windowId: tab.windowId }),
     );
     // The person chose a tab meanwhile: this one is not put over it.
     if (!Array.isArray(fronts) || moved()) return null;
     const front = fronts.find((t) => t.active);
+    if (backgroundOnly && (!front || (await focused()) !== false || moved()))
+      return null;
     // Not known to be in front in time, it is not read as if it were. The
     // ask is not over for that: Chrome may still put it in front.
     const putting = Promise.resolve()
@@ -2512,6 +2645,7 @@ async function again(conversation) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  stillStreams.delete(tabId);
   pages.delete(tabId);
   if (tabId in blank) {
     delete blank[tabId];
@@ -2524,6 +2658,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // A tab Chrome discards gets a new id (#507, Chromium 156): the one it had
 // is no tab's from then on.
 chrome.tabs.onReplaced.addListener((added, removed) => {
+  stillStreams.delete(removed);
   pages.delete(removed);
   // Still the handoff's, under the id Chrome gave it (#542).
   if (removed in blank) {
