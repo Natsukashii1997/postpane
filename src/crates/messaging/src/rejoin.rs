@@ -76,6 +76,20 @@ impl Messaging {
     /// anything was handed over (its plugin gone again a moment ago), it is
     /// held on until its day ends; refused once handed over, or uncertain,
     /// it is not tried again; get_message says which.
+    /// Saves what became of a held message, saying in the app's log when it
+    /// cannot (#721 review round 6): the disk then still says it is going
+    /// in, which reads uncertain after a restart.
+    fn write_down(&mut self, message: Message) {
+        let id = message.id.clone();
+        if let Err(error) = self.journal.replace_saved(message.clone()) {
+            agent_hud_core::note!(
+                "Agent messages: what became of held message {id} could not be saved: {error}"
+            );
+            // Kept in memory all the same: this run goes by it.
+            self.journal.replace(message);
+        }
+    }
+
     pub(crate) fn rejoin(
         &mut self,
         mut message: Message,
@@ -103,6 +117,10 @@ impl Messaging {
         if self.journal.replace_saved(message.clone()).is_err() {
             return;
         }
+        #[cfg(test)]
+        if self.crash_before_handing_over.as_deref() == Some(message.id.as_str()) {
+            return;
+        }
         let receipt = self.clients.send(SendRequest {
             provider: provider(&client),
             session_id: message.to.session_id.clone(),
@@ -115,7 +133,7 @@ impl Messaging {
         let receipt = match receipt {
             Ok(receipt) => receipt,
             // Nothing was handed over: it stays held, words and all.
-            Err(_) => return self.journal.replace(held),
+            Err(_) => return self.write_down(held),
         };
         #[cfg(test)]
         if self.crash_after_handing_over {
@@ -131,7 +149,7 @@ impl Messaging {
         }
         (message.state, message.reason) = (state.into(), receipt.reason.as_deref().map(plain));
         message.held = state == "refused";
-        self.journal.replace(message.clone());
+        self.write_down(message.clone());
         let left = self.left_of(&message.chain, &message.from.session_id);
         let from_left = same_session(&left, &message.from.session_id);
         let recipient = party(host.snapshot, &client, &message.to.session_id);

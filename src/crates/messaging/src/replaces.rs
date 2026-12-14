@@ -123,6 +123,9 @@ impl Messaging {
         if message.state == "held" {
             return Plan::Held;
         }
+        if message.state == journal::GOING_IN {
+            return Plan::Stands("unknown", None);
+        }
         if journal::unsent(message) || message.state == "expired" {
             return Plan::Stands("notDelivered", None);
         }

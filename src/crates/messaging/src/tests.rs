@@ -3784,6 +3784,18 @@ fn a_message_sent_as_the_user_cut_off_while_going_in_finds_no_older_answer() {
     let read = world.get(&json!(id));
     assert_ne!(read["answer"], "An older answer", "{read}");
     assert_ne!(read["state"], "done", "{read}");
+    // #721 review round 6, R6-P2-02: it went in at the moment and transcript
+    // end written down before it went, and its own answer is found.
+    assert_eq!(read["sentAt"], at(SENT_AT + 3_600_000), "{read}");
+    assert_eq!(world.messaging.journal.find(&id).unwrap().cursor, Some(2));
+    world.transcripts.prompt(QUIET, "new", "Continue");
+    world.transcripts.reply(QUIET, "new", "The new answer");
+    world.live(
+        QUIET,
+        json!({"turnId":"new","turnStartedAt":at(SENT_AT + 3_610_000),"endedAt":at(SENT_AT + 3_620_000)}),
+    );
+    let read = world.get(&json!(id));
+    assert_eq!(read["answer"], "The new answer", "{read}");
 }
 
 #[test]
@@ -3819,6 +3831,100 @@ fn the_tools_say_kept_also_covers_an_uncertain_new_message() {
         tools.contains("kept (this message was refused or its outcome is uncertain"),
         "{tools}"
     );
+}
+
+/// Where the local clients keep the receipt of `id` sent to Claude Code
+/// session `session`, as `LocalClients::attempt_path` names it.
+fn receipt_path(world: &World, session: &str, id: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let name = format!(
+        "{:x}",
+        Sha256::digest(format!("Claude\0{session}\0{id}").as_bytes())
+    );
+    world
+        .fixture
+        .root
+        .join(format!("client-receipts/{name}.json"))
+}
+
+#[test]
+fn a_held_message_stopped_before_its_client_was_called_claims_nothing() {
+    // #721 review round 6, R6-P1-01: sent as the user, A (pass 3 of its
+    // chain) and B (pass 1 of another) both say "Continue" to Quiet. A goes
+    // in; Agent HUD stops with B written down as going in, its client never
+    // called. B claims neither A's answer nor A's pass, and is never sent.
+    // With B's receipt unreadable it stays uncertain, out of matching,
+    // until it reads again.
+    for unreadable in [false, true] {
+        let mut world = World::new(Preferences {
+            enabled: true,
+            as_user: true,
+            limit: Some(3),
+            ..Default::default()
+        });
+        world.transcripts.prompt(CLAUDE, "c0", "Ask Codex");
+        world.send(("claude", CLAUDE), CODEX, "pass 1");
+        let words = world.codex.0.lock().unwrap().last().unwrap().text.clone();
+        world.transcripts.prompt(CODEX, "x1", &words);
+        let back = world.send(("codex", CODEX), CLAUDE, "pass 2");
+        let back = back["id"].as_str().unwrap().to_owned();
+        let words = world.claude_words(CLAUDE, &back);
+        world.transcripts.prompt(CLAUDE, "c1", &words);
+        let a = world.send(("claude", CLAUDE), QUIET, "Continue");
+        assert_eq!(
+            (a["state"].as_str(), a["pass"].clone()),
+            (Some("held"), json!(3))
+        );
+        let a = a["id"].as_str().unwrap().to_owned();
+        world.transcripts.prompt(CODEX, "u1", "Something else");
+        let b = world.send(("codex", CODEX), QUIET, "Continue");
+        assert_eq!(
+            (b["state"].as_str(), b["pass"].clone()),
+            (Some("held"), json!(1))
+        );
+        let b = b["id"].as_str().unwrap().to_owned();
+        world.check_in(QUIET);
+        world.messaging.crash_before_handing_over = Some(b.clone());
+        world.maintain(SENT_AT + 10_000);
+        let bad = receipt_path(&world, QUIET, &b);
+        if unreadable {
+            std::fs::write(&bad, b"{").unwrap();
+        }
+        world.restart();
+        // Only A's words reached Quiet, and its turn answered them.
+        let words = world.claude_words(QUIET, &a);
+        world.transcripts.prompt(QUIET, "q1", &words);
+        world.transcripts.reply(QUIET, "q1", "Answer to A");
+        world.live(
+            QUIET,
+            json!({"turnId":"q1","turnStartedAt":at(SENT_AT + 20_000),"endedAt":at(SENT_AT + 30_000)}),
+        );
+        world.maintain(SENT_AT + 40_000);
+        let read = world.get(&json!(b));
+        assert_ne!(read["answer"], "Answer to A", "{read}");
+        assert_ne!(read["state"], "done", "{read}");
+        if unreadable {
+            assert_eq!(read["state"], "uncertain", "{read}");
+            assert!(read["delivered"].is_null(), "{read}");
+        } else {
+            assert_eq!(read["state"], "expired", "{read}");
+            assert_eq!(read["delivered"], false, "{read}");
+        }
+        let next = world.call(
+            Some(("claude", QUIET)),
+            "send_message",
+            json!({"to":CLAUDE,"text":"Done"}),
+        );
+        assert_eq!(next["state"], "refused", "A's pass 4, past 3: {next}");
+        assert_eq!(copies_for_quiet(&world), 1, "only A, B never sent");
+        if unreadable {
+            std::fs::remove_file(&bad).unwrap();
+            world.maintain(SENT_AT + 50_000);
+            let read = world.get(&json!(b));
+            assert_eq!(read["state"], "expired", "{read}");
+            assert_eq!(copies_for_quiet(&world), 1);
+        }
+    }
 }
 
 impl Preferences {

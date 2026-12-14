@@ -129,6 +129,10 @@ pub struct Messaging {
     /// handed over, before anything else is written (#721 review round 5).
     #[cfg(test)]
     pub(crate) crash_after_handing_over: bool,
+    /// Tests only: Agent HUD stops once this held message is written down
+    /// as going in, before its client is called (#721 review round 6).
+    #[cfg(test)]
+    pub(crate) crash_before_handing_over: Option<String>,
 }
 
 impl Messaging {
@@ -140,7 +144,7 @@ impl Messaging {
         follow: Follow,
         fly: Fly,
     ) -> Self {
-        Self {
+        let mut messaging = Self {
             preferences: Preferences::default(),
             data: directory.to_path_buf(),
             journal: Journal::load(directory.join("messaging/messages.json")),
@@ -152,7 +156,11 @@ impl Messaging {
             held: Default::default(),
             #[cfg(test)]
             crash_after_handing_over: false,
-        }
+            #[cfg(test)]
+            crash_before_handing_over: None,
+        };
+        messaging.prove_going_in();
+        messaging
     }
 
     /// `host_tool`: one call from the relay.
@@ -209,6 +217,7 @@ impl Messaging {
         let clients = self.clients.clone();
         let zh = language(host.snapshot);
         let mut changed = self.journal.prune(now);
+        changed |= self.prove_going_in();
         changed |= self.maintain_held(host, now);
         changed |= self.fly_answers(host, now);
         let mut withdrawn = Vec::new();

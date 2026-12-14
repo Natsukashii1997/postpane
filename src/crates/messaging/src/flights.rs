@@ -23,7 +23,7 @@ impl Messaging {
                 || message.to.session_id.is_empty()
                 || matches!(
                     message.state.as_str(),
-                    "refused" | "expired" | "uncertain" | "withdrawn"
+                    "refused" | "expired" | "uncertain" | "withdrawn" | journal::GOING_IN
                 )
             {
                 continue;

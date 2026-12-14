@@ -85,20 +85,11 @@ pub struct Journal {
 }
 impl Journal {
     pub fn load(path: PathBuf) -> Self {
-        let mut messages = std::fs::read(&path)
+        let messages = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
             .unwrap_or_default()
             .messages;
-        // A held message Agent HUD stopped while handing over (#721 review
-        // round 5): its words may have gone in. Uncertain, never sent again;
-        // its receipt and the recipient's transcript tell more later.
-        for message in messages.iter_mut().filter(|m| m.state == GOING_IN) {
-            message.state = "uncertain".into();
-            message.reason = Some(
-                "Agent HUD stopped while handing this message over; whether it went in is not confirmed, do not send it again".into(),
-            );
-        }
         Self { path, messages }
     }
     /// Replaces `message` and saves, saying whether the disk has it now; on
@@ -152,6 +143,8 @@ impl Journal {
             message.to.client == client
                 && super::same_session(&message.to.session_id, session)
                 && !unsent(message)
+                // No evidence it was ever handed over (#721 review round 6).
+                && message.state != GOING_IN
         })
     }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
@@ -224,7 +217,9 @@ impl Journal {
 }
 
 /// A held message whose words are being handed over: written down before
-/// they go, so a stop in between reads uncertain after a restart.
+/// they go. Found after a restart, its receipt tells whether its client was
+/// ever called (`Messaging::prove_going_in`); until it can be read, it reads
+/// uncertain, still counts as a round, and claims no answer nor pass.
 pub const GOING_IN: &str = "goingIn";
 
 /// A message that never went in: refused, held for a session that could not

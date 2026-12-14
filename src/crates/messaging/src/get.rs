@@ -5,12 +5,31 @@ impl Messaging {
     pub(crate) fn get(&mut self, id: &str, host: &Host<'_>, now: i64) -> Result<Value> {
         let clients = self.clients.clone();
         let zh = language(host.snapshot);
+        if self
+            .journal
+            .find(id)
+            .is_some_and(|m| m.state == journal::GOING_IN)
+        {
+            self.prove_going_in();
+        }
         let Some(message) = self.journal.find(id).cloned() else {
             return Ok(
                 json!({"id":id,"state":"unknown","delivered":null,"reason":words::unknown_message(zh)}),
             );
         };
         let mut message = message;
+        // Its receipt still cannot be read: uncertain, and nothing in the
+        // recipient's transcript is taken for it (#721 review round 6).
+        if message.state == journal::GOING_IN {
+            let reason = if zh {
+                "驿窗在补送这条时停过，交付记录读不出来，不确定送没送进去：不要重发。"
+            } else {
+                "Agent HUD stopped while handing this message over and its receipt cannot be read: unknown, do not send it again."
+            };
+            return Ok(
+                json!({"id":message.id,"state":"uncertain","delivered":null,"reason":reason,"kind":"send","reply":message.replied_by,"answer":null,"endedAt":null}),
+            );
+        }
         let mut state = message.state.clone();
         let mut reason = message.reason.clone();
         // A message never handed over has no receipt nor answer to look for.

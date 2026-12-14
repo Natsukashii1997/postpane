@@ -111,6 +111,44 @@ impl Messaging {
             .collect()
     }
 
+    /// Settles each message Agent HUD stopped while handing over, by its
+    /// receipt, which the local clients write before they call the client
+    /// (#721 review round 6): a receipt, its client was called, so it is
+    /// uncertain like any other message; none, it never went, and stands as
+    /// a held message whose words a restart lost; unreadable, it is left
+    /// going in, to be read again. True when the journal changed.
+    pub(crate) fn prove_going_in(&mut self) -> bool {
+        let going = self
+            .journal
+            .messages_mut()
+            .filter(|message| message.state == journal::GOING_IN)
+            .map(|message| message.clone())
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for mut message in going {
+            let read = self.clients.receipt(
+                provider(&message.to.client),
+                &message.to.session_id,
+                &message.request_id,
+            );
+            match read {
+                Ok(Some(_)) => {
+                    message.state = "uncertain".into();
+                    message.reason = Some("Agent HUD stopped while handing this message over; whether it went in is not confirmed, do not send it again".into());
+                }
+                Ok(None) => {
+                    message.state = "expired".into();
+                    message.held = true;
+                    message.reason = Some("Agent HUD restarted before handing the held message over; it was not sent.".into());
+                }
+                Err(_) => continue,
+            }
+            self.journal.replace(message);
+            changed = true;
+        }
+        changed
+    }
+
     pub(crate) fn expire(&mut self, mut message: Message, why: String) {
         self.held.remove(&message.id);
         (message.state, message.reason) = ("expired".into(), Some(why));
