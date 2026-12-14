@@ -241,6 +241,19 @@ function by(until, step) {
   });
 }
 
+/** What a second failed try says, with what the two say of send together
+ * (#466 review P1-03): pressed when either was; not pressed only when both
+ * say so; else left out. A try that does not say (the page threw) may have
+ * pressed, and "not pressed" lets the same words go again. */
+function both(first, second) {
+  const { pressed, ...told } = second;
+  if (first.pressed === true || pressed === true)
+    return { ...told, pressed: true };
+  if (first.pressed === false && pressed === false)
+    return { ...told, pressed: false };
+  return told;
+}
+
 /** Retry in front only when the page knows it never clicked (#732).
  * A missed acknowledgement is not permission for a second click. */
 async function submit(tabId, text, until, conversation, own, prints) {
@@ -253,34 +266,46 @@ async function submit(tabId, text, until, conversation, own, prints) {
   const ask = {
     op: "submit",
     text,
-    until: askUntil,
+    ...(until && { until }),
     ...(conversation !== undefined && { conversation }),
     ...(own && { own }),
     ...(prints?.length && { prints }),
   };
-  const attempt = async () => {
+  const attempt = async (command) => {
     const reply = await by(askUntil, async () => ({
       value: await Promise.resolve()
-        .then(() => chrome.tabs.sendMessage(tabId, ask))
+        .then(() => chrome.tabs.sendMessage(tabId, command))
         .catch(() => ({ failed: true })),
     }));
     if (reply?.value?.failed) return closed;
     return reply?.value ?? { ok: false, reason: "timeout" };
   };
-  const first = await attempt();
+  const first = await attempt(ask);
   if (
     first.ok ||
-    first.pressed !== false ||
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
-  // The front change and both page attempts share one deadline, including
-  // a new chat. No late click after the worker has given up.
+  if (first.pressed !== false) {
+    // New chats are proven by address and prompt in openIn. For an
+    // existing chat the second phase of submit is read-only. No text to
+    // send, no time to press even under an older copy of page.js.
+    if (!conversation) return first;
+    const proof = await attempt({
+      op: "submit",
+      conversation,
+      verify: text,
+      until: 0,
+    });
+    return proof.ok ? proof : both(first, proof);
+  }
+  // Only a known non-click can be retried in front. Share the original
+  // budget even for a new chat whose first long paste has no page deadline.
   const front = await by(askUntil, () =>
     chrome.tabs.update(tabId, { active: true }),
   );
   if (!front) return first;
-  return attempt();
+  return attempt({ ...ask, until: askUntil });
 }
 
 // The host owns this list. A cache write cannot annul a verified send.

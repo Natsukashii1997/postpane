@@ -404,6 +404,32 @@
         reply({ ok: false, reason: "other-conversation", pressed: false });
         return false;
       }
+      // Receipt phase only. Require one tagged prompt, newest and whole,
+      // in this same conversation. Do not focus, edit or click.
+      if ("verify" in command) {
+        const text = command.verify;
+        const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(text)?.[1];
+        const id = page.lastPromptId(document);
+        const words = (value) => (value ?? "").replace(/\s/g, "");
+        const matches = request && page.marked(document, request).marked;
+        const found =
+          bound &&
+          command.conversation &&
+          !stale &&
+          !page.cutOff(document) &&
+          !page.broke(document) &&
+          !page.behind(document) &&
+          id &&
+          matches?.length === 1 &&
+          matches[0] === id &&
+          words(page.lastPrompt(document)) === words(text);
+        reply(
+          found
+            ? { ok: true, promptId: id }
+            : { ok: false, reason: "send-failed" },
+        );
+        return false;
+      }
       const shows = bound ? () => here() === command.conversation : undefined;
       way.going++;
       const { text, until, own } = command;
