@@ -348,19 +348,32 @@
   /** Whether this page shows `conversation`, writes nothing and holds no
    * words of Changhao's in hand: loading it again or closing it loses
    * nothing (#509 round 1 P1-03, #542). `own`: the words PostPane last sent
-   * there, which in the box are not his (#669). */
-  const idleFor = (command) => !busyWith(command);
+   * there, which in the box are not his (#669); on a new chat's page, nor
+   * are an earlier opening's words chatgpt.com put back, word for word as
+   * one of `prints` (#728). Only asked of such a page to close it: one is
+   * never loaded again to be read. */
+  const idleFor = async (command) => {
+    const left =
+      command.conversation === null
+        ? await page.leftBefore(document, command.prints)
+        : "";
+    // Looked at after the fingerprint was made: `drafting` holds the box
+    // to just what it was (#729 review P1-03).
+    return !busyWith(command, left);
+  };
   /** Why this page is not idle for `conversation`, as `idleFor` tells:
    * PostPane hears it, so a page that will not be loaded again says why
-   * (#702: on 2026-12-12 only a look at the page could tell). */
-  const busyWith = ({ conversation, own }) =>
+   * (#702: on 2026-12-12 only a look at the page could tell). `left`: an
+   * earlier opening's words found in a new chat's box, as `drafting` takes
+   * them (#728). */
+  const busyWith = ({ conversation, own }, left = "") =>
     page.conversationId(location.href) !== conversation
       ? "elsewhere"
       : page.streaming(document)
         ? "writing"
         : onTheWay()
           ? "sending"
-          : page.drafting(document, own ?? sentWords)
+          : page.drafting(document, own ?? sentWords, left)
             ? "draft"
             : null;
 
@@ -394,7 +407,11 @@
       const shows = bound ? () => here() === command.conversation : undefined;
       way.going++;
       const { text, until, own } = command;
-      page.submit(document, text, until, shows, own).then(
+      // Opening one, an earlier opening's words chatgpt.com put back in the
+      // new chat's box, word for word, are PostPane's too (#728).
+      const prints =
+        bound && command.conversation === null ? (command.prints ?? []) : [];
+      page.submit(document, text, until, shows, own, prints).then(
         (result) => {
           way.going--;
           if (result.ok || result.pressed !== false) way.at = Date.now();
@@ -593,8 +610,8 @@
     // Whether an ended relay's tab may be closed (#542); the extension
     // closes it, and nothing is done to the page here.
     if (command.op === "closable") {
-      reply(idleFor(command));
-      return false;
+      idleFor(command).then(reply, () => reply(false));
+      return true;
     }
     // The daily self-check (#544-6): what of the page PostPane cannot find,
     // and its structure with every word replaced, for a test fixture.

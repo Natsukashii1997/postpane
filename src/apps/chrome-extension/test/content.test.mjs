@@ -550,6 +550,83 @@ test("words that open a conversation go from a new chat's page only", async () =
   await blank.close();
 });
 
+// #728: chatgpt.com put an earlier opening's words back in a new chat's
+// box. Opening a conversation, they are emptied and the words go, and the
+// page holding them may be closed, when they are the words of one of the
+// fingerprints sent along, word for word. Changed by a character (#729
+// review P1-01), or in a conversation, they are a draft still.
+test("an earlier opening's words in a new chat's box neither stop an opening nor keep the page", async () => {
+  const LEFT = "【驿窗送审 h1a272c8962b02~0】\n上一次开对话的送审";
+  const box = (page, text) =>
+    page.evaluate((text) => {
+      document.querySelector(".ProseMirror").textContent = text;
+    }, text);
+  const blank = await at("/");
+  const prints = await blank.evaluate(
+    (text) => Promise.all([PostPanePage.print(text)]),
+    LEFT,
+  );
+  await box(blank, `${LEFT}我改了一句`);
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
+    false,
+  );
+  await box(blank, LEFT);
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null }),
+    false,
+  );
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
+    true,
+  );
+  // #729 review P1-03: changed while the fingerprint is made, it is his.
+  await blank.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      if (window.typeOnce) {
+        window.typeOnce = false;
+        document.querySelector(".ProseMirror").textContent += "我补一句";
+      }
+      return digest;
+    };
+    window.typeOnce = true;
+  });
+  assert.equal(
+    await command(blank, { op: "closable", conversation: null, prints }),
+    false,
+  );
+  await box(blank, LEFT);
+  const sent = await command(blank, {
+    op: "submit",
+    text: "【驿窗送审 h1a2730922f305~0】\n这一次",
+    conversation: null,
+    prints,
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(
+    (await blank.evaluate(() => window.sent)).replace(/\s/g, ""),
+    "【驿窗送审h1a2730922f305~0】这一次",
+  );
+  await blank.close();
+  const shown = await at(`/c/${OPENED}`);
+  await box(shown, LEFT);
+  assert.equal(
+    await command(shown, { op: "closable", conversation: OPENED, prints }),
+    false,
+  );
+  const held = await command(shown, {
+    op: "submit",
+    text: "【驿窗送审 h1~send2】\n续审",
+    conversation: OPENED,
+    prints,
+  });
+  assert.equal(held.reason, "draft");
+  await shown.close();
+});
+
 // Round 5, review test 5: moved on to a conversation of his as send was
 // pressed, before the words' prompt showed: the newest prompt there is not
 // told as theirs.

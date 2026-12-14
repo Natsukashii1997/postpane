@@ -258,7 +258,7 @@ function both(first, second) {
  * ok, `pressed` is what the page says of send (#466): false when it was
  * pressed on neither try, true when on either; left out when it is not
  * known: a try did not say, or went out and the tab went away meanwhile. */
-async function submit(tabId, text, until, conversation, own) {
+async function submit(tabId, text, until, conversation, own, prints) {
   const closed = { ok: false, reason: "tab-closed" };
   const askUntil = until || Date.now() + PRESS_BY;
   // With `conversation`, the page presses send only while it shows it (#507
@@ -271,6 +271,7 @@ async function submit(tabId, text, until, conversation, own) {
     ...(until && { until }),
     ...(conversation !== undefined && { conversation }),
     ...(own && { own }),
+    ...(prints?.length && { prints }),
   };
   let first;
   try {
@@ -366,7 +367,11 @@ async function openIn(tab, text, whole = false) {
   if (first.conversation)
     return { ok: false, reason: "other-conversation", pressed: false };
   const entry = await goingOut(text, null);
-  const result = await submit(tab.id, text, undefined, null);
+  // Words of an earlier opening chatgpt.com put back in the new chat's box,
+  // word for word, are emptied out (#728); these may come back as well.
+  const prints = await openedPrints();
+  await keepPrint(text);
+  const result = await submit(tab.id, text, undefined, null, undefined, prints);
   if (result.pressed === false) outOf(entry);
   if (!result.ok) return result;
   // Pressed, and no address in time: the words may be in a new chat all the
@@ -705,6 +710,43 @@ async function ownWords(conversation) {
   return (await wordsKept())
     .filter(([id]) => id === conversation)
     .map(([, text]) => text);
+}
+
+// Fingerprints of the words conversations were opened with (#728):
+// chatgpt.com keeps what is in a new chat's box and puts it back on the next
+// new chat's page, words sent from there included, so the next opening
+// would take them for Changhao's draft. Kept on disk, past a browser
+// restart, as fingerprints only: not the words.
+const PRINTS_MOST = 20;
+/** Those kept; null when Chrome did not say. */
+const readPrints = () =>
+  chrome.storage.local.get("openedPrints").then(
+    (got) => got?.openedPrints ?? [],
+    () => null,
+  );
+const openedPrints = async () => (await readPrints()) ?? [];
+async function keepPrint(text) {
+  const made = await print(text);
+  if (!made) return;
+  // Not known what is kept, those are not written over (#729 review P2-01).
+  const kept = await readPrints();
+  if (!kept) return;
+  const others = kept.filter((print) => print !== made);
+  await chrome.storage.local
+    .set({ openedPrints: [...others, made].slice(-PRINTS_MOST) })
+    .catch(() => {});
+}
+/** `text`'s fingerprint, spaces aside, as page.js makes it (`print`). */
+async function print(text) {
+  const held = (text ?? "").replace(/\s/g, "");
+  if (!held) return null;
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(held),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 /** The tab showing `conversation`: as reported, else by its address. */
@@ -1549,6 +1591,8 @@ async function closeSome() {
         op: "closable",
         conversation: shown,
         own: await ownWords(shown),
+        // A new chat's page may hold an earlier opening's words (#728).
+        ...(shown === null && { prints: await openedPrints() }),
       });
       if (said !== true) return (left = true);
     }

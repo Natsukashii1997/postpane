@@ -261,8 +261,11 @@
    * textarea or an editable box of its turn. Loading the page again would
    * lose it. PostPane's own words, `own`, left in the box just as they were
    * put there (they came back, unsent, #669) are not his: they light send
-   * as well. Not with a file beside them, which is. */
-  function drafting(doc, own) {
+   * as well. Not with a file beside them, which is. Nor, on a new chat's
+   * page, are an earlier opening's words chatgpt.com put back, when the
+   * box still holds just what the caller found to be them (`left`, as
+   * `leftBefore` gives it, #728). */
+  function drafting(doc, own, left = "") {
     const box = doc.querySelector(SEL.composer);
     const editing = ["textarea", '[contenteditable="true"]']
       .flatMap((field) => [
@@ -271,7 +274,8 @@
       ])
       .join(", ");
     const held = !!(box && bare(box.textContent)) || !!sendReady(doc);
-    const ours = holdsOwn(doc, own) && !doc.querySelector(SEL.files);
+    const ours =
+      (holdsOwn(doc, own) || still(box, left)) && !doc.querySelector(SEL.files);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
@@ -299,6 +303,53 @@
         )
     );
   }
+
+  /** The fingerprint of `text`, spaces aside: SHA-256, in hex (#728). The
+   * extension keeps these of the words it opens conversations with, not the
+   * words; background.js makes them the same way (`print`). */
+  async function print(text) {
+    const held = bare(text ?? "");
+    if (!held) return null;
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(held),
+    );
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  /** Whether all a new chat's box holds is, spaces aside, the very words
+   * PostPane opened a conversation with before, one of `prints` (#728):
+   * chatgpt.com keeps what is in a new chat's box and puts it back on the
+   * next new chat's page, words sent from there included (2026-12-14: a
+   * review sent and answered at 12:21 was back in the box of every new chat
+   * after). One character more or less, words beginning as PostPane's do,
+   * a request named as PostPane names one (#729 review P1-01, P1-02): they
+   * are Changhao's. Only for a new chat's page: in a conversation PostPane's
+   * words are the ones it put in there (`holdsOwn`). What the box held,
+   * spaces aside, when it was so; "" when not. The fingerprint takes a
+   * moment to make, and words typed meanwhile are his (#729 review P1-03):
+   * whoever acts on it looks again first that the box holds just that
+   * (`still`). */
+  async function leftBefore(doc, prints) {
+    if (!prints?.length) return "";
+    const box = doc.querySelector(SEL.composer);
+    const held = box ? bare(box.textContent) : "";
+    const found = await print(held);
+    return found && prints.includes(found) ? held : "";
+  }
+
+  /** Whether `box` holds just `left`, spaces aside: words `leftBefore`
+   * found to be an earlier opening's, not changed since (#729 review
+   * P1-03). */
+  const still = (box, left) =>
+    !!left &&
+    !!box &&
+    box.isConnected &&
+    // The box on the page now, not one drawn over meanwhile (round 3).
+    box === box.ownerDocument.querySelector(SEL.composer) &&
+    bare(box.textContent) === left;
 
   /** The box the conversation scrolls in, and its last drawn turn. */
   function scroller(doc) {
@@ -640,13 +691,17 @@
    * when words stay in it that are not known to be these. Out of time in
    * the conversation they are for, the box stays as it is. `own`: the words
    * PostPane put in here before, which may be emptied out; any others in the
-   * box are Changhao's, and then nothing is put in (#669). */
+   * box are Changhao's, and then nothing is put in (#669). `prints`: the
+   * words open a conversation, from a new chat's page, where the words of
+   * an earlier opening with one of these fingerprints, put back by
+   * chatgpt.com, are PostPane's too (`leftBefore`, #728). */
   async function submit(
     doc,
     text,
     until = Infinity,
     shows = () => true,
     own = [],
+    prints = [],
   ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
@@ -665,7 +720,7 @@
     };
     try {
       timely();
-      return await press(doc, text, wait, timely, put, shows, own);
+      return await press(doc, text, wait, timely, put, shows, own, prints);
     } catch (error) {
       if (error !== LATE && error !== ELSEWHERE) throw error;
       // Out of time, the page may show another conversation as well.
@@ -703,6 +758,7 @@
     put = {},
     shows = () => true,
     own = [],
+    prints = [],
   ) {
     if (streaming(doc)) return unsent("busy");
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
@@ -711,14 +767,27 @@
     box.focus();
     // PostPane's words of an earlier turn, which ChatGPT kept, would go out in
     // front of these (#410): the box is emptied first, and send is waited
-    // off, so the button they lit is not taken for these words'. Any other
-    // words there are Changhao's: they stay, and these do not go (#669).
+    // off, so the button they lit is not taken for these words'. On a new
+    // chat's page, so are an earlier opening's, word for word (#728). Any
+    // other words there are Changhao's: they stay, and these do not go
+    // (#669).
+    const left = bare(box.textContent) ? await leftBefore(doc, prints) : "";
+    timely();
+    // The box drawn anew while the fingerprint was made (#729 review round
+    // 3): nothing is done to either; a second try looks at the new one.
+    if (doc.querySelector(SEL.composer) !== box)
+      return unsent("composer-mismatch");
+    // Read now, after the fingerprint was made: what is emptied next is
+    // what was looked at, with nothing done to the page in between.
     const held = bare(box.textContent);
     const ours = () =>
-      holdsOwn(doc, [own, text].flat()) && !doc.querySelector(SEL.files);
+      (holdsOwn(doc, [own, text].flat()) || still(box, left)) &&
+      !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {
       timely();
+      // What is emptied is the box just looked at (round 3).
+      box.focus();
       doc.execCommand("selectAll", false);
       timely();
       doc.execCommand("delete", false);
@@ -1023,6 +1092,8 @@
     begins,
     drafting,
     holdsOwn,
+    print,
+    leftBefore,
     reveal,
     behind,
     markdown,

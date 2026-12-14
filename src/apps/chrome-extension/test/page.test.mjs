@@ -163,6 +163,215 @@ test("a draft of Changhao's in the composer is kept, and nothing is sent", async
   }
 });
 
+// #728: chatgpt.com keeps what was in a new chat's box and puts it back on
+// the next new chat's page, words PostPane sent from there included
+// (2026-12-14: its review of 12:21, sent and answered, back in the box of a
+// new chat at 13:3x). Opening a conversation, the words of an earlier
+// opening are emptied out when the box holds them word for word, as the
+// extension's fingerprints of them tell; anything else is Changhao's.
+const EARLIER =
+  "【驿窗送审 h1a272c8962b02~0】\nL2 · my-skills #147 完成度复评\n审查 https://github.com/x/y/pull/227";
+const NOW = "【驿窗送审 h1a2730922f305~0】\n这一次的送审";
+
+test("on a new chat's page, an earlier opening's words, word for word, are emptied and these sent", async () => {
+  for (const left of [
+    EARLIER,
+    "自检 2026-12-13，只回 OK",
+    "没有请求行的旧开场",
+  ]) {
+    const fresh = await composer({ draft: left, secure: true });
+    const prints = await printsOf(fresh, ["别的一段", left]);
+    assert.deepEqual(await open(fresh, NOW, prints), { ok: true }, left);
+    assert.equal(
+      (await fresh.evaluate(() => window.sent)).replace(/\s/g, ""),
+      NOW.replace(/\s/g, ""),
+      left,
+    );
+    await fresh.close();
+  }
+});
+
+test("on a new chat's page, any other draft is Changhao's and kept", async () => {
+  for (const [draft, how = {}] of [
+    ["我自己还没发的问题"],
+    // #729 review P1-01: his words after PostPane's, this opening's or an
+    // earlier one's, as a second try or a closing finds them.
+    [`${EARLIER}\n我又加了一句`],
+    [`${NOW}\n我补一句`],
+    // A character fewer is not the words either.
+    [EARLIER.slice(0, -1)],
+    // #729 review P1-02: a request named as PostPane names one, in a draft
+    // of his, is no proof.
+    ["【驿窗送审 h1a272c8962b02~0】是什么意思？"],
+    ["【驿窗送审 h1a272c8962b02~0】\n上一次的送审"],
+    // The very words, with no fingerprint of them kept (nothing to go by).
+    [EARLIER, { prints: [] }],
+    // With a file of Changhao's beside them (as #669 reads one).
+    [EARLIER, { file: true }],
+  ]) {
+    const fresh = await composer({ draft, secure: true });
+    if (how.file) await withFile(fresh);
+    const prints = how.prints ?? (await printsOf(fresh, [EARLIER, NOW]));
+    assert.deepEqual(
+      await open(fresh, NOW, prints),
+      { ok: false, reason: "draft", pressed: false },
+      draft,
+    );
+    assert.equal(
+      await fresh.evaluate(
+        () => document.querySelector(".ProseMirror").textContent,
+      ),
+      draft,
+    );
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    await fresh.close();
+  }
+});
+
+// The fingerprint background.js keeps is the one page.js makes of the box:
+// spaces aside, SHA-256 in hex.
+test("an opening's fingerprint is the words', spaces aside", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const [spaced, bare] = await printsOf(fresh, [
+    EARLIER,
+    EARLIER.replace(/\s/g, ""),
+  ]);
+  assert.equal(spaced, bare);
+  assert.match(spaced, /^[0-9a-f]{64}$/);
+  assert.equal(
+    await fresh.evaluate(
+      (prints) => PostPanePage.leftBefore(document, prints),
+      [spaced],
+    ),
+    EARLIER.replace(/\s/g, ""),
+  );
+  assert.equal(
+    await fresh.evaluate(() => PostPanePage.leftBefore(document, [])),
+    "",
+  );
+  await fresh.close();
+});
+
+// A new chat's page holding only an earlier opening's words loses nothing
+// loaded again or closed (#728): a tab a failed opening left is closed once
+// its relay ends. Only while the box holds just what was found to be them;
+// nor with a file beside them.
+test("an earlier opening's words are no draft while the box holds just them", async () => {
+  const drafting = (page, left) =>
+    page.evaluate((left) => PostPanePage.drafting(document, [], left), left);
+  const found = (page) =>
+    printsOf(page, [EARLIER]).then((prints) =>
+      page.evaluate(
+        (prints) => PostPanePage.leftBefore(document, prints),
+        prints,
+      ),
+    );
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const left = await found(fresh);
+  assert.equal(left, EARLIER.replace(/\s/g, ""));
+  assert.equal(await drafting(fresh, left), false);
+  assert.equal(await drafting(fresh, ""), true);
+  await fresh.evaluate(() => {
+    document.querySelector(".ProseMirror").textContent += "我补一句";
+  });
+  assert.equal(await drafting(fresh, left), true, "changed since");
+  const filed = await composer({ draft: EARLIER, secure: true });
+  await withFile(filed);
+  assert.equal(await drafting(filed, await found(filed)), true);
+  await Promise.all([fresh, filed].map((page) => page.close()));
+});
+
+// #729 review P1-03: words he types while the fingerprint is made are his.
+// The box is looked at again, after, and nothing is emptied.
+test("words typed while the fingerprint is made keep the box as it is", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const prints = await printsOf(fresh, [EARLIER]);
+  await fresh.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      document.querySelector(".ProseMirror").textContent += "我补一句";
+      return digest;
+    };
+  });
+  assert.deepEqual(await open(fresh, NOW, prints), {
+    ok: false,
+    reason: "draft",
+    pressed: false,
+  });
+  assert.equal(
+    await fresh.evaluate(
+      () => document.querySelector(".ProseMirror").textContent,
+    ),
+    `${EARLIER}我补一句`,
+  );
+  assert.equal(await fresh.evaluate(() => window.sent), undefined);
+  await fresh.close();
+});
+
+// #729 review round 3: the box drawn anew while the fingerprint is made,
+// his words in the new one, focused. Neither is touched, nothing is sent,
+// and a page asked then holds a draft.
+test("a box drawn anew while the fingerprint is made is left as it is", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  const prints = await printsOf(fresh, [EARLIER]);
+  await fresh.evaluate(() => {
+    const subtle = crypto.subtle;
+    const made = subtle.digest.bind(subtle);
+    subtle.digest = async (...args) => {
+      const digest = await made(...args);
+      const old = document.querySelector(".ProseMirror");
+      const drawn = old.cloneNode(false);
+      drawn.textContent = old.textContent + "我补一句";
+      old.replaceWith(drawn);
+      drawn.focus();
+      window.drawn = drawn;
+      window.old = old;
+      return digest;
+    };
+  });
+  const said = await open(fresh, NOW, prints);
+  assert.equal(said.ok, false);
+  assert.equal(said.pressed, false);
+  assert.equal(
+    await fresh.evaluate(() => window.drawn.textContent),
+    `${EARLIER}我补一句`,
+  );
+  assert.equal(await fresh.evaluate(() => window.sent), undefined);
+  // `still` holds to the box on the page: the old one, words and all, is not.
+  assert.equal(
+    await fresh.evaluate(
+      (left) => {
+        document.querySelector(".ProseMirror").textContent =
+          window.old.textContent;
+        return PostPanePage.drafting(document, [], left);
+      },
+      EARLIER.replace(/\s/g, ""),
+    ),
+    false,
+    "the box now on the page, holding just them, is not a draft",
+  );
+  await fresh.close();
+});
+
+// In a conversation the rule is as it was (#669): PostPane's words there are
+// known by what it put in, and an earlier opening's are not among them.
+test("in a conversation, an earlier opening's words are still taken for a draft", async () => {
+  const fresh = await composer({ draft: EARLIER, secure: true });
+  assert.equal(
+    (await send(fresh, "【驿窗送审 h1~send2】\n续审")).reason,
+    "draft",
+  );
+  assert.equal(
+    await fresh.evaluate(
+      () => document.querySelector(".ProseMirror").textContent,
+    ),
+    EARLIER,
+  );
+  await fresh.close();
+});
+
 // #429: chatgpt.com turns one paste of between 8000 and 10000 characters into
 // an attachment (2026-11-19: 8000 stayed text, 10000 became 「粘贴的文本.txt」).
 // The page then shows no prompt bubble and the words are not on it, so the
@@ -180,9 +389,17 @@ const composer = async ({
   draft = "",
   keep = 1,
   alter = false,
+  secure = false,
 } = {}) => {
   const fresh = await browser.newPage();
-  await fresh.setContent(fixture);
+  if (secure) {
+    // At chatgpt.com, as the page is: a secure page, which has
+    // `crypto.subtle` for fingerprints (#728); about:blank does not.
+    await fresh.route("https://chatgpt.com/**", (route) =>
+      route.fulfill({ contentType: "text/html", body: fixture }),
+    );
+    await fresh.goto("https://chatgpt.com/");
+  } else await fresh.setContent(fixture);
   await fresh.addScriptTag({ path: script });
   await fresh.evaluate(
     ({ limit, attachFrom, leftover, draft, keep, alter }) => {
@@ -234,6 +451,30 @@ const send = (page, text, own) =>
     ([text, own]) =>
       PostPanePage.submit(document, text, Infinity, () => true, own),
     [text, own],
+  );
+/** A file waiting beside the box, as page.js knows one (#669). */
+const withFile = (page) =>
+  page.evaluate(() =>
+    document
+      .querySelector("form")
+      .insertAdjacentHTML(
+        "afterbegin",
+        "<div data-composer-attachments><div></div></div>",
+      ),
+  );
+/** `submit` as an opening asks it, on a new chat's page with the
+ * fingerprints of earlier openings' words (#728). */
+const open = (page, text, prints) =>
+  page.evaluate(
+    ([text, prints]) =>
+      PostPanePage.submit(document, text, Infinity, () => true, [], prints),
+    [text, prints],
+  );
+/** The fingerprints page.js makes of `texts`. */
+const printsOf = (page, texts) =>
+  page.evaluate(
+    (texts) => Promise.all(texts.map((text) => PostPanePage.print(text))),
+    texts,
   );
 const attachments = (page) =>
   page.evaluate(() => document.querySelectorAll(".attachment").length);
