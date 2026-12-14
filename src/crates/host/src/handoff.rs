@@ -1018,10 +1018,10 @@ impl Desk {
             // its answer, if one comes, cannot pass (L3 P1-10). The caller
             // hears it now, so no notice besides.
             Err(SendFailed::Unsure(error)) => {
-                self.change(|book| {
-                    book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
-                });
-                return Err(guard::sent_unknown(&error));
+                if !self.confirmed_at_timeout(&handoff.id, &request, sent, now) {
+                    return Err(guard::sent_unknown(&error));
+                }
+                None
             }
         };
         self.went_in(&request, now, asked_id.as_deref());
@@ -1069,21 +1069,7 @@ impl Desk {
                     .open(&sent, project, &title, &request)
                     .map(|(conversation, asked_id)| (conversation, asked_id, false)),
             };
-            self.change(|book| match &opened {
-                Ok((conversation, asked_id, unsure)) => {
-                    let at = now();
-                    let bound = book.opened(id, conversation, at);
-                    let kept = book.asked_as(id, asked_id.as_deref());
-                    let settled = if *unsure {
-                        book.opened_unsure(id, &guard::send_unconfirmed(), at)
-                    } else {
-                        book.confirm_pending(id, &request)
-                    };
-                    settled | bound | kept
-                }
-                Err(error) => book.failed(id, error, now()),
-            });
-            opened.map(|(conversation, ..)| conversation)
+            self.finish_open(id, &request, opened, now())
         };
         if let Ok(conversation) = &opened {
             self.caught_up(conversation);
@@ -1211,26 +1197,7 @@ impl Desk {
                 self.went_in(request, now, message["promptId"].as_str())
             }
             (Some("opened"), _) if message["ok"] == true => {
-                // Only a try that already gave up waiting: a waited-for
-                // answer binds through `open`.
-                let request = message["requestId"].as_str().unwrap_or("");
-                let id = request.rsplit_once('~').map_or("", |(id, _)| id);
-                let gave_up = self
-                    .lock()
-                    .get(id)
-                    .is_some_and(|h| h.status == Status::Failed);
-                let asked_id = message["promptId"].as_str();
-                let bound = gave_up
-                    && self.change(|book| {
-                        book.opened_late(request, conversation, now) && {
-                            book.asked_as(id, asked_id);
-                            true
-                        }
-                    });
-                if bound {
-                    self.caught_up(conversation);
-                }
-                bound
+                self.heard_opened(message, conversation, now)
             }
             (Some("reread"), _) => self.heard_reread(message, now),
             (Some("found"), _) => self.heard_found(message, now),
@@ -1891,10 +1858,11 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         .unwrap_or(false);
     let gate = held::relay_gate(paused);
     answer["message"] = json!(if answer["status"] == "repeated" {
-        l10n::text(
-            "这段内容刚才已经送到 ChatGPT，还没回信，没有再送一次；回信会出现在驿窗侧栏。",
-            "These words already reached ChatGPT and await an answer; they were not sent again. The answer shows in PostPane's sidebar.",
-        )
+        let confirmed = answer["handoffId"].as_str().is_some_and(|id| {
+            app.try_state::<Desk>()
+                .is_some_and(|desk| desk.lock().get(id).is_some_and(|h| !h.unsure()))
+        });
+        guard::repeated(confirmed)
     } else if answer["status"] == "sent" {
         format!(
             "{}{gate}",

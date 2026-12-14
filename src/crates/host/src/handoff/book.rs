@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 mod asked;
 #[path = "answers/book_cut.rs"]
 mod cut;
+#[path = "back/book_delivery.rs"]
+mod delivery;
 #[path = "back/book_held.rs"]
 mod held;
 #[path = "back/book_idle.rs"]
@@ -979,83 +981,6 @@ impl Book {
             return false;
         };
         handoff.queued_at = Some(now);
-        true
-    }
-    /// How the words back left under `prompt` stand with the plugin now
-    /// (#257), taken or started. Queued words taken: the wait for Claude's
-    /// changes begins then, not when they were queued. Whether it changed.
-    pub fn delivery(&mut self, id: &str, prompt: &str, delivery: Delivery, now: i64) -> bool {
-        let Some(handoff) = self.get_mut(id) else {
-            return false;
-        };
-        let Some(step) = handoff
-            .steps
-            .iter_mut()
-            .rev()
-            .find(|step| step.prompt.as_deref() == Some(prompt))
-            .filter(|step| step.delivery != Some(delivery))
-        else {
-            return false;
-        };
-        step.delivery = Some(delivery);
-        if handoff.queued_at.take().is_some() {
-            handoff.phase_at = now;
-        }
-        handoff.updated_at = now;
-        true
-    }
-    /// The plugin gave up the words back left under `prompt` (#257): they
-    /// never reached Claude. While they were the newest, the person has the
-    /// handoff at once (`reason` says why): an answer waits again to go
-    /// back, and the auto round trip stops.
-    pub fn undelivered(
-        &mut self,
-        id: &str,
-        prompt: &str,
-        delivery: Delivery,
-        reason: &str,
-        now: i64,
-    ) -> bool {
-        let Some(handoff) = self.get_mut(id) else {
-            return false;
-        };
-        let newest = handoff
-            .steps
-            .iter()
-            .rposition(|step| matches!(step.kind, StepKind::Back | StepKind::Again));
-        let Some(at) = handoff
-            .steps
-            .iter()
-            .rposition(|step| step.prompt.as_deref() == Some(prompt))
-            .filter(|at| handoff.steps[*at].delivery != Some(delivery))
-        else {
-            return false;
-        };
-        let step = &mut handoff.steps[at];
-        step.delivery = Some(delivery);
-        let back = step.kind == StepKind::Back;
-        handoff.updated_at = now;
-        if newest != Some(at) {
-            return true;
-        }
-        // Ended with them on their way (#316): it says they never arrived.
-        if !handoff.live() {
-            handoff
-                .steps
-                .push(Step::new(now, StepKind::Fail, Some(reason)).by_auto());
-            return true;
-        }
-        handoff.queued_at = None;
-        if back && handoff.phase == Phase::Returned {
-            handoff.enter(Phase::Replied, now);
-        }
-        if !self.stop(id, reason, true, now) {
-            if let Some(handoff) = self.live_mut(id) {
-                handoff
-                    .steps
-                    .push(Step::new(now, StepKind::Fail, Some(reason)));
-            }
-        }
         true
     }
     /// The person spoke up since words last went back to Claude, which
