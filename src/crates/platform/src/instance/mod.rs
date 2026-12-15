@@ -108,7 +108,17 @@ pub fn claim_collector(
 
 pub struct InstanceLock {
     path: PathBuf,
-    _file: File,
+    file: File,
+}
+
+impl Drop for InstanceLock {
+    /// Closing the file alone does not let go while a child process that
+    /// another thread is starting still has a copy of it: a copy lives until
+    /// the child runs its program, and the lock lasts as long as any copy is
+    /// open. Unlocking lets go at once, whoever else has the file.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// The lock of the copy that runs, and the endpoint where a second launch
@@ -180,7 +190,7 @@ pub fn claim(path: &Path, executable: Option<&Path>) -> Claim {
     }
     Claim::Acquired(InstanceLock {
         path: path.to_owned(),
-        _file: file,
+        file,
     })
 }
 
@@ -248,6 +258,25 @@ mod tests {
             Some(next.as_path()),
             "the new holder replaces the old name"
         );
+    }
+
+    #[test]
+    fn letting_go_frees_the_lock_while_a_starting_child_still_has_the_file() {
+        // A child that another thread is starting keeps a copy of every open
+        // file until it runs its program, and the lock lasts while any copy
+        // is open. The copy here stands in for that child.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data/instance.lock");
+        let Claim::Acquired(lock) = claim(&path, None) else {
+            panic!("the first claim takes the lock");
+        };
+        let starting_child = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(
+            matches!(claim(&path, None), Claim::Acquired(_)),
+            "the lock is free as soon as its holder lets go"
+        );
+        drop(starting_child);
     }
 
     #[test]
