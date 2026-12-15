@@ -1511,3 +1511,106 @@ test("recovery 734: a composer redrawn after paste submits the current opening e
     await page.close();
   }
 });
+
+// A saved opening is not by itself evidence of delivery. Use a fresh
+// home document, a real extension click and a reply to the opening.
+test("recovery 734: a home restore needs the exact answered opening, with no interaction", async () => {
+  const home = "https://chatgpt.com/";
+  const text = "opening check 74";
+  const base = fixture.replace(/<main[^>]*>[\s\S]*?<\/main>/, "<main></main>");
+  const opened = conversation(740);
+  const tabs = [];
+  try {
+    served.set(
+      home,
+      base.replace(
+        "</body>",
+        `<script>
+      slot.addEventListener("click", () => history.pushState({}, "", "/c/${opened}"));
+    </script></body>`,
+      ),
+    );
+    const ack = await worker.evaluate(
+      (text) => open(text, undefined, "check-example"),
+      text,
+    );
+    assert.equal(ack.ok, true);
+    assert.equal(ack.promptId, "p9");
+    const sent = await pageAt(opened);
+    tabs.push(sent);
+    const proof = () =>
+      worker.evaluate(
+        async () =>
+          (await chrome.storage.local.get("answeredHomes")).answeredHomes ?? [],
+      );
+    const restore = async (words, extra = "") => {
+      const page = await context.newPage();
+      tabs.push(page);
+      served.set(
+        home,
+        base.replace(
+          "</body>",
+          `<script>
+        box.textContent = ${JSON.stringify(words)};
+        ${extra}
+        window.clicks = 0;
+        slot.addEventListener("click", () => window.clicks++);
+      </script></body>`,
+        ),
+      );
+      await page.goto(home);
+      return page;
+    };
+    const pending = await restore(text);
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(await pending.locator(".ProseMirror").textContent(), text);
+    assert.deepEqual(await proof(), []);
+    await sent.evaluate(() => {
+      document
+        .querySelector("main")
+        .insertAdjacentHTML(
+          "beforeend",
+          '<div data-chatgpt-search-unit-key="x:10:assistant" data-chatgpt-search-message-ids="m10"><p data-d-component="text">received</p></div>',
+        );
+      document.getElementById("slot").type = "submit";
+      document.getElementById("slot").setAttribute("aria-label", "发送");
+    });
+    for (let n = 0; n < 35 && !(await proof()).length; n++)
+      await new Promise((r) => setTimeout(r, 100));
+    const kept = await proof();
+    assert.equal(kept.length, 1);
+    assert.ok(!JSON.stringify(kept).includes(text));
+    const exact = await restore(text);
+    await exact.waitForFunction(
+      () => document.querySelector(".ProseMirror").textContent === "",
+      null,
+      { timeout: 4000 },
+    );
+    assert.equal(await exact.evaluate(() => window.clicks), 0);
+    const touched = await restore(text);
+    await touched.keyboard.press("ArrowLeft");
+    const other = await restore(text + " ");
+    const file = await restore(
+      text,
+      'box.before(Object.assign(document.createElement("div"),{innerHTML:"<div data-composer-attachments><div></div></div>"}));',
+    );
+    const edited = await restore(
+      text,
+      'setTimeout(()=>box.textContent+="!",100);',
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    for (const [p, w] of [
+      [pending, text],
+      [touched, text],
+      [other, text + " "],
+      [file, text],
+      [edited, text + "!"],
+    ]) {
+      assert.equal(await p.locator(".ProseMirror").textContent(), w);
+      assert.equal(await p.evaluate(() => window.clicks), 0);
+    }
+  } finally {
+    served.delete(home);
+    for (const p of tabs) await p.close();
+  }
+});
