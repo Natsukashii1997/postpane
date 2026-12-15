@@ -20,30 +20,6 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium
-      - name: 对照后台与带窗口的真实浏览器，保留默认定时器
-        run: |
-          for mode in headless window awake; do
-            if [ "$mode" = awake ]; then
-              # Only on this disposable runner, without changing any Playwright time limits.
-              defaults write -g NSAppSleepDisabled -bool true
-            fi
-            MODE=$mode node --input-type=module <<'JS'
-          import { chromium } from "@playwright/test";
-          import { resolve } from 'node:path';
-          const ext=resolve('src/apps/chrome-extension');
-          const context=await chromium.launchPersistentContext('',{
-            channel:'chromium',
-            headless:process.env.MODE!=='window',
-            args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--host-resolver-rules=MAP * 127.0.0.1','--no-proxy-server']
-          });
-          const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-          const sample=async()=>{
-            const start=Date.now();
-            return Promise.all([100,500,2000].map(ms=>new Promise(ok=>setTimeout(()=>ok([ms,Date.now()-start]),ms))));
-          };
-          const page=await context.newPage();
-          await page.bringToFront();
-          console.log(process.env.MODE,JSON.stringify(await Promise.all([worker.evaluate(sample),page.evaluate(sample),sample()])));
-          await context.close();
-          JS
-          done
+      - name: 托管 Intel Mac 单独核对全套 Chrome 插件
+        timeout-minutes: 10
+        run: pnpm run test:extension

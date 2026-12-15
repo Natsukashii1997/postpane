@@ -26,6 +26,14 @@ import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// Hosted Intel Macs throttle the headless extension worker: even a 500ms
+// timer took 10.5s (#746). Use a real window on that disposable host only.
+// The tabs under test can still be inactive, discarded, or unresponsive.
+const headless = !(
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.RUNNER_OS === "macOS" &&
+  process.env.RUNNER_ARCH === "X64"
+);
 const extension = fileURLToPath(new URL("..", import.meta.url));
 // The fixture, with what chatgpt.com does and its stand-in composer leaves
 // out: a paste goes into the box, and words sent show as a new prompt. A
@@ -145,6 +153,7 @@ before(async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   context = await chromium.launchPersistentContext(join(scratch, "profile"), {
     channel: "chromium",
+    headless,
     args: [
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,
@@ -1019,6 +1028,7 @@ test("the toolbar button with a native host that tells the list: 正常, then gr
     );
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium",
+      headless,
       args: [
         `--disable-extensions-except=${extension}`,
         `--load-extension=${extension}`,
