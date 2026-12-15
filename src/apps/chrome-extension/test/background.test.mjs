@@ -5574,6 +5574,8 @@ test("relay recovery: watched cache failure cannot swallow a proven opening", as
 });
 
 async function stuckTab({
+  missingComposer = false,
+  leaveAfter = null,
   other = false,
   focused = false,
   growing = false,
@@ -5614,6 +5616,8 @@ async function stuckTab({
       );
   const original = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (id, msg) => {
+    if (missingComposer && msg.op === "reload")
+      return { reload: false, why: "writing" };
     if (!["reread", "rereadSame"].includes(msg.op)) return original(id, msg);
     reads.push(id);
     if (id === 5) {
@@ -5628,11 +5632,14 @@ async function stuckTab({
       told: false,
       loaded: true,
       promptId,
+      ...(missingComposer && { missing: ["composer"], away: true }),
       progress: { id: M(10), chars: growing ? reads.length : 50 },
     };
   };
   for (let i = 0; i < 7; i++) {
     clock.now += 120000;
+    if (i === leaveAfter)
+      chrome.windows.get = async () => ({ focused: false, state: "normal" });
     await listeners.port({ type: "reread", conversation });
     if (readsOf(posted).at(-1)?.outcome === "told") break;
   }
@@ -5786,4 +5793,23 @@ test("relay recovery: restarting after the first removal write fails cannot recl
     });
     assert.deepEqual([...submits[0].own], [], fault);
   }
+});
+
+test("recovery 734: a skipped redraw does not use the next safe opportunity", async () => {
+  const r = await stuckTab({ focused: true, leaveAfter: 6 });
+  assert.deepEqual(r.results, [...Array(6).fill("streaming"), "told"]);
+  assert.deepEqual(r.fronted, [2, 5]);
+  assert.deepEqual(r.reloaded, []);
+});
+
+test("recovery 734: a missing composer while writing cannot block a read-only recovery", async () => {
+  const one = await stuckTab({ missingComposer: true });
+  assert.equal(one.results.at(-1), "told");
+  assert.deepEqual(one.fronted, [2, 5]);
+  assert.deepEqual(one.reloaded, []);
+  const other = await stuckTab({ other: true, missingComposer: true });
+  assert.deepEqual(other.results, ["told"]);
+  assert.deepEqual(other.reads, [2, 5]);
+  assert.deepEqual(other.fronted, []);
+  assert.deepEqual(other.reloaded, []);
 });
