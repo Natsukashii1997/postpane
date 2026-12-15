@@ -1,7 +1,7 @@
 # 合并执行器只合 GitHub 检查非空、没有失败或还在跑的版本（agent-kit《工程流程》第 5 节），
 # 所以 check 不加 paths 过滤、不加跳过条件。
 # main 的分支保护要求的检查名是下面的 job 名 `check`，改名要同步改分支保护。
-# 驿窗只在 macOS 上跑（AppKit、刘海、launchd），所以用 macOS 机器；公开仓库不计费。
+# 先用 Linux 拦住可移植检查的错误。通过后在标准 Mac 上照旧跑全套，公开仓库不计费。
 # 第三方 action 一律钉完整提交号（标签会被改指向），注释里写对应的标签。
 name: ci
 on:
@@ -11,17 +11,44 @@ on:
 permissions:
   contents: read # 只读：PR 里的代码在这里跑，不给写权限
 concurrency:
-  group: ci-${{ github.ref }}
+  # 旧版本的重跑不能挤掉新提交。初次检查仍按 ref 合并排队。
+  group: ci-${{ github.ref }}-${{ github.run_attempt == '1' && 'push' || github.run_id }}
   cancel-in-progress: true
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --test tests/ci-runners.test.mjs
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run format:check
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - run: pnpm run test:plugins
+      - run: pnpm run test:host
+
   check:
-    runs-on: macos-latest
+    needs: preflight
+    if: ${{ always() }}
+    # 预检没过也要明确报错，不能让必需的 check 被跳过。ARM 容量紧张，先选 Intel。
+    runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-15-intel' || 'macos-latest') }}
     timeout-minutes: 90
     env:
       # .cargo/config.toml 把编译中间产物放到 ~/.cargo/build/postpane，好让本机各工作目录共用（#691）。
       # CI 只有一份代码，放回 target/ 里，rust-cache 才照旧缓存并清理它。
       CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
     steps:
+      - if: ${{ needs.preflight.result != 'success' }}
+        run: exit 1
+      - run: test "$(uname -s)" = Darwin
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0

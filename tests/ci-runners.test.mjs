@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const workflow = (name) =>
+  readFileSync(
+    new URL(`../.github/workflows/${name}.yml`, import.meta.url),
+    "utf8",
+  );
+const ci = workflow("ci");
+const [early, mac] = ci.split("\n  check:\n");
+
+test("Linux checks early, check still requires the complete macOS suite", () => {
+  assert.match(early, /preflight:\s+runs-on: ubuntu-latest/);
+  for (const command of [
+    "pnpm install --frozen-lockfile",
+    "pnpm run typecheck",
+    "pnpm run build",
+    "pnpm run test:plugins",
+    "pnpm run test:host",
+  ]) {
+    assert.ok(early.includes(`- run: ${command}\n`), command);
+  }
+  assert.match(mac, /needs: preflight\s+if: \$\{\{ always\(\) \}\}/);
+  assert.match(mac, /needs\.preflight\.result != 'success' && 'ubuntu-latest'/);
+  assert.match(
+    mac,
+    /if: .*needs\.preflight\.result != 'success'.*\n +run: exit 1/,
+  );
+  assert.match(
+    mac,
+    /github\.run_attempt == '1' && 'macos-15-intel' \|\| 'macos-latest'/,
+  );
+  assert.match(mac, /node \.agent-kit\/git-hooks\/check-rules\.mjs \./);
+  for (const command of [
+    "bash scripts/setup-worktree.sh",
+    "pnpm exec playwright install chromium",
+    "node --test tests/*.test.mjs",
+    "pnpm run check",
+    "pnpm test",
+  ]) {
+    assert.ok(mac.includes(`- run: ${command}\n`), command);
+  }
+  assert.doesNotMatch(
+    ci,
+    /continue-on-error|paths-ignore|actions: write|\b(?:large|xlarge)\b/,
+  );
+  assert.match(ci, /permissions:\s+contents: read/);
+});
+
+const capacity = [
+  {
+    annotation_level: "failure",
+    message:
+      "The job was not acquired by Runner of type hosted even after multiple attempts",
+  },
+  {
+    annotation_level: "notice",
+    message:
+      "Due to capacity constraints, jobs targeting macOS Intel runners may experience longer queue times.",
+  },
+];
+
+const run = {
+  id: 23,
+  run_attempt: 1,
+  status: "completed",
+  conclusion: "failure",
+  event: "push",
+  head_branch: "main",
+  head_sha: "a".repeat(40),
+  path: ".github/workflows/ci.yml",
+  head_repository: { full_name: "Natsukashii1997/postpane" },
+};
+const common = {
+  run_id: run.id,
+  run_attempt: 1,
+  head_sha: run.head_sha,
+  status: "completed",
+};
+const linux = { ...common, id: 41, name: "preflight", conclusion: "success" };
+const macJob = {
+  ...common,
+  id: 42,
+  name: "check",
+  conclusion: "cancelled",
+  labels: ["macos-15-intel"],
+  runner_id: 0,
+  runner_name: "",
+  steps: [],
+};
+
+test("only a recorded capacity failure with no Mac and no steps qualifies", async () => {
+  const { unassigned } = await import("../scripts/ci-capacity.mjs");
+  assert.equal(unassigned(macJob, capacity), true);
+  assert.equal(
+    unassigned({ ...macJob, labels: ["macos-latest"] }, capacity),
+    true,
+  );
+  for (const change of [
+    { runner_id: 71 },
+    { runner_name: "hosted" },
+    { steps: [{ conclusion: "failure" }] },
+    { steps: null },
+    { labels: ["ubuntu-latest"] },
+    { labels: ["macos-large"] },
+    { status: "queued" },
+    { conclusion: "failure" },
+    { name: "other" },
+  ])
+    assert.equal(unassigned({ ...macJob, ...change }, capacity), false);
+  for (const messages of [
+    [],
+    capacity.slice(0, 1),
+    capacity.slice(1),
+    [{ message: "cancelled by user" }],
+  ]) {
+    assert.equal(unassigned(macJob, messages), false);
+  }
+});
+
+const { full_name: repo } = run.head_repository;
+const pr = {
+  ...run,
+  event: "pull_request",
+  head_branch: "topic",
+  pull_requests: [{ number: 53 }],
+};
+const current = {
+  state: "open",
+  head: { ref: "topic", sha: run.head_sha, repo: run.head_repository },
+  base: { ref: "main", repo: run.head_repository },
+};
+const jobList = { total_count: 2, jobs: [linux, macJob] };
+
+function api({
+  first = run,
+  jobs = jobList,
+  notes = capacity,
+  pull = current,
+  main = run.head_sha,
+  final = first,
+} = {}) {
+  let reads = 0;
+  return async (path) => {
+    switch (path) {
+      case "actions/runs/23":
+        return reads++ === 0 ? first : final;
+      case "actions/runs/23/attempts/1/jobs":
+        return jobs;
+      case "check-runs/42/annotations":
+        return notes;
+      case "pulls/53":
+        return pull;
+      case "git/ref/heads/main":
+        return { object: { sha: main } };
+      default:
+        throw Error("unexpected API path: " + path);
+    }
+  };
+}
+
+test("one capacity retry is eligible for the latest main commit and the current same-repo PR only", async () => {
+  const { mayRetry } = await import("../scripts/ci-capacity.mjs");
+  assert.equal(await mayRetry(run.id, api()), true);
+  assert.equal(await mayRetry(run.id, api({ first: pr })), true);
+  for (const fields of [
+    { conclusion: "cancelled" },
+    { status: "in_progress" },
+    { run_attempt: 2 },
+    { id: 45 },
+    { head_repository: { full_name: repo + "-fork" } },
+    { head_branch: "other" },
+    { event: "workflow_dispatch" },
+    { path: ".github/workflows/other.yml" },
+    { event: "pull_request", pull_requests: [] },
+    { head_sha: "" },
+  ])
+    assert.equal(
+      await mayRetry(run.id, api({ first: { ...run, ...fields } })),
+      false,
+    );
+  assert.equal(await mayRetry(run.id, api({ main: "c".repeat(40) })), false);
+  for (const fields of [
+    { state: "closed" },
+    { head: { ...current.head, sha: "new" } },
+    { head: { ...current.head, ref: "other" } },
+    { base: { ...current.base, ref: "other" } },
+  ])
+    assert.equal(
+      await mayRetry(
+        run.id,
+        api({ first: pr, pull: { ...current, ...fields } }),
+      ),
+      false,
+    );
+});
+
+test("no retry on real failures, stale evidence, partial results or another retry in flight", async () => {
+  const { mayRetry } = await import("../scripts/ci-capacity.mjs");
+  for (const input of [
+    { notes: [] },
+    { jobs: { ...jobList, total_count: 3 } },
+    {
+      jobs: { ...jobList, jobs: [{ ...linux, conclusion: "failure" }, macJob] },
+    },
+    { jobs: { ...jobList, jobs: [linux, { ...macJob, head_sha: "old" }] } },
+    {
+      jobs: {
+        ...jobList,
+        jobs: [linux, { ...macJob, steps: [{ conclusion: "failure" }] }],
+      },
+    },
+    { jobs: { ...jobList, jobs: [linux, { ...macJob, run_attempt: 2 }] } },
+    { final: { ...run, run_attempt: 2 } },
+    { final: { ...run, status: "queued" } },
+  ])
+    assert.equal(await mayRetry(run.id, api(input)), false);
+  await assert.rejects(
+    mayRetry(run.id, async () => {
+      throw Error("offline");
+    }),
+    /offline/,
+  );
+});
