@@ -55,3 +55,50 @@ mod tests {
         );
     }
 }
+
+// Keep the storage boundary injectable for an isolated transcript.
+fn began_in(home: &std::path::Path, thread: &str, step: &super::Step) -> bool {
+    turns::began_with(home, thread, step.text.as_deref().unwrap_or_default())
+}
+
+#[test]
+fn recovery_734_confirm_the_whole_queued_letter_not_the_display_excerpt() {
+    use super::StepKind;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let day = temp.path().join("sessions/2026/11/09");
+    std::fs::create_dir_all(&day).unwrap();
+    let thread = "01a1be3c-e125-7411-a308-4169ce8921a9";
+    let path = day.join(format!("rollout-2026-11-09T10-57-03-{thread}.jsonl"));
+    let began = |text: &str, trigger: &str, step: &super::Step| {
+        let started = json!({"timestamp":"2026-11-09T03:16:31.592Z","type":"event_msg","payload":{
+            "type":"task_started","turn_attribution":{"turn_trigger":trigger}}});
+        let said = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":text}]}});
+        std::fs::write(&path, format!("{started}\n{said}\n")).unwrap();
+        began_in(temp.path(), thread, step)
+    };
+    let mut book = Book::default();
+    let id = book.begin(thread, None, "t", None, "ask", 1).id;
+    book.set_doer(&id, "codex");
+    assert!(book.opened(&id, "c", 2));
+    let prefix = "审".repeat(600);
+    let full = format!("{prefix}请检查附件");
+    assert!(book.returned(&id, StepKind::Back, &full, "h12-b1", true, 3));
+    let mut step = book.get(&id).unwrap().steps.last().unwrap().clone();
+    assert_ne!(step.text.as_deref(), Some(full.as_str()));
+    assert!(began(&full, "queue", &step));
+    assert!(began(
+        &format!("[Agent HUD · 来自驿窗]\n\n{full}"),
+        "queue",
+        &step
+    ));
+    assert!(!began(&format!("{prefix}…另一封"), "queue", &step));
+    assert!(!began(&full, "composer", &step));
+    assert!(!began(&format!("引用：{full}"), "queue", &step));
+    step.at = i64::MAX;
+    assert!(!began(&full, "queue", &step));
+    step.at = 3;
+    step.key = None;
+    assert!(!began(&full, "queue", &step));
+}
