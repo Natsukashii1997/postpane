@@ -361,13 +361,90 @@
   async function print(text) {
     const held = bare(text ?? "");
     if (!held) return null;
+    return exactPrint(held);
+  }
+
+  async function exactPrint(text) {
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(held),
+      new TextEncoder().encode(text),
     );
     return [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");
+  }
+
+  // Only plain text, or a paragraph per line, exactly as sent. No
+  // trimming or collapsing spaces. Preserve rich drafts and file tiles.
+  function homeText(box) {
+    const plain = (node) =>
+      [...node.childNodes].every((c) => c.nodeType === Node.TEXT_NODE);
+    if (plain(box)) return box.textContent;
+    const lines = [...box.childNodes];
+    return lines.every((n) => n.nodeName === "P" && plain(n))
+      ? lines.map((n) => n.textContent).join("\n")
+      : null;
+  }
+
+  function exactOpening(doc, text) {
+    const node = newestPrompt(doc)?.node;
+    const bubble = node?.matches(SEL.user)
+      ? node
+      : node?.querySelector(SEL.user);
+    return !!bubble && homeText(bubble) === text;
+  }
+
+  async function restoreHome(doc, list, untouched) {
+    const box = await waitFor(
+      () => {
+        if (!untouched()) return true;
+        const next = doc.querySelector(SEL.composer);
+        return next?.textContent && next;
+      },
+      10000,
+      doc,
+    );
+    if (!untouched() || !box || box === true) return;
+    const text = homeText(box);
+    if (!text || text.length < 12) return;
+    const current = () =>
+      untouched() &&
+      box.isConnected &&
+      doc.querySelectorAll(SEL.composer).length === 1 &&
+      doc.querySelector(SEL.composer) === box &&
+      (doc.activeElement === doc.body || doc.activeElement === box) &&
+      !hasPrompt(doc) &&
+      !lastReply(doc) &&
+      !streaming(doc) &&
+      !doc.querySelector(SEL.files) &&
+      homeText(box) === text;
+    if (!current()) return;
+    const hash = await exactPrint(text);
+    const proven = () =>
+      list.some(
+        (v) =>
+          v?.hash === hash &&
+          Number.isSafeInteger(v.at) &&
+          v.at < performance.timeOrigin &&
+          v.at <= Date.now() &&
+          Date.now() - v.at < 86400000,
+      );
+    if (!current() || !proven()) return;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (!current() || !proven()) return;
+    box.focus({ preventScroll: true });
+    if (!current() || doc.activeElement !== box) return;
+    const selection = doc.getSelection();
+    selection.selectAllChildren(box);
+    if (
+      !current() ||
+      !proven() ||
+      doc.activeElement !== box ||
+      !box.contains(selection.anchorNode) ||
+      !box.contains(selection.focusNode)
+    )
+      return;
+    doc.execCommand("delete", false);
   }
 
   /** Whether all a new chat's box holds is, spaces aside, the very words
@@ -1206,6 +1283,8 @@
     holdsOwn,
     print,
     leftBefore,
+    restoreHome,
+    exactOpening,
     reveal,
     behind,
     markdown,

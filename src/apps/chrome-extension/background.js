@@ -331,12 +331,20 @@ async function open(text, project, request) {
   );
   if (!tab) return { ok: false, reason: "timeout", pressed: false };
   opening.set(tab.id, true);
+  if (text?.length >= 12) {
+    homes.set(tab.id, {
+      expected: exactPrint(text).catch(() => null),
+      at: Date.now(),
+    });
+    while (homes.size > PRINTS_MOST) homes.delete(homes.keys().next().value);
+  }
   await group(tab.id);
   let result = { ok: false };
   try {
     return (result = await openIn(tab, text, CHECK.test(request ?? "")));
   } finally {
     opening.delete(tab.id);
+    if (!result.ok) homes.delete(tab.id);
     // Whose it is: a handoff whose opening failed knows no conversation, and
     // its tab is closed by this once it ended (#542 review P1-01); a
     // conversation only when the words may have gone into it, and it shows
@@ -405,6 +413,18 @@ async function openIn(tab, text, whole = false) {
   // The prompt's id ties its answer to it (#410); a new conversation's
   // page may only show it once it has its address.
   const promptId = result.promptId ?? state.promptId ?? null;
+  const home = homes.get(tab.id);
+  if (
+    home &&
+    result.ok &&
+    state.exact === true &&
+    promptId &&
+    state.promptId === promptId
+  ) {
+    home.promptId = promptId;
+    home.conversation = page.conversation;
+    saveAnswered(tab.id).catch(() => {});
+  } else homes.delete(tab.id);
   return {
     ok: true,
     conversation: page.conversation,
@@ -823,13 +843,43 @@ async function keepPrint(text) {
 async function print(text) {
   const held = (text ?? "").replace(/\s/g, "");
   if (!held) return null;
+  return exactPrint(held);
+}
+async function exactPrint(text) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(held),
+    new TextEncoder().encode(text),
   );
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+// The opening and its first reply can arrive in either order. The older
+// pre-submit fingerprints never authorize an edit in a person's new tab.
+const homes = new Map();
+const answered = cachedList(
+  async () =>
+    (await chrome.storage.local.get("answeredHomes")).answeredHomes ?? [],
+  (answeredHomes) => chrome.storage.local.set({ answeredHomes }),
+);
+async function saveAnswered(id) {
+  const h = homes.get(id);
+  if (!h?.promptId || !h.reply) return;
+  homes.delete(id);
+  const r = h.reply;
+  if (
+    h.promptId !== r.promptId ||
+    h.conversation !== r.conversation ||
+    Date.now() - h.at > 2 * 60 * 60 * 1000
+  )
+    return;
+  const hash = await h.expected;
+  if (!hash) return;
+  const at = Date.now();
+  await answered.edit((list) =>
+    [...list.filter((v) => v?.hash !== hash), { hash, at }].slice(-PRINTS_MOST),
+  );
 }
 
 /** The tab showing `conversation`: as reported, else by its address. */
@@ -2860,6 +2910,24 @@ function onPage(message, sender) {
       again(message.conversation);
       return;
     }
+    const home = homes.get(tabId);
+    if (
+      home &&
+      !home.reply &&
+      message.phase === "complete" &&
+      !message.cut &&
+      !message.reread &&
+      message.promptId &&
+      message.messageId &&
+      message.prompt &&
+      message.reply?.trim()
+    ) {
+      home.reply = {
+        conversation: message.conversation,
+        promptId: message.promptId,
+      };
+      saveAnswered(tabId).catch(() => {});
+    }
     const wait = awaiting.get(message.conversation);
     if (
       wait &&
@@ -2908,6 +2976,7 @@ async function again(conversation) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  homes.delete(tabId);
   stillStreams.delete(tabId);
   pages.delete(tabId);
   if (tabId in blank) {

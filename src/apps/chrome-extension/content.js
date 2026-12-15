@@ -419,6 +419,7 @@
     );
   function onCommand(command, _sender, reply) {
     if (command.op === "submit") {
+      globalThis.PostPaneHome?.abort();
       // Words for a conversation go into no other (#507 review P1-03): the
       // tab may show another since it was asked whether it is there. Looked
       // to here, and by page.js before each thing it does to the box. A
@@ -672,6 +673,7 @@
         conversation: shown,
         title: page.title(document),
         promptId: page.lastPromptId(document),
+        exact: page.exactOpening(document, command.text),
         ours:
           shown === command.conversation &&
           page.opened(
@@ -805,6 +807,28 @@
   globalThis.PostPaneContentStop = stop;
 
   report();
+  const home = globalThis.PostPaneHome;
+  if (home && !home.signal.aborted && !kept) {
+    const untouched = () =>
+      !stopped &&
+      !!chrome.runtime?.id &&
+      !home.signal.aborted &&
+      !way.action &&
+      !way.draft &&
+      !way.going &&
+      !way.leaving &&
+      location.href === "https://chatgpt.com/";
+    // Snapshot evidence once at arrival. A reply received later must
+    // never authorize a change to a draft already sitting on this page.
+    chrome.storage.local
+      .get("answeredHomes")
+      .then(({ answeredHomes }) => {
+        if (untouched() && Array.isArray(answeredHomes) && answeredHomes.length)
+          return page.restoreHome(document, answeredHomes, untouched);
+      })
+      .catch(() => {})
+      .finally(() => home.abort());
+  }
   // Writing already as it begins (loaded mid-answer, or put in again): no
   // change to writing is seen here, so the beginning is told now; PostPane
   // holds words back by it (#507 review round 4, P1-04).
