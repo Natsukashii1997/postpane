@@ -283,7 +283,7 @@ fn codex_left(
         .ok()??;
     let state = match receipt.state {
         DeliveryState::Waiting | DeliveryState::Queued | DeliveryState::Uncertain => {
-            if crate::handoff::book::codex_began(thread, words) {
+            if crate::handoff::book::codex_began(app, thread, id, words) {
                 "started"
             } else {
                 "waiting"

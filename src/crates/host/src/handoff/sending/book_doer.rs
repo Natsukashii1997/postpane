@@ -25,10 +25,32 @@ pub fn codex_turn(thread: &str) -> Option<(Opener, i64)> {
     turns::current_turn(&data_directory().ok()?, thread)
 }
 
-/// Whether a Codex thread began a turn with `words` (#283): words back that
-/// its queue still calls queued have started.
-pub fn codex_began(thread: &str, words: &str) -> bool {
-    data_directory().is_ok_and(|home| turns::began_with(&home, thread, words))
+/// Swipe launches carry their own code and their full words. For a letter
+/// back, the timeline only holds an excerpt. Get the original fingerprint
+/// under the desk lock, then release it before reading the transcript.
+pub fn codex_began(app: &tauri::AppHandle, thread: &str, id: &str, words: &str) -> bool {
+    use tauri::Manager;
+    let Ok(home) = data_directory() else {
+        return false;
+    };
+    if id.starts_with('L') {
+        return turns::began_with(&home, thread, words);
+    }
+    let Some(desk) = app.try_state::<crate::handoff::Desk>() else {
+        return false;
+    };
+    let step = desk
+        .lock()
+        .list
+        .iter()
+        .filter(|h| h.doer.as_deref() == Some("codex") && h.claude_session == thread)
+        .flat_map(|h| h.steps.iter().rev())
+        .find(|s| {
+            matches!(s.kind, super::StepKind::Back | super::StepKind::Again)
+                && s.prompt.as_deref() == Some(id)
+        })
+        .cloned();
+    step.is_some_and(|s| began_in(&home, thread, &s))
 }
 
 impl Book {
@@ -38,6 +60,25 @@ impl Book {
             .into_iter()
             .for_each(|h| h.doer = Some(doer.into()));
     }
+}
+
+// A pasted copy, older identical reply, or identical first 600 characters
+// cannot confirm a new delivery.
+fn began_in(home: &std::path::Path, thread: &str, step: &super::Step) -> bool {
+    let Some(expected) = step.key.as_deref() else {
+        return false;
+    };
+    turns::rollout(home, thread).is_some_and(|path| {
+        turns::turns(&path).iter().any(|t| {
+            t.trigger.as_deref() == Some("queue")
+                && t.at >= step.at
+                && t.words.as_deref().is_some_and(|text| {
+                    !text.trim().is_empty()
+                        && (super::key(text) == expected
+                            || super::key(super::unlabelled(text)) == expected)
+                })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -54,11 +95,6 @@ mod tests {
             "转回 Codex 失败两次，交还常浩"
         );
     }
-}
-
-// Keep the storage boundary injectable for an isolated transcript.
-fn began_in(home: &std::path::Path, thread: &str, step: &super::Step) -> bool {
-    turns::began_with(home, thread, step.text.as_deref().unwrap_or_default())
 }
 
 #[test]
