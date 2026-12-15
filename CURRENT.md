@@ -5,13 +5,14 @@
 ## 动效测试 CI 偶发失败修掉：减少动效时只数真正持续的动画（#714、#716，2026-12-15，Claude，会话按 #716 派单修 CI 偶发；已提交、无需发布）
 
 - 时间：开工 `2026-12-15 12:34`。来由：`motion-runtime.test.ts` 两条测试近三天在 CI 上挂了四次（run 49000731987、49077272045、49084123268 第 2 次、49105835817），每次都要重跑检查，拖慢 #722、#725、#723 的合并。
-- 根因：断言都在第三次观察（从开切回关之后，原文件第 188、206 行），不是派单里写的第一次。场景通知在挂载后 400 毫秒送到，等待小签挂满 5 秒（`TAG_NARROW_MS`）收成窄条，约在挂载后 5.4 秒；减少动效时 `global.css` 把过渡压成 0.01ms、不删掉，收窄这一下起 19 个过渡，下一帧才结束。第三个观察窗的末尾取样正在挂载后 5.4 秒前后，CI 慢时就落进这一帧。不是产品缺陷：0.01ms 是减少动效的既定做法，有测试守着。
-- 改了哪些文件：`src/packages/hud/test/motion-runtime.test.ts`（侧栏和悬停面板两处计数只数 `activeDuration > 1` 毫秒或无限循环的动画）；`docs/LESSONS.md` L-112。产品代码、小人动效未改。
-- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 636` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；`node --test src/packages/hud/test/motion-runtime.test.ts` 连跑 5 次均 `ℹ pass 4` / `ℹ fail 0`。
+- 根因：断言都在第三次观察（从开切回关之后，原文件第 188、206 行），不是派单里写的第一次。场景通知在挂载后 400 毫秒送到，等待小签挂满 5 秒（`TAG_NARROW_MS`）收成窄条，约在挂载后 5.4 秒；减少动效时 `global.css` 把过渡压成 0.01ms、不删掉，收窄这一下起一批过渡，下一帧才结束（本机诊断在收窄那一刻列出 19 个 0.01ms 过渡；CI 那 19 个没有逐个列出，全部来自收窄是高可信推断）。第三个观察窗的末尾取样正在挂载后 5.4 秒前后，CI 慢时就落进这一帧。不是产品缺陷：0.01ms 是减少动效的既定做法（`global.css` 注释写明），现有测试只锁了循环次数为 1，没有锁 0.01ms。
+- 改了哪些文件：`src/packages/hud/test/motion-runtime.test.ts`（侧栏和悬停面板两处计数只数持续超过 1 毫秒或无限循环的动画，读不出时长的也算）；`docs/LESSONS.md` L-112。产品代码、小人动效未改。
+- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 636` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；`node --test src/packages/hud/test/motion-runtime.test.ts` 连跑 5 次均 `ℹ pass 4` / `ℹ fail 0`。按审查改完后重跑：`pnpm run check` 退出 0；`pnpm test` 第一次「6 套，失败 1 套」，挂的是 Rust `instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build`（`host/src/instance.rs:141` 抢锁报被自己占着），和本 PR 无关，单独连跑 5 次全过，全量重跑「6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；正式文件连跑 3 次 `ℹ pass 4` / `ℹ fail 0`；PR 第一个提交的 GitHub 检查 `check` 通过（run 49466838645，两条测试读数 `running` 均 0，开着时 1）。
 - 验证：复现脚本把第三窗取样对准收窄那一刻：修前连跑 5 次全挂（`running: 18`，断言行对应原文件 188、206）；修后同一时刻原始计数仍 18、新判定 0，连跑 3 次全过；反证在第三窗塞 4 秒动画，挂 `running: 1`。正式文件修后连跑 5 次 `ℹ pass 4` / `ℹ fail 0`。CPU 降速 6 倍复现不出（降速同时拖慢收窄和取样）。证据：`~/Library/Application Support/postpane/evidence/716-motion-runtime/zz-repro.test.ts`。
 - 截图：无（只改测试）。
 - 发布与回读：无需发布（只改测试和文档）。
-- 与授权不一致之处、遗留问题、范围外发现：派单说失败在第一次 `watch()`，CI 日志实为第三次，已按日志纠正。#716 里另几条（Chrome 插件两条、Rust 钩子一条）不在本轮范围，#716 不关；#714 就是这一条，随本 PR 关。第一个观察窗理论上也会踩中通知到达那一刻（复现时见过 `running: 15`），同一判定已覆盖。
+- 与授权不一致之处、遗留问题、范围外发现：派单说失败在第一次 `watch()`，CI 日志实为第三次，已按日志纠正。#716 里另几条（Chrome 插件两条、Rust 钩子一条）不在本轮范围，#716 不关；#714 就是这一条，随本 PR 关。第一个观察窗理论上也会踩中通知到达那一刻（复现时见过 `running: 15`），同一判定已覆盖。Rust `instance::tests` 那条抢锁偶发未登记过 issue，本轮不修，作为后续。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在本 PR 第二个提交里改掉（判定改成 `!(activeDuration <= 1)`，读不出时长的也算）。
 - skill 进化：无。
 - 本轮新坑：L-112。
 
@@ -42,6 +43,7 @@
 - 发布与回读：未发布。待通过后从 main 打包、备份安装并核对插件加载版本。
 - 范围外：外部服务耗时、浏览器真正离线不能保证自动恢复，不把无进度当成写完。
 - 本轮新坑：无。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 
 ## 新开 ChatGPT 对话时，ChatGPT 恢复出的驿窗旧送审不再被当成常浩的草稿（#728）（2026-12-14，Claude，常浩 2026-12-14 原话「帮会我修复这个bug」；PR #729 已合并 `4a04f0ed`，已从 main 装机回读；插件 0.2.30 已重新加载，真实 Chrome 自检复跑通过）
@@ -188,6 +190,7 @@
 - 发布与回读：合并执行器按策略合并 `c67b44f7` → `35d951c7`（记录 m-20261212202239-c7c638）。主目录 `git pull --ff-only` 后从 main 打包，install.sh `--takeover` 装：产物 `1b08caf7fdcf` / 已装 `1b08caf7fdcf`，20:23:26 启动；启动后屏上只有侧栏（layer 26，940×956），`lsappinfo` 类型 `UIElement`（`evidence/2026-12-12-696-merged/after-launch-windows.txt`）；动画开着。回滚 `ditto "evidence/2026-12-12-696-merged/PostPane-2bb84b9c64c1.app" /Applications/PostPane.app`。本轮 worktree 已删。
 - 遗留与范围外：第一次装驿窗的人启动后也只看到侧栏，安装文档已写打开设置的入口；Windows、Linux 没有程序坞重开，入口是悬停面板和菜单栏图标，没在那两个系统上验。已登记 DECIDED.md。
 - 主线：启动不开设置（#696）✅ 已合并装机。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -220,6 +223,7 @@
 - 发布与回读：本分支包 `d225f0ff5ccd` 已装在本机（install.sh 13:13 装，背靠背后 18:47 回读已装哈希仍是它，旧版备份 `evidence/2026-12-12-687-idle-repaint/PostPane-f5c483bac59a.app`）；合并执行器判例外（改到敏感路径 `TokenChartSection.tsx`），常浩 2026-12-12 回「合并」；`cecfeb7` 第 1 次检查挂在 #674 那条插件偶发测试（本 PR 没改 `src/apps`），重跑通过后本会话 `gh pr merge 688 --squash --match-head-commit cecfeb7f…` 合并，19:17 合上 → `85645483`。主目录 `git pull --ff-only` 后从 main 打包，install.sh `--takeover` 装：产物 `db557265af15` / 已装 `db557265af15`，19:19:07 启动，动画开着；回滚 `ditto "evidence/2026-12-12-687-merged/PostPane-d225f0ff5ccd.app" /Applications/PostPane.app`。装前装后截图差 45.7% 是装前悬停面板开着，侧栏本身一致。第一次背靠背（13:39 起）脚本等「名叫 PostPane 的进程全退出」，被 Claude 权限请求临时起的同名进程卡住、空挂到会话结束，没测出数字；驿窗 13:39～14:12 没在运行，14:12 谁重开的查不到。18:34 改为只认主程序路径、加 60 秒超时后重跑成功。
 - 遗留与范围外：#682（Rust 偶发失败）、#674（Chrome 插件偶发失败）本 PR 的 CI 上各出现一次，已补到工单；开 #690 时没先搜、和 #682 重复，已关。`hud_set_preference` 每次返回整份约 1.2 MB 侧栏数据，智能体调一次就撞上下文上限，没改。
 - 主线：后台与稳定性提升｜✅ 空转读盘 ✅ 接力故障归类 ✅ 断线记录 ✅ 停因说实话（#670）✅ 界面合成进程对照实验 ▶ 侧栏空闲重画（本节，待合并装机、真机重量）。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：L-105。
 
@@ -292,6 +296,7 @@
   - 断开、重连（2026-12-12 08:28 补记）：插件自然断开一次，`08:28:18.239 The ChatGPT extension is gone, after 17788 s connected`、`08:28:18.323 The ChatGPT extension is connected, after 0 s away`，通过。核对：03:31:49.451 到 08:28:18.239 实为 17788.8 秒，日志取整数部分；新的插件桥接进程（父进程 Google Chrome）08:28:18 启动，和「重连」一行同一秒；驿窗主程序仍是 03:31:44 起的那个，没有重启。断开原因日志里没有（只记断开，不记 Chrome 那边为什么断）。
   - 侧栏截图正常；装机前侧栏已经是竖着贴右边（`settings.json` 02:47 改过，不是这次装机），装前装后一致。
 - 主线：后台与稳定性提升｜✅ 空转读盘 ✅ 接力故障归类 ✅ 断线记录（本节，三行都已在真实日志核对）✅ 停因说实话（#670 已合并 `82c3407f`、09:00 装机，见上一节）✅ 界面合成进程对照实验（2026-12-12 09:33–09:54，常浩回「做对照实验」；每段量 5 分钟或 90 秒，数据在 `evidence/2026-12-12-gpu-why/`：现状 17.8%，关设置窗口 19.6%，再关动画 89.8%，恢复动画 18.1%，再关一次 71.4%，再恢复 17.2%。光晕只在刘海模式画，常浩用的是竖排图标模式，贡献 0；设置窗口不是大头；关「动画」后合成进程反升四到五倍，两次都复现，原因未查）。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -319,6 +324,7 @@
   - 行为核对：装后的真实快照里 31 个待处理提问，28 个经会话登记判断的，应用说法和登记文件逐条一致（2 个可回答、26 个不可回答）；另 3 个是交接卡，走别的判断。没验：Hermes 来新消息后侧栏跟着更新（装机后 Hermes 的库没有新写入），只有真文件、WAL 模式的测试覆盖。
 - 范围外发现：常浩的 Chrome 不在跑时（2026-12-12 00:02 之后退出，原因没查到，没有崩溃报告），驿窗把正在等回信的接力记成「ChatGPT 写到一半没了动静」（`h1a2655f290108`，00:29:42），停因说的是 ChatGPT，实际是浏览器没了；接力「读不回回信」那 31 次里有多少是这种，历史记录里没存浏览器状态，不知道。`pnpm run check` 的 `cargo check` 在 main 上就有两条警告（`handoff/book.rs:55` 没用到的 `taken_over`、`gate/book_guard.rs:24` 没人调的 `unsettled_top`），在接力那片代码里，#669 的会话正在改，没碰。界面合成进程（WebKit GPU）开机 16 小时均值 16.1%，原因没查，要先做关光效、开减弱动效的对照。
 - 主线：后台与稳定性提升｜✅ ①②③ 空转读盘（本节，热点消失、总 CPU 没降）✅ ⑤ 接力故障归类 📌 ④ 钩子收件箱（量过不值，建议不做）📌 ⑥ 界面合成进程对照实验 📌 读不回回信时记下标签页状态。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：L-102（把别的项目的无头 Chrome 当成常浩的浏览器）。
 
@@ -375,6 +381,7 @@
 - 发布与回读：#656 装机 `b4de44127820`；#658 从 main `94ac986e` 打包装机 `d9c8e2ceeedd`，`install.sh check`「一致」。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-06-657-docs/PostPane-b4de44127820.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 与授权不一致之处：无。代定事项第 15–24 条记在共享笔记账本，含「本应停下的点」（改 AGENTS.md、改 DECIDED 备注、推送被拦后申明无法测试）。范围外发现：装机脚本只防「接力正在转回」，不防「ChatGPT 新会话正在打开」，16:37 装机让 #656 送审失败一次（驿窗 4 秒后自愈）；送审失败通知排队约 6 小时才送到本会话。
 - 主线：驿窗任务二｜✅ 第 1 批 #644 ✅ 第 2 批 #656 ✅ 第 3 批 #658（任务二结束；跟进 issue #645、#653、#654、#655）。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -389,6 +396,7 @@
 - 发布与回读：从 main `3adfff4e` 打包，装机 `b8839fdca614`，`install.sh check`「一致：已装的是本目录装的」。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-06-644-takeover/PostPane-2c10c9b8b933.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 与授权不一致之处：无。范围外发现：12-06 #656 的接力「ChatGPT 新会话两分钟没打开」，失败通知排进会话队列后 6 小时没送到本会话，靠 `relay_list` 才发现，已重送；`gh` 的 graphql 请求断断续续报 EOF，改用 REST 重试才建成 PR。
 - 主线：驿窗任务二｜✅ 第 1 批 #644 ▶ 第 2 批 #656（审查中）⏳ 第 3 批文档。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：L-100。
 
@@ -405,6 +413,7 @@
 - 发布与回读：未发布。
 - 与授权不一致之处：无。
 - 主线：#640 五家展示统一｜✅ 第 1 批 ✅ 第 2 批 ✅ 第 3 批（本节）▶ 第 4 批。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -422,6 +431,7 @@
 - 发布与回读：未发布，与第 1 批合并后一起从 main 打包装机。
 - 与授权不一致之处：见上「没改的」。
 - 主线：#640 五家展示统一｜✅ 第 1 批 ✅ 第 2 批（本节）▶ 第 3 批 ⏳ 第 4 批。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -472,6 +482,7 @@
 - 发布与回读：未发布，和第 2 批一起从 main 打包装机。
 - 与授权不一致之处：见上「和梳理时说法不一致」。
 - 主线：#640 五家展示统一｜✅ 第 1 批（本节）▶ 第 2 批 ⏳ 第 3 批 ⏳ 第 4 批。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -489,6 +500,7 @@
 - 发布与回读：`install.sh 631-menu-words --takeover`（接管的是上一轮自己装的 `834d506edfe1`，#638 已合并）：产物 `7deacc10ade4` / 已装 `7deacc10ade4`，签名一致，侧栏在动；装前装后差异落在侧栏重启后刚弹出的两条等待小条和小人上，本轮没动侧栏。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-02-631-menu-words/PostPane-834d506edfe1.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 与授权不一致之处：无。
 - 已登记 DECIDED.md；合并装机后常浩 2026-12-02 回「验收」，登记行已补提交号和验收。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -505,6 +517,7 @@
 - 发布与回读：先从变基前的分支装过一次（`c043b26abd0d`），那时 main 刚合进 #633，那一包不含 #633 且覆盖了含 #633 的装机版（`1e693021b0f6`，已备份在 `evidence/2026-12-01-631-review-rounds/`）；随即变基、重跑全量、重打，`install.sh 631-review-rounds`：产物 `834d506edfe1` / 已装 `834d506edfe1`，签名一致，侧栏在动，现在装的同时含 #633 和本轮。回滚：`osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-01-631-review-rounds/PostPane-c043b26abd0d.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
 - 与授权不一致之处：无。
 - 已登记 DECIDED.md。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 
@@ -524,6 +537,7 @@
 - 遗留：审核开始时 Chrome 插件为 0.2.20，22:26 已回读到 0.2.21 连通。回信跨重启恢复与 Hermes 独立任务的分组另行处理。
 - 主线：基线与复现 ✅、修复及定点回归 ✅、全量测试和独立复审 ▶、合并装机与回读 ⏳。
 - 本轮新坑：无。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 
 ## 设置：「跨AI审核轮数上限」3/5/7/10/不限、单独一节；「连续来回上限」改名「本AI连续来回上限」（2026-12-01，Claude，常浩当轮点名要改；PR 见 #631 关联 PR，按常设授权合并；已从本分支打包装机回读）
@@ -539,6 +553,7 @@
 - 发布与回读：从本分支 `79b2834` 打包，`install.sh 631-review-cap --takeover`（原装的是已合并的 #525 分支包）：装前 `6b2567752b0c` 已备份，产物 `0aeac4368acb` / 已装 `0aeac4368acb`，签名一致，侧栏在动；回滚 `osascript -e 'quit app "PostPane"'; ditto "~/Library/Application Support/postpane/evidence/2026-12-01-631-review-cap/PostPane-6b2567752b0c.app" /Applications/PostPane.app; open /Applications/PostPane.app`。你现在的上限仍是 5 轮（`config.json` 未动）。
 - 与授权不一致之处：上限一行从 ChatGPT 卡片挪成单独一节，是按常浩「审核不只 ChatGPT」的纠正做的位置调整（原 11-19 登记的是「ChatGPT 行」）。遗留待定：智能体之间用互发消息互审（如 Claude 请 Codex 审）现在只按「本AI连续来回上限」数来回次数，不按「跨AI审核轮数上限」数轮，要不要也让它管，等常浩定。
 - 已登记 DECIDED.md。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在 `<修后提交>` 改掉。
 - skill 进化：无。
 - 本轮新坑：无。
 

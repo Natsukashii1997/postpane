@@ -132,9 +132,12 @@ const watch = (page: Page) =>
                 // such as its tags folding 5 s after they come (#716),
                 // starts transitions that are over by the next frame:
                 // a sample can land in that frame. Only one that lasts
-                // is motion.
-                Number(animation.effect?.getComputedTiming().activeDuration) >
-                  1 &&
+                // is motion; one whose length cannot be read counts too.
+                !(
+                  Number(
+                    animation.effect?.getComputedTiming().activeDuration,
+                  ) <= 1
+                ) &&
                 scene.contains(
                   (animation.effect as KeyframeEffect | null)
                     ?.target as Node | null,
@@ -226,7 +229,7 @@ const panelRunning = (page: Page) =>
       return (
         animation.playState === "running" &&
         // As on the side bar: a transition cut to 0.01ms is not motion.
-        Number(animation.effect?.getComputedTiming().activeDuration) > 1 &&
+        !(Number(animation.effect?.getComputedTiming().activeDuration) <= 1) &&
         !!panel?.contains(target) &&
         !scene?.contains(target)
       );
