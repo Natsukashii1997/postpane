@@ -1384,3 +1384,76 @@ test("recovery 734: a hidden tab still writing can recover the whole answer with
     );
   }
 });
+
+test("recovery 734: raw text and rendered inline/fenced code with the same request", async () => {
+  const { page, id, tabId } = await open(831);
+  const prefix = "【驿窗送审 h1~send5】\n渲染差异\n";
+  const results = [];
+  try {
+    await page.evaluate(() => {
+      document
+        .querySelector('[data-chatgpt-search-unit-key$=":2:user"]')
+        .setAttribute("data-chatgpt-search-message-ids", "p2");
+      document.querySelector(".ProseMirror").textContent = "retained";
+      window.clicks = 0;
+      document.addEventListener("click", () => window.clicks++);
+    });
+    for (const [kind, original] of [
+      ["inline", "`a + b`"],
+      ["fence", "\x60\x60\x60js\na + b\n\x60\x60\x60"],
+    ]) {
+      const verify = prefix + original;
+      for (const mode of [
+        "literal",
+        "rendered",
+        "different",
+        "no-code",
+        "extra",
+      ]) {
+        await page.evaluate(
+          ({ kind, mode, prefix, verify }) => {
+            const bubble = document.querySelector(
+              '[data-chatgpt-search-unit-key$=":2:user"] [data-user-message-bubble]',
+            );
+            bubble.textContent = mode === "literal" ? verify : prefix;
+            if (mode !== "literal") {
+              const code = document.createElement("code");
+              code.textContent = mode === "different" ? "a - b" : "a + b";
+              if (mode === "no-code") bubble.append(code.textContent);
+              else if (kind === "inline") bubble.append(code);
+              else {
+                const pre = document.createElement("pre");
+                pre.append(code);
+                bubble.append(pre);
+              }
+              if (mode === "extra") bubble.append("more");
+            }
+          },
+          { kind, mode, prefix, verify },
+        );
+        const result = await worker.evaluate(
+          ({ tabId, verify, id }) =>
+            chrome.tabs.sendMessage(tabId, {
+              op: "submit",
+              until: 0,
+              verify,
+              conversation: id,
+            }),
+          { tabId, verify, id },
+        );
+        results.push([kind, mode, result.ok, result.reason ?? ""]);
+      }
+    }
+    const clicks = await page.evaluate(() => window.clicks);
+    const retained = await page.locator(".ProseMirror").textContent();
+
+    assert.equal(clicks, 0);
+    assert.equal(retained, "retained");
+    assert.deepEqual(
+      results.map((x) => x[2]),
+      [true, true, false, false, false, true, true, false, false, false],
+    );
+  } finally {
+    await page.close();
+  }
+});
