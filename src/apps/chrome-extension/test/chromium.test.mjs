@@ -1539,7 +1539,12 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
             `<script>
       slot.addEventListener("click", () => {
         const bubble=document.querySelector("[data-user-message-bubble]");
-        bubble.replaceChildren(...window.sent.split("\\n").map(line=>Object.assign(document.createElement("p"),{textContent:line})));
+        if (window.sent.includes("\\n")) {
+          bubble.replaceChildren(...window.sent.split("\\n").map(line=>Object.assign(document.createElement("p"),{textContent:line})));
+        } else {
+          bubble.innerHTML="<div><div><div data-search-result-target><div><div></div></div></div></div></div>";
+          bubble.querySelector("div div div div div").textContent=window.sent;
+        }
         history.pushState({}, "", "/c/${opened}");
       });
     </script></body>`,
@@ -1600,7 +1605,9 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
         assert.ok(!JSON.stringify(kept).includes(text));
         const exact = await restore(
           text,
-          'const p=document.createElement("p");p.textContent=box.textContent;box.replaceChildren(p);',
+          project
+            ? 'const p=document.createElement("p");p.textContent=box.textContent;box.replaceChildren(p);'
+            : 'const p=document.createElement("p");const s=document.createElement("span");s.setAttribute("data-prompt-literal-paste","");s.textContent=box.textContent;p.append(s);box.replaceChildren(p);',
         );
         await exact.waitForFunction(
           () => document.querySelector(".ProseMirror").textContent === "",
