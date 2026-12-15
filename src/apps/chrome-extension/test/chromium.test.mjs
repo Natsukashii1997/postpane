@@ -23,9 +23,44 @@ import {
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// A 500ms extension timer took 10.5s on a hosted Intel Mac (#746).
+// Sample the target's real clock only during an outstanding Playwright
+// command or while reading the proof of a page response. No foreground
+// switch, synthetic clock, extra send, or change to the original deadline.
+const hostedIntel =
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.RUNNER_OS === "macOS" &&
+  process.env.RUNNER_ARCH === "X64";
+async function observeClock(target, task) {
+  if (!hostedIntel) return task();
+  let pending = false;
+  const timer = setInterval(async () => {
+    if (pending) return;
+    pending = true;
+    try {
+      await target.evaluate(() => performance.now());
+    } catch {
+      // Only the original command determines the outcome.
+    } finally {
+      pending = false;
+    }
+  }, 200);
+  try {
+    return await task();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+function observedWorker(target) {
+  if (!hostedIntel) return target;
+  return {
+    evaluate: (...args) => observeClock(target, () => target.evaluate(...args)),
+  };
+}
 const extension = fileURLToPath(new URL("..", import.meta.url));
 // The fixture, with what chatgpt.com does and its stand-in composer leaves
 // out: a paste goes into the box, and words sent show as a new prompt. A
@@ -92,6 +127,7 @@ let context;
 let worker;
 let server;
 let scratch;
+let initialTabs;
 // How often each address was loaded: a tab loaded again loads its own.
 const loads = new Map();
 // Words ChatGPT has as an address's newest prompt, which a page loaded
@@ -154,9 +190,25 @@ before(async () => {
       "--ignore-certificate-errors",
     ],
   });
-  worker =
+  worker = observedWorker(
     context.serviceWorkers()[0] ??
-    (await context.waitForEvent("serviceworker"));
+      (await context.waitForEvent("serviceworker")),
+  );
+  if (!context.pages().length) await context.newPage();
+  initialTabs = await worker.evaluate(async () =>
+    (await chrome.tabs.query({})).map((tab) => tab.id),
+  );
+});
+// Only the disposable profile above. Include tabs made by the worker and
+// discarded tabs that Playwright can no longer see. Keep the initial tab so
+// the browser stays alive. All tabs within a scenario still run together.
+afterEach(async () => {
+  await worker.evaluate(async (keep) => {
+    const ids = (await chrome.tabs.query({}))
+      .map((tab) => tab.id)
+      .filter((id) => !keep.includes(id));
+    if (ids.length) await chrome.tabs.remove(ids);
+  }, initialTabs);
 });
 after(async () => {
   await context?.close();
@@ -245,6 +297,15 @@ test("Chrome gives a discarded tab a new id; words for its conversation load it 
   assert.equal(await page.evaluate(() => window.sent), "下一轮");
 });
 
+test("a completed scenario leaves no ChatGPT tabs competing with the next one", async () => {
+  const urls = await worker.evaluate(async () =>
+    (await chrome.tabs.query({ url: "https://chatgpt.com/*" })).map(
+      (tab) => tab.url,
+    ),
+  );
+  assert.deepEqual(urls, []);
+});
+
 test("reading again loads a discarded tab again, and reads it", async () => {
   const { tabId, id } = await open(2);
   await inFront();
@@ -264,13 +325,21 @@ test("a page too busy to answer is not loaded again: the words go to a tab made 
   await inFront();
   // Its thread held for longer than a sending waits on it: no message is
   // answered and no script goes in meanwhile.
+  // A timer scheduled in a background tab can start *after* the worker
+  // has already sent its message. Observe entry into the busy task first.
+  const entered = page.waitForEvent(
+    "console",
+    (message) => message.text() === "fixture busy",
+  );
   await page.evaluate(() => {
     window.kept = "not loaded again";
     setTimeout(() => {
       const until = Date.now() + 14000;
+      console.log("fixture busy");
       while (Date.now() < until);
     }, 0);
   });
+  await entered;
   const before = loads.get(address(id));
   const sent = await worker.evaluate((id) => send(id, "下一轮"), id);
   assert.equal(sent.ok, true, JSON.stringify(sent));
@@ -514,7 +583,16 @@ test("a tab in front loaded again to look is read once its new page is there", a
     const request = `h1a2~send17952330024${n}`;
     asked.set(address(id), `【驿窗送审 ${request}】下一轮`);
     await page.bringToFront();
-    assert.equal((await find(id, request)).outcome, "there", `try ${n}`);
+    await page.waitForFunction(
+      () => document.visibilityState === "visible",
+      undefined,
+      { timeout: 5000 },
+    );
+    assert.deepEqual(
+      await find(id, request),
+      { outcome: "there", promptId: "p8" },
+      `try ${n}`,
+    );
     await page.close();
   }
 });
@@ -1624,8 +1702,10 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
           document.getElementById("slot").type = "submit";
           document.getElementById("slot").setAttribute("aria-label", "发送");
         });
-        for (let n = 0; n < 35 && !(await proof()).length; n++)
-          await new Promise((r) => setTimeout(r, 100));
+        await observeClock(sent, async () => {
+          for (let n = 0; n < 35 && !(await proof()).length; n++)
+            await new Promise((r) => setTimeout(r, 100));
+        });
         const kept = await proof();
         assert.equal(kept.length, 1);
         assert.ok(!JSON.stringify(kept).includes(text));
@@ -1900,8 +1980,20 @@ for (const [n, state] of [
               chrome.runtime.connectNative = () => {
                 throw new Error("offline fixture");
               };
-              awaiting.set(id, wait);
               try {
+                // A reconnect started before the stub can still clear
+                // awaiting. Finish that disconnect before acting as the host.
+                if (port) {
+                  await by(
+                    Date.now() + 5000,
+                    () =>
+                      new Promise((done) =>
+                        port.onDisconnect.addListener(() => done()),
+                      ),
+                  );
+                  if (port) throw Error("fixture port did not disconnect");
+                }
+                awaiting.set(id, wait);
                 await reread(id, false, true);
               } finally {
                 chrome.runtime.connectNative = native;
@@ -1980,6 +2072,8 @@ for (const [n, mode] of [
       try {
         const result = await worker.evaluate(
           async ({ id, p1, m1, p2, m2, mode }) => {
+            // Exercise a pending disconnect deterministically (#746).
+            if (mode === "early" && !port) connect();
             const original = chrome.runtime.connectNative;
             const send = post;
             const events = [];
@@ -1990,6 +2084,18 @@ for (const [n, mode] of [
               if (m.conversation === id) events.push(m);
             };
             try {
+              // A reconnect started before the stub can still clear
+              // awaiting. Finish that disconnect before acting as the host.
+              if (port) {
+                await by(
+                  Date.now() + 5000,
+                  () =>
+                    new Promise((done) =>
+                      port.onDisconnect.addListener(() => done()),
+                    ),
+                );
+                if (port) throw Error("fixture port did not disconnect");
+              }
               live.add(id);
               const pairs = [[id, p2]];
               updateAwaiting(pairs, [[id, p2, p1, m1]]);
