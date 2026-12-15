@@ -644,15 +644,6 @@
 
   const bare = (text) => text.replace(/\s/g, "");
 
-  /** Whether the composer holds `text`, spaces aside, give or take a few
-   * characters: a code block's label more, a Markdown mark the box drew
-   * fewer. Words left from before show as far more; words that went into an
-   * attachment as fewer (#429). Only words typed in with `insertText`, when
-   * paste is not taken, are held to this; pasted ones must be the same. */
-  function holds(box, text) {
-    return Math.abs(bare(box.textContent).length - bare(text).length) <= 40;
-  }
-
   /** chatgpt.com turns one paste of somewhere between 8000 and 10000
    * characters into an attachment (#429, 2026-11-19: 8000 stayed text, 10000
    * did not). */
@@ -693,8 +684,17 @@
    * paragraphs. Whether each piece went in whole: the box grew by all of its
    * characters, spaces aside (the page takes a paste as typed, #429). */
   async function paste(doc, box, text, wait = waitFor, timely = () => {}) {
+    let written = "";
     for (const piece of pieces(text)) {
-      const want = bare(box.textContent).length + bare(piece).length;
+      timely();
+      if (
+        doc.querySelector(SEL.composer) !== box ||
+        doc.querySelector(SEL.files) ||
+        streaming(doc) ||
+        bare(box.textContent) !== written
+      )
+        return false;
+      written += bare(piece);
       const data = new DataTransfer();
       data.setData("text/plain", piece);
       const event = new ClipboardEvent("paste", {
@@ -708,7 +708,13 @@
       selection.collapseToEnd();
       timely();
       box.dispatchEvent(event);
-      if (!(await wait(() => bare(box.textContent).length >= want, 3000)))
+      if (
+        !(await wait(
+          () => bare(box.textContent).length >= written.length,
+          3000,
+        )) ||
+        bare(box.textContent) !== written
+      )
         return false;
     }
     return true;
@@ -838,6 +844,8 @@
     // what was looked at, with nothing done to the page in between.
     const held = bare(box.textContent);
     const ours = () =>
+      doc.querySelector(SEL.composer) === box &&
+      bare(box.textContent) === held &&
       (holdsOwn(doc, [own, text].flat()) || still(box, left)) &&
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
@@ -847,23 +855,45 @@
       box.focus();
       doc.execCommand("selectAll", false);
       timely();
+      if (!ours() || streaming(doc)) return unsent("composer-mismatch");
       doc.execCommand("delete", false);
       await wait(() => !sendReady(doc), 2000);
     }
     // Send lit with the box empty: an attachment an earlier try left beside
     // the box, which emptying it does not reach, would go out with these
     // words and be reviewed in their place (#429).
-    if (sendReady(doc)) return unsent("composer-mismatch");
-    // Pasted, the box holds the words as typed: spaces aside, the very same
-    // ones (#435 review P1-01). Typed in when paste is not taken, a few
-    // characters either way (`holds`).
-    let holding = () => bare(box.textContent) === bare(text);
+    const files = () => !!doc.querySelector(SEL.files);
+    if (
+      sendReady(doc) ||
+      files() ||
+      bare(box.textContent) ||
+      doc.querySelector(SEL.composer) !== box
+    )
+      return unsent("composer-mismatch");
+    // The fallback can be replaced by a restored draft of the same
+    // length. Hold both paths to the actual words (#734).
+    const holding = () => bare(box.textContent) === bare(text);
     const initialPrompt = lastPromptId(doc);
     const sameBox = () =>
       doc.querySelector(SEL.composer) === box &&
       lastPromptId(doc) === initialPrompt;
+    const changed = () => {
+      if (streaming(doc) || lastPromptId(doc) !== initialPrompt)
+        return { ok: false, reason: "busy" };
+      // The editor itself was replaced after the paste. Only the same
+      // unsent words in the new editor can use the existing retry.
+      if (!sameBox()) {
+        const next = doc.querySelector(SEL.composer);
+        return next && !files() && bare(next.textContent) === bare(text)
+          ? unsent("composer-mismatch")
+          : { ok: false, reason: "busy" };
+      }
+      return files() ? unsent("composer-mismatch") : null;
+    };
     put.begun = true;
     const pasted = await paste(doc, box, text, wait, timely);
+    const afterPaste = changed();
+    if (afterPaste) return afterPaste;
     let button = pasted
       ? await wait(() => holding() && sendReady(doc), 3000)
       : null;
@@ -872,7 +902,8 @@
       // composer, such as a paste ChatGPT made an attachment (#429). Sent,
       // the page would show no words to know the answer by.
       timely();
-      if (!sameBox() || streaming(doc)) return { ok: false, reason: "busy" };
+      const beforeTyping = changed();
+      if (beforeTyping) return beforeTyping;
       if (sendReady(doc) || !bare(text).startsWith(bare(box.textContent)))
         return unsent("composer-mismatch");
       box.focus();
@@ -881,12 +912,12 @@
       timely();
       if (
         !sameBox() ||
+        files() ||
         streaming(doc) ||
         !bare(text).startsWith(bare(box.textContent))
       )
         return { ok: false, reason: "busy" };
       doc.execCommand("insertText", false, text);
-      holding = () => holds(box, text);
       button = await wait(() => sendReady(doc), 5000);
     }
     if (!button) return unsent("send-failed");
@@ -904,8 +935,10 @@
         : null;
     const fresh = !conversationId(doc.location.href);
     timely();
-    if (!sameBox() || sendReady(doc) !== button || !holding() || streaming(doc))
-      return { ok: false, reason: "busy" };
+    const beforeClick = changed();
+    if (beforeClick) return beforeClick;
+    if (sendReady(doc) !== button || !holding())
+      return unsent("composer-mismatch");
     button.click();
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),

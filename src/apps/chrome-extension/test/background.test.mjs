@@ -6049,7 +6049,7 @@ test("recovery 734: a page proof is rechecked after the stability window", async
   }
 });
 
-test("recovery 734: the first opening and its retry share the same deadline", async () => {
+test("recovery 734: a fronted retry cannot restart the original opening budget", async () => {
   const clock = { now: 500000 };
   let api;
   api = load([], {
@@ -6077,7 +6077,7 @@ test("recovery 734: the first opening and its retry share the same deadline", as
     text: "a new check",
   });
   assert.equal(seen.length, 2);
-  assert.ok(seen[0].until > seen[0].retrySince);
-  assert.equal(seen[0].until, seen[1].until);
+  assert.equal(seen[0].until, undefined);
+  assert.equal(seen[1].until, seen[0].retrySince + pressBy());
   assert.equal(seen[0].retrySince, seen[1].retrySince);
 });
