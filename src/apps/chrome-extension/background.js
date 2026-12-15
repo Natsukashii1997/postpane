@@ -2546,7 +2546,10 @@ function updateAwaiting(pairs = []) {
 // apart, then at least 10 min, never more than 18 additional reads.
 function reserveRead(whys, why, check, now) {
   if (!whys.includes(why)) return [...whys, why];
-  if (!check || why !== "reread" || whys.includes("complete")) return;
+  // "complete" records a page report, not acceptance by the desk. The
+  // desk can withdraw a partial answer and renew the same wait (#669).
+  // Keep every prior reservation so renewal never resets the budget.
+  if (!check || why !== "reread") return;
   const times = whys.filter(
     (w) => typeof w === "string" && w.startsWith("check@"),
   );
@@ -2704,8 +2707,7 @@ async function readOnce(conversation, why, beside, named, begun) {
     !!port &&
     awaiting.get(conversation) === wait &&
     !pause &&
-    !unread.has(conversation) &&
-    !ledger[key]?.includes("complete");
+    !unread.has(conversation);
   const repeated = whys.includes(why);
   if (
     repeated &&
