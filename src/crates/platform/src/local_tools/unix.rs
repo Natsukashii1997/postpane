@@ -79,7 +79,7 @@ pub struct Server {
     owned: (u64, u64),
     running: Arc<AtomicBool>,
     wake: UnixStream,
-    _lock: File,
+    _lock: crate::os::HeldLock,
 }
 impl Server {
     pub fn start(data: &Path, handler: Handler) -> Result<Self, String> {
@@ -93,7 +93,7 @@ impl Server {
             .mode(0o600)
             .open(path.with_extension("lock"))
             .map_err(|_| "Local tools lock unavailable")?;
-        lock.try_lock()
+        let lock = crate::os::HeldLock::take(lock)
             .map_err(|_| "Another application owns the local tools channel")?;
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if !metadata.file_type().is_socket() {
@@ -198,6 +198,11 @@ impl Server {
     }
     pub fn is_listening(&self) -> bool {
         self.running.load(Ordering::Acquire)
+    }
+    /// A copy of the lock file, standing in for a child process that has one.
+    #[cfg(test)]
+    pub(super) fn lock_copy(&self) -> std::io::Result<File> {
+        self._lock.try_clone()
     }
 }
 impl Drop for Server {

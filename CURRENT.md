@@ -2,6 +2,20 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 本机通道锁放手时先解锁：hooks、本机工具通道同 #740 隐患（#742，2026-12-15，Claude，#740 那轮会话派单排查其余三处通道锁；已提交、无需发布）
+
+- 时间：开工 `2026-12-15 15:52`（取本会话第一次读文件的时间；开工时没跑 `date`，第一次跑是 16:06）。来由：#740 记下 `clients/chatgpt`、`local_tools`、`hooks` 三处通道锁同样只靠关文件放锁，未证实出过偶发。
+- 排查结论：hooks 会在运行中放锁再抢（`Hooks::configure(false)` 丢掉 `server`；`configure(true)` 发现监听停了先 `take()` 再立刻 `Server::start`）；本机工具通道也会（`host/src/tools.rs` 的 `ChannelState::configure`，设置里关开关就丢掉 `Server`，再开重新抢）；ChatGPT 通道不会（只在 `host/src/lib.rs` 启动时 `app.manage` 开一次，随应用退出才放）。
+- 改了哪些文件：`src/crates/platform/src/os/unix/files.rs`（新增 `HeldLock`：`take` 非阻塞加锁，`Drop` 先 `unlock()` 再关），`os/unix/mod.rs`、`os/mod.rs`（沿现有 unix 导出带出 `HeldLock`；共用的 `os/mod.rs` 不能写 `#[cfg(unix)]` 条目，`check:platform` 拦过一次）；`hooks/unix.rs`、`local_tools/unix.rs`、`clients/chatgpt/unix.rs`（`_lock` 从 `File` 换成 `HeldLock`；外层 `Drop` 先删套接字、字段后放，原有顺序不变）；`local_tools/unix.rs` 加测试用 `lock_copy()`；回归测试 `hooks::transport::tests::stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`、`local_tools::tests::stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`；`docs/LESSONS.md` L-113「升级」一行改成现状。用共用类型而不在三个 `Drop` 里各写 unlock，是因为 `hooks/unix.rs` 非测试部分正卡在棘轮基线 487 行。
+- 测试：两条回归测试先红 `test result: FAILED. 0 passed; 2 failed`（报「Another application owns the local tools channel」「… the Agent HUD hooks channel」），改后 `test result: ok. 2 passed; 0 failed`。三条全量：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各 `test result` 合计 1535 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。第一次全量 `pnpm run check` 退出 1，是 `check:platform` 拦了 `os/mod.rs` 里的 `#[cfg(unix)]`，挪进 `os/unix/files.rs` 后重跑全过。
+- 验证：只到单元测试（`try_clone()` 副本代替正在起的子进程）；没有做多线程起子进程的压力复现，三处都没有证实出过偶发，属预防。证据 `~/Library/Application Support/postpane/evidence/2026-12-15-742-channel-locks/`（红测输出、全量日志）。
+- 截图：无（无界面改动）。
+- 发布与回读：无需发布（放锁更及时，界面和正常行为不变；下次装机自然带上）。
+- 与授权不一致之处、遗留问题、范围外发现：ChatGPT 通道按派单本可只补注释，这里一并换成 `HeldLock`，同一行改动、不涨行数，PR 写明。`pnpm run check` 里 host 有 2 条旧警告（`handoff/book.rs:61` 未用的 `taken_over`、`handoff/gate/book_guard.rs:24` 未用的 `unsettled_top`），与本轮无关，未处理。
+- 审查：送审后补。
+- skill 进化：无。
+- 本轮新坑：无（沿用 L-113）。
+
 ## 实例锁放手时先解锁，修掉 instance::tests 抢锁偶发（#740，2026-12-15，Claude，#739 那轮会话派单修这条 Rust 偶发；已提交、无需发布）
 
 - 时间：开工 `2026-12-15 13:59`（取会话创建时间 05:59:31Z；开工时没跑 `date`，第一次跑是 14:25）。来由：12-15 修 #739 时本机全量撞见 `instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build` 偶发报 `Held { executable: Some(<测试程序自己>) }`，当时没修。
