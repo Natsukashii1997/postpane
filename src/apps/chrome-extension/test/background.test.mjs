@@ -1564,7 +1564,16 @@ const sending = async (
   const { sendMessage } = chrome.tabs;
   chrome.tabs.sendMessage = (tabId, message) => {
     if (message.op === "submit") submits.push(message);
-    return sendMessage(tabId, message);
+    const sent = sendMessage(tabId, message);
+    if (message.op !== "submit" || message.retryTurn || message.verify)
+      return sent;
+    // The fixture's unchanged conversation supplies a retry stamp just
+    // like the real content script. Receipts without one are tested below.
+    return sent.then((r) =>
+      r?.pressed === false
+        ? { ...r, retryTurn: { key: "first", prompt: "p2", answer: "m2" } }
+        : r,
+    );
   };
   rig?.(chrome, listeners);
   await new Promise((resolve) => setImmediate(resolve));
@@ -5574,6 +5583,8 @@ test("relay recovery: watched cache failure cannot swallow a proven opening", as
 });
 
 async function stuckTab({
+  missingComposer = false,
+  leaveAfter = null,
   other = false,
   focused = false,
   growing = false,
@@ -5614,6 +5625,8 @@ async function stuckTab({
       );
   const original = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (id, msg) => {
+    if (missingComposer && msg.op === "reload")
+      return { reload: false, why: "writing" };
     if (!["reread", "rereadSame"].includes(msg.op)) return original(id, msg);
     reads.push(id);
     if (id === 5) {
@@ -5628,11 +5641,14 @@ async function stuckTab({
       told: false,
       loaded: true,
       promptId,
+      ...(missingComposer && { missing: ["composer"], away: true }),
       progress: { id: M(10), chars: growing ? reads.length : 50 },
     };
   };
   for (let i = 0; i < 7; i++) {
     clock.now += 120000;
+    if (i === leaveAfter)
+      chrome.windows.get = async () => ({ focused: false, state: "normal" });
     await listeners.port({ type: "reread", conversation });
     if (readsOf(posted).at(-1)?.outcome === "told") break;
   }
@@ -5785,5 +5801,575 @@ test("relay recovery: restarting after the first removal write fails cannot recl
       },
     });
     assert.deepEqual([...submits[0].own], [], fault);
+  }
+});
+
+test("recovery 734: a skipped redraw does not use the next safe opportunity", async () => {
+  const r = await stuckTab({ focused: true, leaveAfter: 6 });
+  assert.deepEqual(r.results, [...Array(6).fill("streaming"), "told"]);
+  assert.deepEqual(r.fronted, [2, 5]);
+  assert.deepEqual(r.reloaded, []);
+});
+
+test("recovery 734: a missing composer while writing cannot block a read-only recovery", async () => {
+  const one = await stuckTab({ missingComposer: true });
+  assert.equal(one.results.at(-1), "told");
+  assert.deepEqual(one.fronted, [2, 5]);
+  assert.deepEqual(one.reloaded, []);
+  const other = await stuckTab({ other: true, missingComposer: true });
+  assert.deepEqual(other.results, ["told"]);
+  assert.deepEqual(other.reads, [2, 5]);
+  assert.deepEqual(other.fronted, []);
+  assert.deepEqual(other.reloaded, []);
+});
+
+const done734 = {
+  outcome: "read",
+  status: 200,
+  asked: P(1),
+  prompt: P(1),
+  written: true,
+  askFound: true,
+  exchange: true,
+  final: {
+    id: M(1),
+    status: "finished_successfully",
+    endTurn: true,
+    complete: true,
+    finish: "stop",
+    chars: 123,
+  },
+};
+
+// Only the page may send a turn. A positive data check may ask the page
+// for it, without issuing another submission or another host receipt.
+async function delayed734(answers, { trusted = true, ...options } = {}) {
+  const clock = { now: 1_000_000 };
+  const kit = await shadowed({
+    clock,
+    answers,
+    stored: { shadowPrompts: { [SHADOWED]: P(1) } },
+    ...options,
+  });
+  const watch = async (prompt = P(1)) => {
+    await kit.listeners.port({
+      type: "watch",
+      shadow: true,
+      conversations: [SHADOWED],
+      live: [SHADOWED],
+      awaiting: prompt ? [[SHADOWED, prompt]] : [],
+    });
+  };
+  await watch();
+  if (trusted) kit.docs[2] = "doc-2-reloaded";
+  const verify = [];
+  const original = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = async (id, command) => {
+    if (command.op === "reread")
+      return {
+        ok: true,
+        loaded: true,
+        streaming: true,
+        promptId: P(1),
+        progress: { id: M(1), chars: 8 },
+      };
+    if (command.op === "rereadSame") {
+      verify.push(JSON.parse(JSON.stringify(command)));
+      return { ok: true, told: true, promptId: P(1) };
+    }
+    return original(id, command);
+  };
+  const read = async (advance = 120000) => {
+    clock.now += advance;
+    await kit.listeners.port({ type: "reread", conversation: SHADOWED });
+    await settle();
+  };
+  return { ...kit, read, verify, watch };
+}
+
+test("recovery 734: a later trustworthy finish asks the page for exactly that answer", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.read();
+  await kit.read(1);
+  assert.equal(kit.reads().length, 1);
+  assert.deepEqual(kit.verify, []);
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  assert.deepEqual(kit.verify, [
+    {
+      op: "rereadSame",
+      conversation: SHADOWED,
+      promptId: P(1),
+      progress: { id: M(1), chars: 8 },
+      verifyOnly: true,
+    },
+  ]);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+  assert.deepEqual(
+    readsOf(kit.posted).map((r) => r.outcome),
+    Array(3).fill("streaming"),
+  );
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: stale, untrusted or incomplete signals never authorize recovery", async () => {
+  for (const change of [
+    { trusted: false },
+    { prompt: P(2) },
+    { exchange: false },
+    { askFound: false },
+    { written: false },
+    { status: 403 },
+    { final: { ...done734.final, complete: null } },
+    { final: { ...done734.final, finish: "max_tokens" } },
+  ]) {
+    const kit = await delayed734(
+      [change.trusted === false ? done734 : { ...done734, ...change }],
+      { trusted: change.trusted !== false },
+    );
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+  }
+  for (const prompt of [null, P(2)]) {
+    const kit = await delayed734([done734, done734]);
+    await kit.watch(prompt);
+    await kit.read();
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+    assert.equal(kit.reads().length, 1);
+  }
+});
+
+test("recovery 734: repeated checks stop on a refusal and have a finite budget", async () => {
+  const kit = await delayed734(
+    Array(100).fill({ outcome: "read", status: 200, written: false }),
+  );
+  for (let i = 0; i < 80; i++) await kit.read();
+  assert.ok(kit.reads().length > 3 && kit.reads().length <= 19);
+  const refused = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    { outcome: "http", status: 429 },
+    done734,
+  ]);
+  await refused.read();
+  await refused.read();
+  await refused.read();
+  assert.equal(refused.reads().length, 2);
+  assert.deepEqual(refused.verify, []);
+});
+
+test("recovery 734: pausing during a follow-up cannot swallow a rate limit", async () => {
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734(
+    [
+      { outcome: "read", status: 200, written: false },
+      { outcome: "http", status: 429 },
+    ],
+    {
+      gate: () => (++n === 2 ? block.promise : undefined),
+      parked: [65000],
+    },
+  );
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  await kit.watch(null);
+  block.resolve();
+  await settle();
+  assert.equal(kit.shadows().at(-1).outcome, "paused");
+  assert.deepEqual(kit.verify, []);
+});
+
+test("recovery 734: a resumed wait can check again after its first ordinary read", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.watch(null);
+  await kit.read();
+  await kit.watch(P(1));
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: a cut reply cannot disable the pending web check", async () => {
+  const kit = await delayed734([done734]);
+  kit.complete(2, SHADOWED, { cut: true });
+  await settle();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+});
+
+test("recovery 734: a page still drawing gets another bounded chance with no extra data check", async () => {
+  const kit = await delayed734([done734]);
+  const original = kit.chrome.tabs.sendMessage;
+  let first = true;
+  kit.chrome.tabs.sendMessage = async (id, m) => {
+    const proof = await original(id, m);
+    if (m.op === "rereadSame" && first) {
+      first = false;
+      return { ok: false };
+    }
+    return proof;
+  };
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 2);
+  assert.equal(kit.reads().length, 1);
+});
+
+test("recovery 734: a page proof is rechecked after the stability window", async () => {
+  for (const change of ["pause", "resume", "next", "short", "wrong", "ok"]) {
+    const kit = await delayed734([done734]);
+    const original = kit.chrome.tabs.sendMessage;
+    let checked = 0;
+    kit.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op !== "rereadSame") return original(id, m);
+      checked++;
+      if (change === "pause" || change === "resume") await kit.watch(null);
+      if (change === "resume") await kit.watch();
+      if (change === "next") await kit.watch(P(2));
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: change === "wrong" ? M(2) : M(1),
+          reread: true,
+          reply: change === "short" ? "cut" : "the full answer",
+        },
+      };
+    };
+    await kit.read();
+    assert.equal(checked, 1, change);
+    const turns = kit.posted.filter((x) => x.type === "turn");
+    assert.equal(turns.length, change === "ok" ? 1 : 0, change);
+    if (turns.length) assert.equal(turns[0].reply, "the full answer");
+  }
+});
+
+test("recovery 734: a fronted retry cannot restart the original opening budget", async () => {
+  const clock = { now: 500000 };
+  let api;
+  api = load([], {
+    clock,
+    now: true,
+    stored: {},
+    onCreate: (tab) =>
+      setImmediate(() =>
+        api.listeners.message(
+          { type: "page", conversation: null, hidden: false },
+          { tab },
+        ),
+      ),
+  });
+  const seen = [];
+  const original = api.chrome.tabs.sendMessage;
+  api.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op !== "submit") return original(id, m);
+    seen.push(m);
+    return {
+      ok: false,
+      reason: "composer-mismatch",
+      pressed: false,
+      ...(!m.retryTurn && {
+        retryTurn: { key: "home", prompt: null, answer: null },
+      }),
+    };
+  };
+  await api.listeners.port({
+    type: "open",
+    requestId: "h1~0",
+    text: "a new check",
+  });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].until, undefined);
+  assert.equal(seen[1].until, seen[0].retrySince + pressBy());
+  assert.equal(seen[0].retrySince, seen[1].retrySince);
+});
+
+test("recovery 734: a withdrawn partial completion cannot disable the renewed wait", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const kit = await delayed734([pending, pending, done734]);
+  await kit.read();
+  kit.complete(2, SHADOWED, { reply: "unfinished header", reread: true });
+  await settle();
+  await kit.watch(null);
+  await kit.read();
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 2);
+  // The desk rejected a provisional page report and went back to waiting
+  // on the original prompt. A new check still needs a positive finish.
+  await kit.watch(P(1));
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 3);
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+});
+
+test("recovery 734: a provisional reply cancels in-flight work and never resets the limit", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734([pending, done734, ...Array(80).fill(pending)], {
+    gate: () => (++n === 2 ? block.promise : undefined),
+  });
+  await kit.read();
+  await kit.read();
+  kit.complete(2, SHADOWED);
+  await settle();
+  await kit.watch(P(1));
+  block.resolve();
+  await settle();
+  assert.deepEqual(kit.verify, []);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 3);
+  for (let i = 0; i < 25; i++) {
+    await kit.read(600000);
+    kit.complete(2, SHADOWED);
+    await settle();
+    await kit.watch(P(1));
+  }
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 20); // first + 18 follow-ups + one complete
+});
+
+test("recovery 734: a worker never retries a legacy receipt without a turn", async () => {
+  const submits = [];
+  const result = await sending([], {
+    rig(chrome) {
+      const original = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = async (id, m) => {
+        if (m.op !== "submit") return original(id, m);
+        submits.push(m);
+        return unsent("no-composer", false);
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(submits.length, 1);
+});
+
+test("recovery 734: a refused copy can be made later, an unconfirmed one cannot", async () => {
+  for (const mode of ["refused", "unconfirmed"]) {
+    const kit = await delayed734([done734]);
+    kit.tabs[0].active = false;
+    const api = kit.chrome.tabs;
+    const send = api.sendMessage,
+      create = api.create;
+    let made = 0;
+    api.sendMessage = async (id, m) => {
+      if (m.op === "rereadSame" && !m.verifyOnly) return { ok: false };
+      if (m.op === "rereadSame" && id === 2)
+        return { stuck: true, promptId: P(1) };
+      return send(id, m);
+    };
+    api.create = async (options) => {
+      if (++made === 1) {
+        if (mode === "unconfirmed") return new Promise(() => {});
+        throw new Error("tab creation refused");
+      }
+      const tab = await create(options);
+      kit.listeners.message(
+        {
+          type: "page",
+          conversation: SHADOWED,
+          hidden: true,
+          streaming: false,
+        },
+        { tab },
+      );
+      return tab;
+    };
+    await kit.read();
+    assert.equal(made, 1);
+    await kit.read();
+    await kit.read();
+    assert.equal(made, mode === "refused" ? 2 : 1);
+    assert.equal(kit.verify.length, mode === "refused" ? 1 : 0);
+    assert.equal(kit.reads().length, 1);
+  }
+});
+
+test("missing view 734: a blank original cannot strand the verified copy on a later read", async () => {
+  const kit = await delayed734([done734], { parked: [150000] });
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  let ready = false;
+  const checked = [];
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reload") {
+      setImmediate(() =>
+        kit.listeners.message(
+          {
+            type: "page",
+            conversation: SHADOWED,
+            hidden: true,
+            streaming: false,
+          },
+          { tab: { id } },
+        ),
+      );
+      return true;
+    }
+    if (m.op === "reread") return { ok: true, loaded: false };
+    if (m.op === "rereadSame") {
+      checked.push(m);
+      return ready ? send(id, m) : { ok: false };
+    }
+    return send(id, m);
+  };
+  await kit.read();
+  assert.equal(checked.length, 1);
+  ready = true;
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(checked.length, 2);
+  assert.ok(
+    checked.every(
+      (m) => m.verifyOnly && m.promptId === P(1) && m.progress.id === M(1),
+    ),
+  );
+  assert.equal(kit.reads().length, 1);
+});
+
+test("missing view 734: second undrawn must not pause the host before verification", async () => {
+  // This clock otherwise expires the 150 s guard in one event loop tick,
+  // even before WebCrypto has returned the page proof.
+  const kit = await delayed734(
+    [{ outcome: "read", status: 200, written: false }, done734],
+    { parked: [150000] },
+  );
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reread")
+      return { ok: true, loaded: true, undrawn: true, promptId: P(1) };
+    if (m.op === "rereadSame" && m.verifyOnly)
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          reread: true,
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: M(1),
+          reply: "verified reply",
+        },
+      };
+    return send(id, m);
+  };
+  await kit.read();
+  await kit.read();
+  const events = kit.posted
+    .filter((m) => m.type === "reread" || m.type === "turn")
+    .map((m) => m.outcome || m.phase);
+  assert.deepEqual(events, ["undrawn", "complete"]);
+});
+
+test("missing view 734: a stalled ledger cannot swallow the page report", async () => {
+  const kit = await delayed734([done734]);
+  const send = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = (id, m) =>
+    m.op === "reread"
+      ? Promise.resolve({
+          ok: true,
+          loaded: true,
+          undrawn: true,
+          promptId: P(1),
+        })
+      : send(id, m);
+  const set = kit.chrome.storage.local.set;
+  kit.chrome.storage.local.set = (items) =>
+    "shadowLedger" in items ? new Promise(() => {}) : set(items);
+  await kit.read();
+  assert.deepEqual(
+    kit.posted.filter((m) => m.type === "reread").map((m) => m.outcome),
+    ["undrawn"],
+  );
+  assert.equal(kit.verify.length, 0);
+  assert.equal(kit.reads().length, 0);
+});
+
+test("previous turn 734: a stale page triggers the current check only with both prior ids", async () => {
+  for (const mode of [
+    "ok",
+    "bad reply",
+    "other prompt",
+    "old wait",
+    "duplicate",
+    "no proof",
+  ]) {
+    const kit = await delayed734([done734], { parked: [150000, 65000] });
+    const pair = [SHADOWED, mode === "old wait" ? P(3) : P(1), P(2), M(2)];
+    // Deliver the full watch for a fresh wait, as on a new connection.
+    await kit.watch(null);
+    const watch = () =>
+      kit.listeners.port({
+        type: "watch",
+        shadow: true,
+        conversations: [SHADOWED],
+        live: [SHADOWED],
+        awaiting: [[SHADOWED, P(1)]],
+        previousTurns: mode === "duplicate" ? [pair, pair] : [pair],
+      });
+    await watch();
+    await watch();
+    const tabs = kit.chrome.tabs;
+    const send = tabs.sendMessage;
+    let checks = 0;
+    tabs.sendMessage = async (id, m) => {
+      if (m.op === "reread")
+        return {
+          ok: true,
+          loaded: true,
+          told: true,
+          promptId: mode === "other prompt" ? P(3) : P(2),
+          previousReply: mode === "bad reply" ? M(3) : M(2),
+        };
+      if (m.op === "rereadSame") {
+        checks++;
+        assert.equal(m.promptId, P(1));
+        assert.equal(m.progress.id, M(1));
+        assert.equal(m.progress.chars, 1);
+        assert.equal(m.previous.answer, M(2));
+        assert.equal(m.verifyOnly, true);
+        if (mode === "no proof") return { ok: false };
+        return {
+          verified: {
+            type: "turn",
+            phase: "complete",
+            reread: true,
+            conversation: SHADOWED,
+            promptId: P(1),
+            messageId: M(1),
+            reply: "verified",
+          },
+        };
+      }
+      return send(id, m);
+    };
+    await kit.read();
+    assert.equal(checks, Number(mode === "ok" || mode === "no proof"), mode);
+    const reports = kit.posted.filter(
+      (m) => m.type === "turn" || m.type === "reread",
+    );
+    assert.deepEqual(
+      reports.map((m) => m.phase || m.outcome),
+      mode === "ok" ? ["complete"] : ["told"],
+      mode,
+    );
+    assert.ok(reports.every((m) => !("previousReply" in m)));
   }
 });

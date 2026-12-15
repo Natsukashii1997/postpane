@@ -178,6 +178,51 @@
     return bubble?.textContent.trim() || null;
   }
 
+  // A sent prompt rendered as Markdown can lose its code delimiters.
+  // Put *only paired* marks back on matching DOM code nodes in a detached
+  // copy. Never strip an arbitrary fence line, or compare just a prefix.
+  function matchesPrompt(doc, text) {
+    const words = (value) => (value ?? "").replace(/\s/g, "");
+    if (words(lastPrompt(doc)) === words(text)) return true;
+    const node = newestPrompt(doc)?.node;
+    const bubble = node?.matches(SEL.user)
+      ? node
+      : node?.querySelector(SEL.user);
+    if (!bubble || !text.includes("`")) return false;
+    const copy = bubble.cloneNode(true);
+    const codes = [...copy.querySelectorAll("code")];
+    if (!codes.length) return false;
+    const source = text.replace(/\r\n/g, "\n");
+    const pattern = /^```([\w.+-]*)[ \t]*\n([^`]*?)\n```[ \t]*$|`([^`\n]+)`/gm;
+    let index = 0,
+      end = 0;
+    for (const part of source.matchAll(pattern)) {
+      const code = codes[index++];
+      if (!code || source.slice(end, part.index).includes("`")) return false;
+      const fenced = part[3] === undefined;
+      if (!!code.closest("pre") !== fenced) return false;
+      const language = [...code.classList].find((name) =>
+        name.startsWith("language-"),
+      );
+      if (fenced && language && language !== "language-" + part[1])
+        return false;
+      const shown = code.textContent.replace(/\r\n/g, "\n");
+      if (
+        fenced
+          ? shown !== part[2] && shown !== part[2] + "\n"
+          : shown !== part[3]
+      )
+        return false;
+      code.replaceWith(part[0]);
+      end = part.index + part[0].length;
+    }
+    return (
+      index === codes.length &&
+      !source.slice(end).includes("`") &&
+      words(copy.textContent) === words(source)
+    );
+  }
+
   /** ChatGPT's message id of the newest prompt (#410): the one thing that
    * ties an answer to the words it answers however the page draws them. */
   function lastPromptId(doc) {
@@ -316,13 +361,108 @@
   async function print(text) {
     const held = bare(text ?? "");
     if (!held) return null;
+    return exactPrint(held);
+  }
+
+  async function exactPrint(text) {
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(held),
+      new TextEncoder().encode(text),
     );
     return [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");
+  }
+
+  // Only plain text, or a paragraph per line, exactly as sent. No
+  // trimming or collapsing spaces. Preserve rich drafts and file tiles.
+  function homeText(box) {
+    const text = (n) => n.nodeType === Node.TEXT_NODE;
+    // Chrome's editor preserves a literal paste inside this unstyled
+    // span. Other elements may be user formatting or attachments.
+    const plain = (node) =>
+      [...node.childNodes].every(
+        (c) =>
+          text(c) ||
+          (c.nodeName === "SPAN" &&
+            c.hasAttribute("data-prompt-literal-paste") &&
+            c.attributes.length === 1 &&
+            [...c.childNodes].every(text)),
+      );
+    if (plain(box)) return box.textContent;
+    const lines = [...box.childNodes];
+    return lines.every((n) => n.nodeName === "P" && plain(n))
+      ? lines.map((n) => n.textContent).join("\n")
+      : null;
+  }
+
+  function exactOpening(doc, text) {
+    const node = newestPrompt(doc)?.node;
+    const bubble = node?.matches(SEL.user)
+      ? node
+      : node?.querySelector(SEL.user);
+    // The user bubble wraps its text in layout divs. Only unwrap a
+    // single uninterrupted chain, never drop a branch or a sibling.
+    let inner = bubble;
+    while (
+      inner?.childNodes.length === 1 &&
+      inner.firstChild.nodeName === "DIV"
+    )
+      inner = inner.firstChild;
+    return !!inner && homeText(inner) === text;
+  }
+
+  async function restoreHome(doc, list, untouched) {
+    const box = await waitFor(
+      () => {
+        if (!untouched()) return true;
+        const next = doc.querySelector(SEL.composer);
+        return next?.textContent && next;
+      },
+      10000,
+      doc,
+    );
+    if (!untouched() || !box || box === true) return;
+    const text = homeText(box);
+    if (!text || text.length < 12) return;
+    const current = () =>
+      untouched() &&
+      box.isConnected &&
+      doc.querySelectorAll(SEL.composer).length === 1 &&
+      doc.querySelector(SEL.composer) === box &&
+      (doc.activeElement === doc.body || doc.activeElement === box) &&
+      !hasPrompt(doc) &&
+      !lastReply(doc) &&
+      !streaming(doc) &&
+      !doc.querySelector(SEL.files) &&
+      homeText(box) === text;
+    if (!current()) return;
+    const hash = await exactPrint(text);
+    const proven = () =>
+      list.some(
+        (v) =>
+          v?.hash === hash &&
+          Number.isSafeInteger(v.at) &&
+          v.at < performance.timeOrigin &&
+          v.at <= Date.now() &&
+          Date.now() - v.at < 86400000,
+      );
+    if (!current() || !proven()) return;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (!current() || !proven()) return;
+    box.focus({ preventScroll: true });
+    if (!current() || doc.activeElement !== box) return;
+    const selection = doc.getSelection();
+    selection.selectAllChildren(box);
+    if (
+      !current() ||
+      !proven() ||
+      doc.activeElement !== box ||
+      !box.contains(selection.anchorNode) ||
+      !box.contains(selection.focusNode)
+    )
+      return;
+    doc.execCommand("delete", false);
   }
 
   /** Whether all a new chat's box holds is, spaces aside, the very words
@@ -599,15 +739,6 @@
 
   const bare = (text) => text.replace(/\s/g, "");
 
-  /** Whether the composer holds `text`, spaces aside, give or take a few
-   * characters: a code block's label more, a Markdown mark the box drew
-   * fewer. Words left from before show as far more; words that went into an
-   * attachment as fewer (#429). Only words typed in with `insertText`, when
-   * paste is not taken, are held to this; pasted ones must be the same. */
-  function holds(box, text) {
-    return Math.abs(bare(box.textContent).length - bare(text).length) <= 40;
-  }
-
   /** chatgpt.com turns one paste of somewhere between 8000 and 10000
    * characters into an attachment (#429, 2026-11-19: 8000 stayed text, 10000
    * did not). */
@@ -648,8 +779,17 @@
    * paragraphs. Whether each piece went in whole: the box grew by all of its
    * characters, spaces aside (the page takes a paste as typed, #429). */
   async function paste(doc, box, text, wait = waitFor, timely = () => {}) {
+    let written = "";
     for (const piece of pieces(text)) {
-      const want = bare(box.textContent).length + bare(piece).length;
+      timely();
+      if (
+        doc.querySelector(SEL.composer) !== box ||
+        doc.querySelector(SEL.files) ||
+        streaming(doc) ||
+        bare(box.textContent) !== written
+      )
+        return false;
+      written += bare(piece);
       const data = new DataTransfer();
       data.setData("text/plain", piece);
       const event = new ClipboardEvent("paste", {
@@ -663,7 +803,13 @@
       selection.collapseToEnd();
       timely();
       box.dispatchEvent(event);
-      if (!(await wait(() => bare(box.textContent).length >= want, 3000)))
+      if (
+        !(await wait(
+          () => bare(box.textContent).length >= written.length,
+          3000,
+        )) ||
+        bare(box.textContent) !== written
+      )
         return false;
     }
     return true;
@@ -678,6 +824,76 @@
   const LATE = Symbol("late");
   const ELSEWHERE = Symbol("elsewhere");
   const INTERRUPTED = Symbol("interrupted");
+
+  // Capture before waiting for the editor. A stop button may come and go
+  // entirely while the worker is bringing the tab forward. Keep observing
+  // until the retry ends, including a pulse within one mutation batch.
+  function watchTurn(doc) {
+    const prompt = lastPromptId(doc);
+    const latest = () => newest(doc, SEL.assistant)?.node;
+    const answerId = (node) =>
+      node?.getAttribute(IDS)?.trim().split(/\s+/).at(-1) || null;
+    const reply = latest();
+    const question = newestPrompt(doc)?.node.closest(`[${UNIT}]`);
+    const answer = answerId(reply);
+    const empty =
+      !hasPrompt(doc) && !reply && !conversationId(doc.location.href);
+    const reliable = empty || (!!prompt && !!answer && answered(doc));
+    let changed = streaming(doc);
+    const stop = (node) =>
+      node.nodeType === 1 &&
+      (node.matches('[data-testid="stop-button"]') ||
+        (node.matches("button") &&
+          STOP_LABELS.includes(node.getAttribute("aria-label"))) ||
+        streaming(node));
+    const observe = (records) => {
+      if (changed) return;
+      for (const r of records) {
+        if (
+          r.type === "attributes"
+            ? r.attributeName === IDS
+              ? (r.target === question || r.target === reply) &&
+                r.oldValue !== r.target.getAttribute(IDS)
+              : r.attributeName === "aria-label"
+                ? STOP_LABELS.includes(r.oldValue) ||
+                  STOP_LABELS.includes(r.target.getAttribute("aria-label"))
+                : r.oldValue === "stop-button" ||
+                  r.target.getAttribute("data-testid") === "stop-button"
+            : [...r.addedNodes, ...r.removedNodes].some(stop)
+        ) {
+          changed = true;
+          break;
+        }
+      }
+    };
+    const observer = new MutationObserver(observe);
+    observer.observe(doc.documentElement, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["aria-label", "data-testid", IDS],
+      attributeOldValue: true,
+    });
+    const stamp = {
+      key: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      prompt,
+      answer,
+    };
+    return {
+      stamp,
+      reliable,
+      same() {
+        observe(observer.takeRecords());
+        return (
+          !changed &&
+          !streaming(doc) &&
+          lastPromptId(doc) === prompt &&
+          answerId(latest()) === answer &&
+          (!empty || (!hasPrompt(doc) && !latest()))
+        );
+      },
+      close: () => observer.disconnect(),
+    };
+  }
 
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;
    * not ok, `pressed` says whether send was pressed (then they may have
@@ -710,6 +926,7 @@
     own = [],
     prints = [],
     untouched = () => true,
+    turn,
   ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
@@ -717,6 +934,7 @@
       if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
       if (!shows()) throw ELSEWHERE;
+      if (turn && !turn.same()) throw INTERRUPTED;
     };
     const wait = async (check, ms) => {
       const got = await waitFor(
@@ -772,8 +990,11 @@
     own = [],
     prints = [],
   ) {
+    const initialPrompt = lastPromptId(doc);
     if (streaming(doc)) return unsent("busy");
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
+    if (lastPromptId(doc) !== initialPrompt)
+      return { ok: false, reason: "busy" };
     if (!box) return unsent("no-composer");
     timely();
     box.focus();
@@ -793,6 +1014,8 @@
     // what was looked at, with nothing done to the page in between.
     const held = bare(box.textContent);
     const ours = () =>
+      doc.querySelector(SEL.composer) === box &&
+      bare(box.textContent) === held &&
       (holdsOwn(doc, [own, text].flat()) || still(box, left)) &&
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
@@ -802,23 +1025,48 @@
       box.focus();
       doc.execCommand("selectAll", false);
       timely();
+      if (!ours() || streaming(doc)) return unsent("composer-mismatch");
       doc.execCommand("delete", false);
       await wait(() => !sendReady(doc), 2000);
     }
     // Send lit with the box empty: an attachment an earlier try left beside
     // the box, which emptying it does not reach, would go out with these
     // words and be reviewed in their place (#429).
-    if (sendReady(doc)) return unsent("composer-mismatch");
-    // Pasted, the box holds the words as typed: spaces aside, the very same
-    // ones (#435 review P1-01). Typed in when paste is not taken, a few
-    // characters either way (`holds`).
-    let holding = () => bare(box.textContent) === bare(text);
-    const initialPrompt = lastPromptId(doc);
+    const files = () => !!doc.querySelector(SEL.files);
+    if (
+      sendReady(doc) ||
+      files() ||
+      bare(box.textContent) ||
+      doc.querySelector(SEL.composer) !== box
+    )
+      return unsent("composer-mismatch");
+    // The fallback can be replaced by a restored draft of the same
+    // length. Hold both paths to the actual words (#734).
+    const holding = () => bare(box.textContent) === bare(text);
     const sameBox = () =>
       doc.querySelector(SEL.composer) === box &&
       lastPromptId(doc) === initialPrompt;
+    const changed = () => {
+      if (lastPromptId(doc) !== initialPrompt)
+        return { ok: false, reason: "busy" };
+      if (streaming(doc))
+        return holding() && sameBox()
+          ? unsent("busy")
+          : { ok: false, reason: "busy" };
+      // The editor itself was replaced after the paste. Only the same
+      // unsent words in the new editor can use the existing retry.
+      if (!sameBox()) {
+        const next = doc.querySelector(SEL.composer);
+        return next && !files() && bare(next.textContent) === bare(text)
+          ? unsent("composer-mismatch")
+          : { ok: false, reason: "busy" };
+      }
+      return files() ? unsent("composer-mismatch") : null;
+    };
     put.begun = true;
     const pasted = await paste(doc, box, text, wait, timely);
+    const afterPaste = changed();
+    if (afterPaste) return afterPaste;
     let button = pasted
       ? await wait(() => holding() && sendReady(doc), 3000)
       : null;
@@ -827,7 +1075,8 @@
       // composer, such as a paste ChatGPT made an attachment (#429). Sent,
       // the page would show no words to know the answer by.
       timely();
-      if (!sameBox() || streaming(doc)) return { ok: false, reason: "busy" };
+      const beforeTyping = changed();
+      if (beforeTyping) return beforeTyping;
       if (sendReady(doc) || !bare(text).startsWith(bare(box.textContent)))
         return unsent("composer-mismatch");
       box.focus();
@@ -836,12 +1085,12 @@
       timely();
       if (
         !sameBox() ||
+        files() ||
         streaming(doc) ||
         !bare(text).startsWith(bare(box.textContent))
       )
         return { ok: false, reason: "busy" };
       doc.execCommand("insertText", false, text);
-      holding = () => holds(box, text);
       button = await wait(() => sendReady(doc), 5000);
     }
     if (!button) return unsent("send-failed");
@@ -859,8 +1108,10 @@
         : null;
     const fresh = !conversationId(doc.location.href);
     timely();
-    if (!sameBox() || sendReady(doc) !== button || !holding() || streaming(doc))
-      return { ok: false, reason: "busy" };
+    const beforeClick = changed();
+    if (beforeClick) return beforeClick;
+    if (sendReady(doc) !== button || !holding())
+      return unsent("composer-mismatch");
     button.click();
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),
@@ -1112,6 +1363,7 @@
     title,
     lastReply,
     lastPrompt,
+    matchesPrompt,
     hasPrompt,
     lastPromptId,
     answered,
@@ -1123,9 +1375,12 @@
     holdsOwn,
     print,
     leftBefore,
+    restoreHome,
+    exactOpening,
     reveal,
     behind,
     markdown,
+    watchTurn,
     submit,
   };
 })();

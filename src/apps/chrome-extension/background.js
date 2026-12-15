@@ -11,6 +11,7 @@ let port = null;
 let reached = false;
 let retry = 5000;
 let watched = new Set();
+let awaiting = new Map();
 const pages = new Map(); // tabId -> {conversation, hidden}
 const opening = new Map(); // tabId -> requestId
 const waiters = new Map(); // tabId -> [resolve]
@@ -34,6 +35,7 @@ function connect() {
   port.onDisconnect.addListener(() => {
     const said = chrome.runtime.lastError?.message;
     port = null;
+    awaiting.clear();
     listed = false;
     showState(said ?? "");
     reconnect();
@@ -96,6 +98,7 @@ async function onHost(message) {
       ended = new Set(message.ended || []);
       endedRelays = new Set(message.endedRelays || []);
       live = new Set(message.live || []);
+      updateAwaiting(message.awaiting, message.previousTurns);
       closeEnded();
       listed = true;
       showState();
@@ -128,7 +131,7 @@ async function onHost(message) {
       break;
     case "reread":
       await using(message.conversation, () =>
-        reread(message.conversation, message.anew === true),
+        reread(message.conversation, message.anew === true, true),
       );
       break;
     case "snapshot": {
@@ -289,12 +292,13 @@ async function submit(
     if (reply?.value?.failed) return closed;
     return reply?.value ?? { ok: false, reason: "timeout" };
   };
-  const first = await attempt(ask);
+  const { retryTurn, ...first } = await attempt(ask);
   if (
     first.ok ||
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
+  if (first.pressed === false && !retryTurn?.key) return first;
   if (first.pressed !== false && !conversation) return first;
   // Give the existing page a chance to draw the receipt in front. The
   // focus change and both phases share the original worker budget.
@@ -314,7 +318,7 @@ async function submit(
     });
     return proof.ok ? proof : both(first, proof);
   }
-  return attempt({ ...ask, until: askUntil });
+  return attempt({ ...ask, until: askUntil, retryTurn });
 }
 
 // The host owns this list. A cache write cannot annul a verified send.
@@ -328,12 +332,20 @@ async function open(text, project, request) {
   );
   if (!tab) return { ok: false, reason: "timeout", pressed: false };
   opening.set(tab.id, true);
+  if (text?.length >= 12) {
+    homes.set(tab.id, {
+      expected: exactPrint(text).catch(() => null),
+      at: Date.now(),
+    });
+    while (homes.size > PRINTS_MOST) homes.delete(homes.keys().next().value);
+  }
   await group(tab.id);
   let result = { ok: false };
   try {
     return (result = await openIn(tab, text, CHECK.test(request ?? "")));
   } finally {
     opening.delete(tab.id);
+    if (!result.ok) homes.delete(tab.id);
     // Whose it is: a handoff whose opening failed knows no conversation, and
     // its tab is closed by this once it ended (#542 review P1-01); a
     // conversation only when the words may have gone into it, and it shows
@@ -402,6 +414,18 @@ async function openIn(tab, text, whole = false) {
   // The prompt's id ties its answer to it (#410); a new conversation's
   // page may only show it once it has its address.
   const promptId = result.promptId ?? state.promptId ?? null;
+  const home = homes.get(tab.id);
+  if (
+    home &&
+    result.ok &&
+    state.exact === true &&
+    promptId &&
+    state.promptId === promptId
+  ) {
+    home.promptId = promptId;
+    home.conversation = page.conversation;
+    saveAnswered(tab.id).catch(() => {});
+  } else homes.delete(tab.id);
   return {
     ok: true,
     conversation: page.conversation,
@@ -620,10 +644,15 @@ async function reach(conversation, until, makeMissing = true) {
     if (again === false) return { reloaded: true };
   }
   if (!makeMissing) return {};
+  return makeOnce(conversation, until);
+}
+
+function makeOnce(conversation, until, allow) {
+  if (making.has(conversation)) return {};
   // Said at once, before anything is waited for: another looking for a tab
   // meanwhile waits for this one.
   const asked = {};
-  const made = make(conversation, until, asked);
+  const made = make(conversation, until, asked, allow);
   const done = made.then(() => asked.till).catch(() => {});
   making.set(conversation, done);
   done.then(
@@ -639,9 +668,9 @@ async function reach(conversation, until, makeMissing = true) {
  * the tab it made, if any, shows the conversation or `MADE_BY` is up, to
  * wait on past `until`: a tab just made has no address yet, and is not
  * found at the conversation's (review P2-02). */
-async function make(conversation, until, asked = {}) {
+async function make(conversation, until, asked = {}, allow) {
   const open = await tabsAt(conversation, until);
-  if (!open || open.length >= TABS_MOST) return {};
+  if (!open || open.length >= TABS_MOST || (allow && !allow(open))) return {};
   if (Date.now() >= until) return {};
   const url = `${HOME}c/${conversation}`;
   const loaded = (p) => p.conversation === conversation;
@@ -815,13 +844,43 @@ async function keepPrint(text) {
 async function print(text) {
   const held = (text ?? "").replace(/\s/g, "");
   if (!held) return null;
+  return exactPrint(held);
+}
+async function exactPrint(text) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(held),
+    new TextEncoder().encode(text),
   );
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+// The opening and its first reply can arrive in either order. The older
+// pre-submit fingerprints never authorize an edit in a person's new tab.
+const homes = new Map();
+const answered = cachedList(
+  async () =>
+    (await chrome.storage.local.get("answeredHomes")).answeredHomes ?? [],
+  (answeredHomes) => chrome.storage.local.set({ answeredHomes }),
+);
+async function saveAnswered(id) {
+  const h = homes.get(id);
+  if (!h?.promptId || !h.reply) return;
+  homes.delete(id);
+  const r = h.reply;
+  if (
+    h.promptId !== r.promptId ||
+    h.conversation !== r.conversation ||
+    Date.now() - h.at > 2 * 60 * 60 * 1000
+  )
+    return;
+  const hash = await h.expected;
+  if (!hash) return;
+  const at = Date.now();
+  await answered.edit((list) =>
+    [...list.filter((v) => v?.hash !== hash), { hash, at }].slice(-PRINTS_MOST),
+  );
 }
 
 /** The tab showing `conversation`: as reported, else by its address. */
@@ -840,11 +899,54 @@ async function tabShowing(conversation) {
 // reloaded) gets one first; a closed one stays closed (#433). What the
 // read found, and how the tab stood, goes back to PostPane (#457).
 // `anew`: of its page loaded again first, whatever it shows (#669).
-async function reread(conversation, anew = false) {
+async function reread(conversation, anew = false, scheduled = false) {
   if (!watched.has(conversation)) return;
-  const found = await readAgain(conversation, anew);
-  post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
-  shadowRead(conversation, "reread", { pageOutcome: found.outcome });
+  const wait = awaiting.get(conversation);
+  const { previousReply, ...found } = await readAgain(conversation, anew);
+  const expected =
+    wait && wait === awaiting.get(conversation) ? wait.prompt : null;
+  if (wait && !expected) return;
+  const behind =
+    found.outcome === "told" &&
+    !!wait?.previous &&
+    found.promptId === wait.previous.prompt &&
+    previousReply === wait.previous.answer;
+  const current =
+    expected && (behind || !found.promptId || expected === found.promptId);
+  const missing =
+    current && (behind || ["unloaded", "undrawn"].includes(found.outcome));
+  const verify =
+    current &&
+    !found.heldBy &&
+    (missing ||
+      (found.promptId &&
+        ["streaming", "stale", "waiting"].includes(found.outcome)));
+  const report = () =>
+    post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
+  // Two consecutive undrawn reports can pause the host. Give this
+  // scheduled verification its chance first, never post a stale failure
+  // over the verified turn. Other reads still report immediately.
+  if (!missing) report();
+  const follow = verify && wait.cue ? followSignal(conversation, wait) : null;
+  const reading = shadowRead(
+    conversation,
+    "reread",
+    // The host still gets its original report for #699 if verification
+    // fails. Only the check of the waiting prompt sees a missing view.
+    { pageOutcome: behind ? "undrawn" : found.outcome },
+    current &&
+      (scheduled || !ledger[conversation + ":" + expected]?.includes("reread"))
+      ? expected
+      : undefined,
+  );
+  if (missing) {
+    // A storage write can hang even when the page and network have
+    // their own timeouts. Never make reporting depend on it forever.
+    await by(Date.now() + READ_BY + REACH_BY + 4 * ASK_BY, () =>
+      Promise.allSettled([follow, reading]),
+    );
+    if (awaiting.get(conversation) === wait) report();
+  } else follow?.catch(() => {});
 }
 
 /** What reading `conversation` again found (`outcome`) and how its tab
@@ -876,7 +978,11 @@ async function readAgain(conversation, anew = false) {
   // another conversation by now, counts as not answering.
   const ask = () =>
     by(Date.now() + ASK_BY, () =>
-      chrome.tabs.sendMessage(tabId, { op: "reread", conversation }),
+      chrome.tabs.sendMessage(tabId, {
+        op: "reread",
+        conversation,
+        ...(wait?.previous && { previous: wait.previous }),
+      }),
     ).then((said) => (said === true || said?.ok === false ? null : said));
   const settled = async () => {
     let answer = await ask();
@@ -890,14 +996,37 @@ async function readAgain(conversation, anew = false) {
     }
     return answer;
   };
+  const wait = awaiting.get(conversation);
   let answer = anew && !at.reloaded ? null : await settled();
+  if (
+    wait &&
+    wait === awaiting.get(conversation) &&
+    wait.prompt === answer?.promptId &&
+    answer.progress?.id
+  ) {
+    const before =
+      wait.progress?.id === answer.progress.id ? wait.progress.chars : 0;
+    wait.progress = {
+      id: answer.progress.id,
+      chars: Math.max(before, answer.progress.chars),
+    };
+  }
   // A page gone bad reads the same however often it is asked, and was told
   // as ChatGPT's page having changed (#669, 2026-12-11): loaded again once,
   // it shows what ChatGPT has. Not while it writes or holds Changhao's
   // words, nor without the network: then it is not known what is there.
   let held = false;
   const why = {};
-  if ((anew || doubtful(answer)) && !at.reloaded) {
+  // No composer is required for a read. Trying to reload a writing
+  // page would be refused, also skipping the safe sibling/redraw checks.
+  const readingStream =
+    answer?.streaming &&
+    answer.promptId &&
+    answer.progress &&
+    !answer.stale &&
+    answer.loaded &&
+    answer.missing?.every((part) => part === "composer");
+  if ((anew || (doubtful(answer) && !readingStream)) && !at.reloaded) {
     held = !(await loadIdle(tabId, conversation, Date.now() + REACH_BY, why));
     // Not loaded again for a read `anew`: whether it writes, it says still.
     if (!held || anew) answer = await (held ? ask() : settled());
@@ -918,7 +1047,12 @@ async function readAgain(conversation, anew = false) {
   const hidden = !!answer?.undrawn || blank || redraw;
   let fronted = hidden && !stood.active;
   if (hidden) {
-    const redrawn = await drawnInFront(tabId, ask, redraw);
+    const redrawn = await drawnInFront(
+      tabId,
+      ask,
+      !!redraw,
+      redraw || undefined,
+    );
     if (redrawn) answer = redrawn;
     else if (redraw) fronted = false;
   }
@@ -933,6 +1067,7 @@ async function readAgain(conversation, anew = false) {
     // The newest prompt there: one of PostPane's before its last says that
     // one is not (#669).
     ...(answer?.promptId && { promptId: answer.promptId }),
+    ...(answer?.previousReply && { previousReply: answer.previousReply }),
   };
 }
 
@@ -973,8 +1108,14 @@ function shouldRedraw(tabId, conversation, answer) {
     return false;
   }
   if (now < previous.next) return false;
-  previous.next = now + 20 * 60000;
-  return true;
+  // The user may be working in the window. Claim the cooldown only
+  // when actually about to try, and only for this unchanged answer.
+  return () => {
+    if (stillStreams.get(tabId) !== previous || Date.now() < previous.next)
+      return false;
+    previous.next = Date.now() + 20 * 60000;
+    return true;
+  };
 }
 
 /** Whether what a page answered a read is not to be gone by until it is
@@ -1152,7 +1293,7 @@ const REREAD_PAUSE = 2000;
 // was in front comes back, unless the person moved on meanwhile. The window
 // itself is not raised: one off screen still draws nothing (#457). What the
 // page last answered in front; null when it was not asked there.
-async function drawnInFront(tabId, ask, backgroundOnly = false) {
+async function drawnInFront(tabId, ask, backgroundOnly = false, claim) {
   // Every tab made active from here on, before anything is asked of Chrome
   // (round 7 review P2-05): those of its window but this one are the
   // person's doing. Its window is known only once Chrome says, so they are
@@ -1182,6 +1323,7 @@ async function drawnInFront(tabId, ask, backgroundOnly = false) {
       return null;
     // Not known to be in front in time, it is not read as if it were. The
     // ask is not over for that: Chrome may still put it in front.
+    if (claim && !claim()) return null;
     const putting = Promise.resolve()
       .then(() => chrome.tabs.update(tabId, active))
       .catch(() => null);
@@ -1820,7 +1962,7 @@ function statusSoon() {
 
 // While PostPane's shadow switch is on, a reply is also read from the data
 // chatgpt.com loads for itself (data.js, in the page's own world), and what
-// that found is told beside what the page drew: recorded, never acted on.
+// that found is recorded. A trusted finish may prompt a DOM recheck only.
 // Each prompt is read at most three times, each on something that happened:
 // the page reported its reply, PostPane had it read again, 20 s after it was
 // sent; a read is one request, or two when the prompt is further back. Only
@@ -2373,7 +2515,7 @@ function sending(conversation) {
 }
 
 /** Reads `conversation` from the data, once per prompt for each `why`, and
- * tells PostPane what that found, with `beside` (what the page made of it).
+ * with bounded follow-ups while still waiting (#734). Reports `beside` (what the page made of it).
  * The prompt is `named`, else the one the page's reply answers, else the
  * one PostPane's words became. It is marked read before it is read. A read
  * that failed ends the reads of that conversation; one signed out, refused
@@ -2410,6 +2552,193 @@ async function readShadow(conversation, why, beside, named) {
   }
 }
 
+// Authorization comes only from the host. Keep the same object while
+// the same wait continues, invalidate pending work even on pause/resume.
+function updateAwaiting(pairs = [], previousTurns = []) {
+  // This is a hint about a *specific* accepted answer, never evidence
+  // for the current one. Do not infer it from cached prompts or lengths.
+  const priors = new Map();
+  for (const tuple of previousTurns ?? []) {
+    if (!Array.isArray(tuple) || tuple.length !== 4) continue;
+    const [id, current, prompt, answer] = tuple;
+    if (!tuple.every(isId) || current === prompt) continue;
+    priors.set(id, priors.has(id) ? null : { current, prompt, answer });
+  }
+  const next = new Map();
+  for (const [id, prompt] of pairs) {
+    if (!isId(id) || !isId(prompt) || !watched.has(id) || !live.has(id))
+      continue;
+    if (next.has(id)) {
+      next.set(id, null);
+      continue;
+    }
+    const old = awaiting.get(id);
+    const prior = priors.get(id);
+    const previous = prior?.current === prompt ? prior : undefined;
+    if (old?.prompt === prompt) {
+      // A refreshed watch must not reset the creation or retry budget.
+      // Invalidate pending proofs if the pair has been withdrawn.
+      if (
+        old.previous?.prompt !== previous?.prompt ||
+        old.previous?.answer !== previous?.answer
+      )
+        old.previous = undefined;
+      next.set(id, old);
+    } else next.set(id, { prompt, previous });
+  }
+  awaiting = next;
+}
+
+// The ledger survives worker suspension. Use only scheduled rereads,
+// with no new polling loop. The first 8 follow-ups are at least 2 min
+// apart, then at least 10 min, never more than 18 additional reads.
+function reserveRead(whys, why, check, now) {
+  if (!whys.includes(why)) return [...whys, why];
+  // "complete" records a page report, not acceptance by the desk. The
+  // desk can withdraw a partial answer and renew the same wait (#669).
+  // Keep every prior reservation so renewal never resets the budget.
+  if (!check || why !== "reread") return;
+  const times = whys.filter(
+    (w) => typeof w === "string" && w.startsWith("check@"),
+  );
+  if (!times.length || times.length >= 19) return;
+  const last = Number(times.at(-1).slice(6));
+  if (
+    !Number.isFinite(last) ||
+    now - last < (times.length <= 8 ? 2 : 10) * 60000
+  )
+    return;
+  return [...whys, "check@" + now];
+}
+
+function finishedSignal(answer, prompt) {
+  const f = answer.final;
+  return (
+    answer.trusted === true &&
+    answer.status === 200 &&
+    answer.outcome === "read" &&
+    answer.askFound &&
+    answer.exchange &&
+    answer.written &&
+    answer.asked === prompt &&
+    answer.prompt === prompt &&
+    isId(f?.id) &&
+    f.chars > 0 &&
+    f.status === "finished_successfully" &&
+    f.complete === true &&
+    f.endTurn === true &&
+    f.finish === "stop"
+  );
+}
+
+// The data supplies no words and never advances the handoff. If the
+// only tab confirms the same turn is stuck, give the DOM one fresh,
+// inactive copy. Never reload it, activate it, or reopen a closed tab.
+async function checkPage(conversation, wait, messageId, current) {
+  const previous = wait.previous;
+  const usable = () =>
+    current() &&
+    previous === wait.previous &&
+    messageId !== previous?.answer &&
+    (!wait.progress || wait.progress.id === messageId);
+  const ask = async (id) => {
+    if (!usable()) return null;
+    const proof = await by(Date.now() + ASK_BY, () =>
+      chrome.tabs.sendMessage(id, {
+        op: "rereadSame",
+        conversation,
+        promptId: wait.prompt,
+        progress: { id: messageId, chars: wait.progress?.chars || 1 },
+        verifyOnly: true,
+        ...(previous && { previous }),
+      }),
+    );
+    // The host can withdraw the wait during the content script's 600 ms
+    // stability check. Only a still-current response may be handed on.
+    if (!usable() || pages.get(id)?.conversation !== conversation) return null;
+    // A content script from before verifyOnly already sent its own turn.
+    // Do not ask it twice or fabricate a turn from its acknowledgement.
+    if (proof?.told === true && proof.promptId === wait.prompt) return true;
+    const msg = proof?.verified;
+    if (
+      msg?.type === "turn" &&
+      msg.phase === "complete" &&
+      msg.reread &&
+      !msg.cut &&
+      msg.conversation === conversation &&
+      msg.promptId === wait.prompt &&
+      msg.messageId === messageId &&
+      typeof msg.reply === "string" &&
+      msg.reply.trim() &&
+      msg.reply.length >= (wait.progress?.chars || 1)
+    ) {
+      onPage(msg, { tab: { id } });
+      return true;
+    }
+    if (
+      (previous &&
+        proof?.previousReply === previous.answer &&
+        proof.promptId === previous.prompt) ||
+      (proof?.missingView === true &&
+        (!proof.promptId || proof.promptId === wait.prompt)) ||
+      (proof?.stuck && proof.promptId === wait.prompt)
+    )
+      return "stuck";
+    return false;
+  };
+  let stuck;
+  for (const [id, page] of [...pages]) {
+    if (page.conversation !== conversation) continue;
+    const result = await ask(id);
+    if (result === true) return true;
+    if (result === "stuck") stuck = id;
+  }
+  if (stuck === undefined || !usable() || wait.made) return false;
+  const allow = (open) => {
+    if (
+      !usable() ||
+      open.length !== 1 ||
+      open[0].id !== stuck ||
+      open[0].active !== false ||
+      open[0].pendingUrl ||
+      pages.get(stuck)?.conversation !== conversation
+    )
+      return false;
+    return true;
+  };
+  const { tabId, made } = await makeOnce(
+    conversation,
+    Date.now() + REACH_BY,
+    allow,
+  );
+  // Definite refusal leaves the next scheduled check a chance. A timed
+  // out create may yet deliver its tab, so it consumes the single slot.
+  if (made) wait.made = true;
+  if (tabId === undefined) return false;
+  for (let n = 0; n < 3 && usable(); n++) {
+    if (n) await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
+    if ((await ask(tabId)) === true) return true;
+  }
+  return false;
+}
+
+// Only retry the DOM, and only alongside the next ordinary rereads.
+// A fresh page may initially have an address but no visible history.
+async function followSignal(conversation, wait) {
+  if (wait?.checking) return wait.checking;
+  if (!wait?.cue || !wait.cue.current() || wait.attempts >= 3) return;
+  wait.attempts++;
+  const { id, current } = wait.cue;
+  wait.checking = using(conversation, () =>
+    checkPage(conversation, wait, id, current),
+  );
+  try {
+    if (await wait.checking) wait.cue = null;
+  } finally {
+    wait.checking = null;
+  }
+}
+
 /** One read, as `readShadow` says; what it found, once told. */
 async function readOnce(conversation, why, beside, named, begun) {
   const pausedAs = pause;
@@ -2424,9 +2753,42 @@ async function readOnce(conversation, why, beside, named, begun) {
     named !== undefined ? named : (fromPage ?? prompts[conversation] ?? null);
   const key = `${conversation}:${promptId ?? "none"}`;
   const whys = ledger[key] ?? [];
-  if (whys.includes(why)) return;
+  const wait = awaiting.get(conversation);
+  const check =
+    wait &&
+    wait.prompt === promptId &&
+    !pausedAs &&
+    (why === "writing" ||
+      (why === "reread" &&
+        named === promptId &&
+        ["streaming", "undrawn", "stale", "waiting", "unloaded"].includes(
+          beside.pageOutcome,
+        )));
+  const current = () =>
+    check &&
+    shadow &&
+    generation === begun &&
+    !!port &&
+    awaiting.get(conversation) === wait &&
+    !pause &&
+    !unread.has(conversation);
+  const repeated = whys.includes(why);
+  if (
+    repeated &&
+    current() &&
+    why === "reread" &&
+    !whys.some((w) => typeof w === "string" && w.startsWith("check@"))
+  ) {
+    // Legacy or paused first read: start a cooldown, without an extra request.
+    ledger[key] = [...whys, "check@" + told.at];
+    await chrome.storage.local.set({ shadowLedger: ledger });
+    return;
+  }
+  const reserved = reserveRead(whys, why, current() && !wait?.checked, told.at);
+  if (!reserved) return;
+  if (why === "reread" && check && !repeated) reserved.push("check@" + told.at);
   delete ledger[key];
-  ledger[key] = [...whys, why];
+  ledger[key] = reserved;
   trim(ledger);
   await chrome.storage.local.set({
     shadowLedger: ledger,
@@ -2434,11 +2796,12 @@ async function readOnce(conversation, why, beside, named, begun) {
   });
   told.asked = promptId;
   const gone = () => begun !== generation || !shadow;
+  const withdrawn = () => gone() || (repeated && !current());
   const superseded = () => post({ ...told, outcome: "superseded" });
-  if (gone()) return superseded();
+  if (withdrawn()) return superseded();
   if (!promptId) return post({ ...told, outcome: "no-prompt" });
   const tabId = await tabShowing(conversation);
-  if (gone()) return superseded();
+  if (withdrawn()) return superseded();
   if (tabId === null) return post({ ...told, outcome: "no-tab" });
   const ran = await by(Date.now() + READ_BY, () =>
     chrome.scripting.executeScript({
@@ -2474,6 +2837,12 @@ async function readOnce(conversation, why, beside, named, begun) {
   }
   post({ ...told, ...answer });
   if (refused && pause === pausedAs) await paused(answer.status, tabId);
+  if (current() && !wait.checked && finishedSignal(answer, promptId)) {
+    wait.checked = true;
+    wait.cue = { id: answer.final.id, current };
+    wait.attempts = 0;
+    await followSignal(conversation, wait);
+  }
   return answer;
 }
 
@@ -2580,7 +2949,8 @@ function summary(raw, promptId) {
 
 // --- Content scripts ---------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener(onPage);
+function onPage(message, sender) {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return;
   if (message.type === "page") {
@@ -2606,6 +2976,33 @@ chrome.runtime.onMessage.addListener((message, sender) => {
       again(message.conversation);
       return;
     }
+    const home = homes.get(tabId);
+    if (
+      home &&
+      !home.reply &&
+      message.phase === "complete" &&
+      !message.cut &&
+      !message.reread &&
+      message.promptId &&
+      message.messageId &&
+      message.prompt &&
+      message.reply?.trim()
+    ) {
+      home.reply = {
+        conversation: message.conversation,
+        promptId: message.promptId,
+      };
+      saveAnswered(tabId).catch(() => {});
+    }
+    const wait = awaiting.get(message.conversation);
+    if (
+      wait &&
+      ((message.phase === "complete" && message.promptId === wait.prompt) ||
+        (message.phase === "start" &&
+          message.promptId &&
+          message.promptId !== wait.prompt))
+    )
+      awaiting.delete(message.conversation);
     // Answered, they are in the conversation: in the box, they would be his.
     if (message.phase === "complete")
       dropWords(message.conversation, message.promptId, !message.reread);
@@ -2629,7 +3026,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     // Words PostPane sent are back in the box: what the page shows is not
     // to be gone by (#669).
     again(message.conversation);
-});
+}
 
 /** Reads `conversation` again, not asked by PostPane to: one read at a
  * time, however many signs the page gives of having been cut off. */
@@ -2645,6 +3042,7 @@ async function again(conversation) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  homes.delete(tabId);
   stillStreams.delete(tabId);
   pages.delete(tabId);
   if (tabId in blank) {

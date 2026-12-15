@@ -9,6 +9,7 @@
 // tab the extension makes loads before they are set, from the real site.
 import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -1145,6 +1146,9 @@ test("relay recovery: a manual send during the second paste never gets a fallbac
   const text = "【驿窗送审 h1~send42】\nsecond paste";
   try {
     await page.evaluate(() => {
+      document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      ).dataset.chatgptSearchMessageIds = "p2";
       const slot = document.querySelector("#slot");
       slot.type = "button";
       slot.style.cssText = "display:block;width:80px;height:30px";
@@ -1333,3 +1337,709 @@ test("relay recovery: a trusted press before the first message owns the composer
     await page.close();
   }
 });
+
+test("recovery 734: a hidden tab still writing can recover the whole answer without touching its draft", async () => {
+  const { page, id, url, tabId } = await cutPage(734);
+  const before = loads.get(url);
+  await page.evaluate(() => {
+    document.querySelector(".ProseMirror").textContent = "保留这一段";
+    const button = document.getElementById("slot");
+    button.type = "button";
+    button.setAttribute("aria-label", "停止");
+  });
+  const front = await context.newPage();
+  await front.bringToFront();
+  const activeTab = () =>
+    worker.evaluate(async () =>
+      (await chrome.tabs.query({ active: true })).map((t) => t.id),
+    );
+  const previous = await activeTab();
+  assert.ok(!previous.includes(tabId));
+  const verify = (messageId) =>
+    worker.evaluate(
+      async ([id, mid]) => {
+        await checkPage(id, { prompt: "p8" }, mid, () => true);
+      },
+      [id, messageId],
+    );
+  try {
+    await verify("another-turn");
+    assert.equal(loads.get(url), before);
+    await verify("m9");
+    assert.equal(loads.get(url), before + 1);
+    const completed = (await heardOf(id, "turn")).filter(
+      (m) => m.phase === "complete",
+    );
+    assert.deepEqual(
+      completed.map((m) => [m.messageId, m.reply, m.promptId]),
+      [["m9", "写到一半，写完了", "p8"]],
+    );
+    assert.equal(
+      await page.locator(".ProseMirror").textContent(),
+      "保留这一段",
+    );
+    assert.deepEqual(await activeTab(), previous);
+  } finally {
+    await Promise.all(
+      context
+        .pages()
+        .filter((p) => p === front || p.url() === url)
+        .map((p) => p.close()),
+    );
+  }
+});
+
+test("recovery 734: raw text and rendered inline/fenced code with the same request", async () => {
+  const { page, id, tabId } = await open(831);
+  const prefix = "【驿窗送审 h1~send5】\n渲染差异\n";
+  const results = [];
+  try {
+    await page.evaluate(() => {
+      document
+        .querySelector('[data-chatgpt-search-unit-key$=":2:user"]')
+        .setAttribute("data-chatgpt-search-message-ids", "p2");
+      document.querySelector(".ProseMirror").textContent = "retained";
+      window.clicks = 0;
+      document.addEventListener("click", () => window.clicks++);
+    });
+    for (const [kind, original] of [
+      ["inline", "`a + b`"],
+      ["fence", "\x60\x60\x60js\na + b\n\x60\x60\x60"],
+    ]) {
+      const verify = prefix + original;
+      for (const mode of [
+        "literal",
+        "rendered",
+        "different",
+        "no-code",
+        "extra",
+      ]) {
+        await page.evaluate(
+          ({ kind, mode, prefix, verify }) => {
+            const bubble = document.querySelector(
+              '[data-chatgpt-search-unit-key$=":2:user"] [data-user-message-bubble]',
+            );
+            bubble.textContent = mode === "literal" ? verify : prefix;
+            if (mode !== "literal") {
+              const code = document.createElement("code");
+              code.textContent = mode === "different" ? "a - b" : "a + b";
+              if (mode === "no-code") bubble.append(code.textContent);
+              else if (kind === "inline") bubble.append(code);
+              else {
+                const pre = document.createElement("pre");
+                pre.append(code);
+                bubble.append(pre);
+              }
+              if (mode === "extra") bubble.append("more");
+            }
+          },
+          { kind, mode, prefix, verify },
+        );
+        const result = await worker.evaluate(
+          ({ tabId, verify, id }) =>
+            chrome.tabs.sendMessage(tabId, {
+              op: "submit",
+              until: 0,
+              verify,
+              conversation: id,
+            }),
+          { tabId, verify, id },
+        );
+        results.push([kind, mode, result.ok, result.reason ?? ""]);
+      }
+    }
+    const clicks = await page.evaluate(() => window.clicks);
+    const retained = await page.locator(".ProseMirror").textContent();
+
+    assert.equal(clicks, 0);
+    assert.equal(retained, "retained");
+    assert.deepEqual(
+      results.map((x) => x[2]),
+      [true, true, false, false, false, true, true, false, false, false],
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+test("recovery 734: a composer redrawn after paste submits the current opening exactly once", async () => {
+  const page = await context.newPage();
+  const url = "https://chatgpt.com/g/g-p-ok/project";
+  try {
+    await page.goto(url);
+    const tabId = await worker.evaluate(async (url) => {
+      const [tab] = await chrome.tabs.query({ url, active: true });
+      return (await ready(tab.id, 4000)) && tab.id;
+    }, url);
+    assert.ok(tabId);
+    await page.evaluate(() => {
+      // A project landing page has no conversation history.
+      document.querySelector("main").replaceChildren();
+      window.presses = [];
+      const box = document.querySelector(".ProseMirror");
+      const slot = document.querySelector("#slot");
+      slot.addEventListener(
+        "click",
+        () =>
+          window.presses.push(
+            document.querySelector(".ProseMirror").textContent,
+          ),
+        true,
+      );
+      box.addEventListener(
+        "paste",
+        () => {
+          const next = box.cloneNode(true);
+          box.replaceWith(next);
+          next.addEventListener("paste", (e) => {
+            e.preventDefault();
+            next.textContent = e.clipboardData.getData("text/plain");
+          });
+          new MutationObserver(
+            () => (slot.disabled = !next.textContent.trim()),
+          ).observe(next, {
+            subtree: true,
+            characterData: true,
+            childList: true,
+          });
+          slot.disabled = false;
+        },
+        { once: true },
+      );
+    });
+    const result = await worker.evaluate(
+      async (tabId) => submit(tabId, "new check", Date.now() + 14000, null),
+      tabId,
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(await page.evaluate(() => window.presses), ["new check"]);
+  } finally {
+    await page.close();
+  }
+});
+
+// A saved opening is not by itself evidence of delivery. Use a fresh
+// home document, a real extension click and a reply to the opening.
+for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
+  test(
+    "recovery 734: a home restore needs the exact answered opening, with no interaction " +
+      (project ? "from a project" : "from home"),
+    async () => {
+      const home = "https://chatgpt.com/";
+      const text = project
+        ? "【驿窗送审 h99~0】\nopening check"
+        : "opening check 74";
+      const digest = createHash("sha256").update(text).digest("hex");
+      const base = fixture.replace(
+        /<main[^>]*>[\s\S]*?<\/main>/,
+        "<main></main>",
+      );
+      const opened = conversation(740);
+      const tabs = [];
+      try {
+        served.set(
+          project || home,
+          base.replace(
+            "</body>",
+            `<script>
+      slot.addEventListener("click", () => {
+        const bubble=document.querySelector("[data-user-message-bubble]");
+        if (window.sent.includes("\\n")) {
+          bubble.replaceChildren(...window.sent.split("\\n").map(line=>Object.assign(document.createElement("p"),{textContent:line})));
+        } else {
+          bubble.innerHTML="<div><div><div data-search-result-target><div><div></div></div></div></div></div>";
+          bubble.querySelector("div div div div div").textContent=window.sent;
+        }
+        history.pushState({}, "", "/c/${opened}");
+      });
+    </script></body>`,
+          ),
+        );
+        const ack = await worker.evaluate(
+          ([text, project]) => open(text, project, "check-example"),
+          [text, project],
+        );
+        assert.equal(ack.ok, true);
+        assert.equal(ack.promptId, "p9");
+        const sent = await pageAt(opened);
+        tabs.push(sent);
+        const proof = async () =>
+          (
+            await worker.evaluate(
+              async () =>
+                (await chrome.storage.local.get("answeredHomes"))
+                  .answeredHomes ?? [],
+            )
+          ).filter((v) => v.hash === digest);
+        const restore = async (words, extra = "") => {
+          const page = await context.newPage();
+          tabs.push(page);
+          served.set(
+            home,
+            base.replace(
+              "</body>",
+              `<script>
+        box.textContent = ${JSON.stringify(words)};
+        ${extra}
+        window.clicks = 0;
+        slot.addEventListener("click", () => window.clicks++);
+      </script></body>`,
+            ),
+          );
+          await page.goto(home);
+          return page;
+        };
+        // A verified reread can still be a provisional half answer. A
+        // sibling, even with the right IDs, does not own the opening tab.
+        await worker.evaluate(
+          ({ opened, text }) => {
+            const tab = tabFor(opened);
+            if (!tab || !homes.has(tab))
+              throw new Error("missing original opening");
+            const msg = {
+              type: "turn",
+              phase: "complete",
+              conversation: opened,
+              promptId: "p9",
+              messageId: "m10",
+              prompt: text,
+              reply: "provisional",
+            };
+            onPage({ ...msg, reread: true }, { tab: { id: tab } });
+            onPage(msg, { tab: { id: tab + 1000000 } });
+          },
+          { opened, text },
+        );
+        const pending = await restore(text);
+        await new Promise((r) => setTimeout(r, 1000));
+        assert.equal(await pending.locator(".ProseMirror").textContent(), text);
+        assert.deepEqual(await proof(), []);
+        await sent.evaluate(() => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div data-chatgpt-search-unit-key="x:10:assistant" data-chatgpt-search-message-ids="m10"><p data-d-component="text">received</p></div>',
+            );
+          document.getElementById("slot").type = "submit";
+          document.getElementById("slot").setAttribute("aria-label", "发送");
+        });
+        for (let n = 0; n < 35 && !(await proof()).length; n++)
+          await new Promise((r) => setTimeout(r, 100));
+        const kept = await proof();
+        assert.equal(kept.length, 1);
+        assert.ok(!JSON.stringify(kept).includes(text));
+        const exact = await restore(
+          text,
+          project
+            ? 'const p=document.createElement("p");p.textContent=box.textContent;box.replaceChildren(p);'
+            : 'const p=document.createElement("p");const s=document.createElement("span");s.setAttribute("data-prompt-literal-paste","");s.textContent=box.textContent;p.append(s);box.replaceChildren(p);',
+        );
+        await exact.waitForFunction(
+          () => document.querySelector(".ProseMirror").textContent === "",
+          null,
+          { timeout: 4000 },
+        );
+        assert.equal(await exact.evaluate(() => window.clicks), 0);
+        const reload = await restore(text);
+        await reload.keyboard.press("ArrowLeft");
+        await reload.reload();
+        const rich = await restore(
+          text,
+          'box.innerHTML="<p><b>"+box.textContent+"</b></p>";',
+        );
+        const touched = await restore(text);
+        await touched.keyboard.press("ArrowLeft");
+        const other = await restore(text + " ");
+        const file = await restore(
+          text,
+          'box.before(Object.assign(document.createElement("div"),{innerHTML:"<div data-composer-attachments><div></div></div>"}));',
+        );
+        const edited = await restore(
+          text,
+          'setTimeout(()=>box.textContent+="!",100);',
+        );
+        const lateFile = await restore(
+          text,
+          'setTimeout(()=>box.insertAdjacentHTML("beforebegin","<div data-composer-attachments><div></div></div>"),100);',
+        );
+        await worker.evaluate(
+          (kept) =>
+            chrome.storage.local.set({
+              answeredHomes: [{ ...kept[0], at: Date.now() - 86400001 }],
+            }),
+          kept,
+        );
+        const expired = await restore(text);
+        await new Promise((r) => setTimeout(r, 1200));
+        for (const [p, w] of [
+          [expired, text],
+          [rich, text],
+          [reload, text],
+          [lateFile, text],
+          [pending, text],
+          [touched, text],
+          [other, text + " "],
+          [file, text],
+          [edited, text + "!"],
+        ]) {
+          assert.equal(await p.locator(".ProseMirror").textContent(), w);
+          assert.equal(await p.evaluate(() => window.clicks), 0);
+        }
+      } finally {
+        served.delete(home);
+        if (project) served.delete(project);
+        for (const p of tabs) await p.close();
+      }
+    },
+  );
+}
+
+// The remote changes are not local trusted input. Hold the reply from
+// the real content script across the gap, without faking its first result.
+for (const [i, change] of [
+  "waiting",
+  "prompt",
+  "answer",
+  "pulse",
+  "unknown",
+  "unchanged",
+].entries()) {
+  test(
+    "recovery 734: preserve the first turn across retries - " + change,
+    async () => {
+      const { page, tabId, id } = await open(810 + i);
+      try {
+        await page.evaluate((change) => {
+          const prompt = document.querySelector(
+            '[data-chatgpt-search-unit-key$=":2:user"]',
+          );
+          if (change !== "unknown")
+            prompt.dataset.chatgptSearchMessageIds = "p2";
+          const box = document.querySelector(".ProseMirror");
+          window.clicks = 0;
+          document
+            .querySelector("#slot")
+            .addEventListener("click", () => window.clicks++, true);
+          if (change === "waiting") {
+            box.remove();
+            window.restore = () => {
+              prompt.dataset.chatgptSearchMessageIds = "remote";
+              document.querySelector("form").prepend(box);
+            };
+          } else {
+            box.addEventListener(
+              "focus",
+              () => {
+                const next = box.cloneNode(true);
+                box.replaceWith(next);
+                next.addEventListener("paste", (e) => {
+                  e.preventDefault();
+                  next.textContent = e.clipboardData.getData("text/plain");
+                  document.getElementById("slot").disabled = false;
+                });
+              },
+              { once: true },
+            );
+          }
+        }, change);
+        if (change === "waiting") {
+          await worker.evaluate(
+            async ({ tabId, id }) => {
+              globalThis.pending734 = submit(
+                tabId,
+                "pending",
+                Date.now() + 9000,
+                id,
+              );
+              // A second message to this document lands after the first handler
+              // has started and before the composer exists.
+              await chrome.tabs.sendMessage(tabId, { op: "alive" });
+            },
+            { tabId, id },
+          );
+          await page.evaluate(() => window.restore());
+        } else {
+          await worker.evaluate(
+            async ({ tabId, id }) => {
+              const post = chrome.tabs.sendMessage;
+              let release, ready;
+              const seen = new Promise((r) => (ready = r)),
+                gate = new Promise((r) => (release = r));
+              const calls = [];
+              chrome.tabs.sendMessage = async (...args) => {
+                const res = await post.apply(chrome.tabs, args);
+                if (args[1].op === "submit") {
+                  calls.push({
+                    pressed: res.pressed,
+                    base: res.retryTurn,
+                    received: args[1].retryTurn,
+                  });
+                  if (calls.length === 1) {
+                    ready();
+                    await gate;
+                  }
+                }
+                return res;
+              };
+              const pending = submit(tabId, "pending", Date.now() + 9000, id);
+              globalThis.finish734 = async () => {
+                release();
+                try {
+                  return { result: await pending, calls };
+                } finally {
+                  chrome.tabs.sendMessage = post;
+                }
+              };
+              await seen;
+            },
+            { tabId, id },
+          );
+          await page.evaluate((change) => {
+            if (change === "prompt")
+              document.querySelector(
+                '[data-chatgpt-search-unit-key$=":2:user"]',
+              ).dataset.chatgptSearchMessageIds = "remote";
+            if (change === "answer")
+              document.querySelector(
+                '[data-chatgpt-search-unit-key$=":3:assistant"]',
+              ).dataset.chatgptSearchMessageIds = "other";
+            if (change === "pulse") {
+              const button = document.getElementById("slot");
+              button.type = "button";
+              button.setAttribute("aria-label", "停止");
+              button.setAttribute("aria-label", "发送");
+              button.type = "submit";
+            }
+          }, change);
+        }
+        const { result, calls } = await worker.evaluate(
+          async (wait) => (wait ? { result: await pending734 } : finish734()),
+          change === "waiting",
+        );
+        const sent = change === "unchanged";
+        assert.equal(await page.evaluate(() => window.clicks), sent ? 1 : 0);
+        assert.equal(result.ok, sent);
+        if (!sent)
+          assert.equal(await page.locator(".ProseMirror").textContent(), "");
+        if (change === "unknown") assert.equal(calls.length, 1);
+        if (sent) {
+          assert.equal(calls.length, 2);
+          assert.equal(calls[0].pressed, false);
+          assert.equal(calls[0].base.prompt, "p2");
+          assert.equal(calls[0].base.answer, "m2");
+          assert.deepEqual(calls[1].received, calls[0].base);
+        }
+      } finally {
+        await worker.evaluate(() => {
+          delete globalThis.pending734;
+          delete globalThis.finish734;
+        });
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const [n, state] of [
+  "unloaded",
+  "undrawn",
+  "blank",
+  "another prompt",
+  "another answer",
+  "unbound answer",
+  "recent interaction",
+  "active tab",
+].entries()) {
+  test(
+    "missing view 734: verify a finished turn on a fresh page - " + state,
+    async () => {
+      const { page, id, url } = await cutPage(7340 + n);
+      const before = loads.get(url);
+      const recover = n < 3;
+      await page.evaluate((state) => {
+        const question = document.querySelector(
+          '[data-chatgpt-search-message-ids="p8"]',
+        );
+        const reply = document.querySelector(
+          '[data-chatgpt-search-message-ids="m9"]',
+        );
+        document.querySelector(".ProseMirror").textContent = "保留草稿";
+        if (state === "blank") document.querySelector("main").replaceChildren();
+        if (state === "unbound answer")
+          document.querySelector("main").replaceChildren(reply);
+        if (["recent interaction", "active tab", "unloaded"].includes(state))
+          reply.remove();
+        if (state === "undrawn") reply.querySelector("p").textContent = "";
+        if (state === "another prompt") {
+          question.dataset.chatgptSearchMessageIds = "p10";
+          reply.remove();
+        }
+        if (state === "another answer") {
+          reply.dataset.chatgptSearchMessageIds = "m10";
+          reply.querySelector("p").textContent = "";
+        }
+      }, state);
+      if (state === "recent interaction")
+        await page.locator(".ProseMirror").click();
+      const front = await context.newPage();
+      const foreground = state === "active tab" ? page : front;
+      await foreground.bringToFront();
+      try {
+        const result = await worker.evaluate(
+          async ([id, state]) => {
+            const wait = {
+              prompt: "p8",
+              cue: { id: "m9", current: () => true },
+              attempts: 0,
+            };
+            if (state === "undrawn") {
+              // This fixture has no native host. A 5 s reconnect during
+              // the foreground redraw would cancel the simulated wait.
+              const native = chrome.runtime.connectNative;
+              chrome.runtime.connectNative = () => {
+                throw new Error("offline fixture");
+              };
+              awaiting.set(id, wait);
+              try {
+                await reread(id, false, true);
+              } finally {
+                chrome.runtime.connectNative = native;
+                awaiting.delete(id);
+              }
+            } else await followSignal(id, wait);
+            return { done: !wait.cue, made: !!wait.made };
+          },
+          [id, state],
+        );
+        assert.deepEqual(result, { done: recover, made: recover });
+        assert.equal(loads.get(url), before + Number(recover));
+        const completed = (await heardOf(id, "turn")).filter(
+          (m) => m.phase === "complete",
+        );
+        assert.deepEqual(
+          completed.map((m) => [m.messageId, m.promptId, m.reply]),
+          recover ? [["m9", "p8", "写到一半，写完了"]] : [],
+        );
+        assert.equal(
+          await page.locator(".ProseMirror").textContent(),
+          "保留草稿",
+        );
+        assert.equal(
+          await foreground.evaluate(() => document.visibilityState),
+          "visible",
+        );
+      } finally {
+        await Promise.all(
+          context
+            .pages()
+            .filter((p) => p === front || p.url() === url)
+            .map((p) => p.close()),
+        );
+      }
+    },
+  );
+}
+
+for (const [n, mode] of [
+  "early",
+  "scheduled",
+  "another reply",
+  "unrelated",
+  "withdrawn",
+  "paused",
+  "used",
+].entries()) {
+  test(
+    "previous turn 734: short answer while the original shows a long prior answer - " +
+      mode,
+    async () => {
+      const n2 = 7400 + n;
+      const url = address(conversation(n2));
+      const key = (x) =>
+        `0b1c2d3e-0000-4000-8000-${String(x).padStart(12, "0")}`;
+      const [p1, m1, p2, m2, other] = [1, 2, 3, 4, 5].map(key);
+      const html = (p, m, words) =>
+        answer(words)
+          .replace('ids="p8"', 'ids="' + p + '"')
+          .replace('ids="m9"', 'ids="' + m + '"');
+      served.set(
+        url,
+        html(
+          mode === "unrelated" ? other : p1,
+          mode === "another reply" ? other : m1,
+          "旧".repeat(3652),
+        ),
+      );
+      const { page, id } = await open(n2);
+      served.set(url, html(p2, m2, "新".repeat(77)));
+      const before = loads.get(url);
+      if (mode === "used") await page.locator(".ProseMirror").click();
+      const front = await context.newPage();
+      await front.bringToFront();
+      try {
+        const result = await worker.evaluate(
+          async ({ id, p1, m1, p2, m2, mode }) => {
+            const original = chrome.runtime.connectNative;
+            const send = post;
+            const events = [];
+            chrome.runtime.connectNative = () => {
+              throw new Error("offline fixture");
+            };
+            post = (m) => {
+              if (m.conversation === id) events.push(m);
+            };
+            try {
+              live.add(id);
+              const pairs = [[id, p2]];
+              updateAwaiting(pairs, [[id, p2, p1, m1]]);
+              const wait = awaiting.get(id);
+              wait.cue = { id: m2, current: () => awaiting.get(id) === wait };
+              wait.attempts = 0;
+              wait.checked = true;
+              if (mode === "withdrawn") updateAwaiting(pairs, []);
+              if (mode === "paused") updateAwaiting([]);
+              if (mode === "scheduled") await reread(id, false, true);
+              else await followSignal(id, wait);
+              return {
+                made: !!wait.made,
+                turns: events
+                  .filter(
+                    (m) =>
+                      m.type === "turn" &&
+                      m.phase === "complete" &&
+                      m.promptId === p2,
+                  )
+                  .map((m) => [m.messageId, m.reply.length, m.reread]),
+              };
+            } finally {
+              awaiting.delete(id);
+              live.delete(id);
+              post = send;
+              chrome.runtime.connectNative = original;
+            }
+          },
+          { id, p1, m1, p2, m2, mode },
+        );
+        const recover = mode === "early" || mode === "scheduled";
+        assert.deepEqual(result, {
+          made: recover,
+          turns: recover ? [[m2, 77, true]] : [],
+        });
+        assert.equal(loads.get(url), before + Number(recover));
+        assert.equal(
+          await front.evaluate(() => document.visibilityState),
+          "visible",
+        );
+        assert.equal(await page.locator(".ProseMirror").textContent(), "");
+      } finally {
+        await Promise.all(
+          context
+            .pages()
+            .filter((p) => p === front || p.url() === url)
+            .map((p) => p.close()),
+        );
+      }
+    },
+  );
+}

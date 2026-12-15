@@ -1675,7 +1675,7 @@ pub(crate) fn caller_session(caller: &Value) -> Option<String> {
 /// followed (#257), queued ones for a session that went quiet run in the
 /// background (L-14), conversations ChatGPT went quiet in read again
 /// (#356), and sessions told of trouble before any answer (#318).
-pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk) -> Value {
+pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk, snapshot: &Value) -> Value {
     let now = now_ms();
     let lines = AppLines(app);
     if !desk.catch_up(&lines, now) {
@@ -1683,7 +1683,9 @@ pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk) -> Value {
     }
     desk.wake_queued(&lines, now);
     desk.reread(&lines, now);
-    desk.tell(&lines, now);
+    if snapshot.is_object() {
+        desk.tell_ready(&lines, now, snapshot);
+    }
     desk.projection_told(&lines, now)
 }
 

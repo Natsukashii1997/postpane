@@ -3,7 +3,7 @@
 //! sidebar, and the session that handed its work over waited on, unaware;
 //! now it is told once, through the way words go back to it, and the
 //! card's line for the trouble says whether it was.
-use super::{Desk, Lines, Unsent, CLAUDE};
+use super::{Desk, Lines, Unsent, CLAUDE, CODEX};
 use crate::handoff::book::{self, by_doer, Handoff, Trouble};
 use agent_hud_runtime::l10n;
 
@@ -12,9 +12,29 @@ impl Desk {
     /// started, once: openings that took too long and waits gone too long
     /// are found first. Nothing runs in the background for it: a session
     /// that cannot take it now finds it in its queue. Whether anything changed.
+    #[cfg(test)]
     pub(crate) fn tell(&self, lines: &dyn Lines, now: i64) -> bool {
+        self.tell_ready(lines, now, &serde_json::Value::Null)
+    }
+    pub(super) fn tell_ready(
+        &self,
+        lines: &dyn Lines,
+        now: i64,
+        snapshot: &serde_json::Value,
+    ) -> bool {
         let mut changed = self.late(now);
-        let untold = self.lock().untold(self.since);
+        // Keep a timeout in the book while its Codex thread is busy. Once
+        // accepted by the client's queue it can no longer be withdrawn.
+        // tell_one rechecks the step after claiming the handoff.
+        let untold = {
+            let book = self.lock();
+            let mut pending = book.untold(self.since);
+            pending.retain(|(id, _, trouble)| {
+                !matches!(trouble, Trouble::NoAnswer(_) | Trouble::Undrawn)
+                    || !book.get(id).is_some_and(|h| codex_busy(h, snapshot))
+            });
+            pending
+        };
         for (id, at, trouble) in untold {
             changed |= self.tell_one(lines, &id, at, &trouble, now);
         }
@@ -74,6 +94,27 @@ impl Desk {
     }
 }
 
+// Use the snapshot being projected. Reading the app's backend again here
+// would take its lock a second time. A quiet turn can still be in flight.
+fn codex_busy(h: &Handoff, snapshot: &serde_json::Value) -> bool {
+    h.doer.as_deref() == Some(CODEX)
+        && snapshot["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|session| {
+                let live = &session["liveFacts"];
+                session["source"] == CODEX
+                    && session["id"].as_str() == Some(h.claude_session.as_str())
+                    && (matches!(
+                        session["state"].as_str(),
+                        Some("running" | "waiting" | "waitingForApproval")
+                    ) || (!live["turnStartedAt"].is_null()
+                        && live["endedAt"].is_null()
+                        && live["outcome"].is_null()))
+            })
+}
+
 /// A session being told of trouble: the book's other changes wait
 /// (`Desk::quiet`) till it is dropped.
 struct Telling<'a>(&'a Desk);
@@ -98,14 +139,14 @@ pub(super) fn notice_text(handoff: &Handoff, trouble: &Trouble) -> String {
         // handoff carries on: not told there will be no answer (P2-01).
         Trouble::NotOpened(error) => format!("驿窗没能确认 ChatGPT 审核会话已打开（{error}），这次送审目前记为失败，先别等它的回信。Chrome 插件之后若报来打开成功，驿窗会接回这次接力，回信照常转回这里。先不要再调用 relay_to_chatgpt：常浩可以在驿窗接力卡上点「重试」，重试成功后回信也照常转回这里；常浩让你重送时再调用。请向常浩说明送审目前没发出去。"),
         Trouble::NoAnswer(waited) => format!(
-            "{}，驿窗的自动往返已经停下，这次接力交常浩处理。{}ChatGPT 之后回信，驿窗仍会收下：{}。先不要再调用 relay_to_chatgpt 重送，请向常浩说明还在等 ChatGPT 回信。",
+            "{}，驿窗的自动往返已经停下，这次接力交常浩处理。{}ChatGPT 之后回信，驿窗仍会收下：{}。先不要再调用 relay_to_chatgpt 重送。",
             waited.why(),
             waited.hint(),
             later(handoff)
         ),
         // Answered all the same: the person opening the tab draws it (#457).
         Trouble::Undrawn => format!(
-            "ChatGPT 已经答完，但它所在的标签页没画出回信（那个 Chrome 窗口多半不在屏幕上），驿窗读不到，自动往返已经停下，这次接力交常浩处理。常浩点开那个 ChatGPT 标签页，驿窗就能收下回信：{}。先不要再调用 relay_to_chatgpt 重送，请向常浩说明回信已在 ChatGPT 里，点开那个标签页就能收回。",
+            "当时 ChatGPT 已经答完，但标签页没画出回信，自动往返已经停下。仍未收回时可点开原 ChatGPT 标签页核实。{}。先不要再调用 relay_to_chatgpt 重送。",
             later(handoff)
         ),
         // Not ChatGPT being slow: what to fix is PostPane's extension (#548).
@@ -147,6 +188,11 @@ pub(super) fn notice_text(handoff: &Handoff, trouble: &Trouble) -> String {
         Trouble::Confirmed => book::correction_head(handoff),
         _ => book::notice_head(handoff),
     };
+    if matches!(trouble, Trouble::NoAnswer(_) | Trouble::Undrawn) {
+        // A message already accepted by another client's queue can outlive
+        // this stop. It is a dated observation, never an unconditional task.
+        return format!("{head}这是当时的记录，接力 {}，已计 {} 轮。先用 relay_list 核对当前状态。若这张接力已不在列表、轮次或停因已变、已恢复或已收到回信，忽略本通知，不再要求常浩处理。只有仍在同一次暂停时才说明情况。记录如下。{what}",handoff.id,handoff.counted());
+    }
     format!("{head}{what}")
 }
 

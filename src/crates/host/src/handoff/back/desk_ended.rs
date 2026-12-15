@@ -1,7 +1,7 @@
 //! 接力结束后关掉它的 ChatGPT 标签页（#542）：每次刷新告诉插件哪些会话的接力都已结束、
 //! 哪些接力已结束、哪些会话还有接力在用，插件只关「驿窗接力」组里的标签页。
 use super::{Desk, Lines};
-use crate::handoff::book::{Book, Status};
+use crate::handoff::book::{Book, Handoff, Phase, Status, StepKind};
 use agent_hud_runtime::chatgpt::Ended;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -43,6 +43,65 @@ pub(crate) fn ended_handoffs(book: &Book) -> Vec<String> {
     ids.into_iter().collect()
 }
 
+// A background page can still be showing the previous reply, notably
+// while the short answer to a format request is already available.
+// Never skip a gap in the history to find an older pair with ids.
+fn previous(h: &Handoff) -> Option<(&str, &str)> {
+    use StepKind::{Ask, Format, Reply};
+    let mut turns = h
+        .steps
+        .iter()
+        .rev()
+        .filter(|s| matches!(s.kind, Ask | Format | Reply));
+    let current = turns.next()?;
+    let answer = turns.next()?;
+    let question = turns.next()?;
+    if !matches!(current.kind, Ask | Format)
+        || answer.kind != Reply
+        || !matches!(question.kind, Ask | Format)
+    {
+        return None;
+    }
+    let prompt = question.asked_id.as_deref()?;
+    let id = answer.key.as_deref()?;
+    (!prompt.is_empty() && !id.is_empty() && current.asked_id.as_deref() != Some(prompt))
+        .then_some((prompt, id))
+}
+
+/// The shadow switch alone cannot authorize an additional check: the
+/// desk still has to be waiting on these exact, acknowledged words.
+fn awaiting(book: &Book, ended: &mut Ended) {
+    for h in book.list.iter().filter(|h| {
+        h.status == Status::Open
+            && h.auto
+            && !h.unsure()
+            && matches!(h.phase, Phase::Delivered | Phase::Working)
+            && !(h.gate.rereading.epoch == h.phase_at
+                && (h.gate.rereading.failed || h.gate.rereading.stopped))
+    }) {
+        let Some(prompt) = h
+            .last_asked()
+            .and_then(|step| step.asked_id.as_ref())
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(id) = &h.chatgpt_conversation else {
+            continue;
+        };
+        ended.awaiting.push((id.clone(), prompt.clone()));
+        ended.wait_epochs.push(h.phase_at);
+        if let Some((prior, reply)) = previous(h) {
+            ended.previous_turns.push((
+                id.clone(),
+                prompt.clone(),
+                prior.to_owned(),
+                reply.to_owned(),
+            ));
+        }
+    }
+}
+
 impl Desk {
     /// The snapshot's handoffs as of `now`, and then the extension told what
     /// ended (#542): told after, so one the snapshot ends (24 hours idle) is
@@ -52,12 +111,14 @@ impl Desk {
         let snapshot = self.projection(now);
         let ended = {
             let book = self.lock();
-            Ended {
+            let mut state = Ended {
                 conversations: ended_conversations(&book),
                 handoffs: ended_handoffs(&book),
                 live: live_conversations(&book),
                 ..Ended::default()
-            }
+            };
+            awaiting(&book, &mut state);
+            state
         };
         lines.ended(&ended);
         snapshot

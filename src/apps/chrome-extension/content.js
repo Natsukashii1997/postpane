@@ -162,14 +162,18 @@
   }
 
   function tellComplete(reply, extra = {}) {
-    const prompt = page.lastPrompt(document);
     reported = reply.messageId;
     reportedChars = reply.markdown.length;
     expecting = false;
     sentWords = null;
     way.at = 0;
     done = page.lastPromptId(document) ?? done;
-    tell({
+    tell(completion(reply, extra));
+  }
+
+  function completion(reply, extra) {
+    const prompt = page.lastPrompt(document);
+    return {
       type: "turn",
       phase: "complete",
       conversation: page.conversationId(location.href),
@@ -188,7 +192,7 @@
       ...(begunAt && begun === page.lastPromptId(document) && { begunAt }),
       at: Date.now(),
       ...extra,
-    });
+    };
   }
 
   /** Nothing written after the newest prompt, the page not writing: no
@@ -415,6 +419,7 @@
     );
   function onCommand(command, _sender, reply) {
     if (command.op === "submit") {
+      globalThis.PostPaneHome?.abort();
       // Words for a conversation go into no other (#507 review P1-03): the
       // tab may show another since it was asked whether it is there. Looked
       // to here, and by page.js before each thing it does to the box. A
@@ -432,7 +437,6 @@
         const text = command.verify;
         const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(text)?.[1];
         const id = page.lastPromptId(document);
-        const words = (value) => (value ?? "").replace(/\s/g, "");
         const matches = request && page.marked(document, request).marked;
         const found =
           bound &&
@@ -448,7 +452,7 @@
           ((page.streaming(document) && writingFor() === id) ||
             (page.answered(document) &&
               !!page.lastReply(document)?.markdown.trim())) &&
-          words(page.lastPrompt(document)) === words(text);
+          page.matchesPrompt(document, text);
         reply(
           found
             ? { ok: true, promptId: id }
@@ -472,6 +476,26 @@
         reply({ ok: false, reason: "draft", pressed: false });
         return false;
       }
+      const retry = command.retryTurn;
+      const previous = way.retry;
+      way.retry = null;
+      if (previous) clearTimeout(previous.timer);
+      // No retry in a new document, on a changed turn, or from an older
+      // content script that could not prove which turn it started on.
+      if (
+        retry &&
+        (!previous ||
+          previous.stamp.key !== retry.key ||
+          previous.stamp.prompt !== retry.prompt ||
+          previous.stamp.answer !== retry.answer ||
+          !previous.same())
+      ) {
+        previous?.close();
+        reply({ ok: false, reason: "busy" });
+        return false;
+      }
+      if (!retry) previous?.close();
+      const turn = retry ? previous : page.watchTurn(document);
       way.draft = false;
       way.submitAction = action;
       way.going++;
@@ -480,24 +504,48 @@
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      page.submit(document, text, until, shows, own, prints, untouched).then(
-        (result) => {
-          way.going--;
-          if (result.ok || result.pressed !== false) way.at = Date.now();
-          if (result.ok) {
-            expecting = true;
-            sentWords = command.text;
-            gone = !page.holdsOwn(document, sentWords);
-            soon();
-          }
-          reply(result);
-        },
-        (error) => {
-          way.going--;
-          way.at = Date.now();
-          reply({ ok: false, reason: "send-failed", detail: String(error) });
-        },
-      );
+      page
+        .submit(document, text, until, shows, own, prints, untouched, turn)
+        .then(
+          (result) => {
+            way.going--;
+            if (result.ok || result.pressed !== false) way.at = Date.now();
+            if (result.ok) {
+              expecting = true;
+              sentWords = command.text;
+              gone = !page.holdsOwn(document, sentWords);
+              soon();
+            }
+            if (
+              !retry &&
+              command.retrySince &&
+              !result.ok &&
+              result.pressed === false &&
+              ["send-failed", "composer-mismatch", "no-composer"].includes(
+                result.reason,
+              ) &&
+              turn.reliable &&
+              untouched() &&
+              turn.same()
+            ) {
+              way.retry = turn;
+              turn.timer = setTimeout(() => {
+                if (way.retry === turn) way.retry = null;
+                turn.close();
+              }, 30000);
+              reply({ ...result, retryTurn: turn.stamp });
+            } else {
+              turn.close();
+              reply(result);
+            }
+          },
+          (error) => {
+            turn.close();
+            way.going--;
+            way.at = Date.now();
+            reply({ ok: false, reason: "send-failed", detail: String(error) });
+          },
+        );
       return true;
     }
     // PostPane heard nothing of a turn it waits on (#356): the newest reply,
@@ -532,6 +580,24 @@
       // earlier one of PostPane's says its last words are not there (#669).
       const newest = page.behind(document) ? null : page.lastPromptId(document);
       if (newest) shown.promptId = newest;
+      // A reply to the immediately preceding question can remain on
+      // screen long after an acknowledged follow-up has finished.
+      const previous = command.previous;
+      const prior =
+        previous?.prompt &&
+        previous.prompt === newest &&
+        previous.current !== newest &&
+        previous.answer &&
+        previous.answer === seen?.messageId &&
+        ready() &&
+        !page.broke(document) &&
+        !page.cutOff(document) &&
+        !stale &&
+        !way.leaving &&
+        !stopped &&
+        !way.going &&
+        !inUse() &&
+        (!way.touchedAt || Date.now() - way.touchedAt >= IN_USE);
       const matches = (current) =>
         !sibling ||
         (!!command.conversation &&
@@ -551,6 +617,57 @@
           !seen?.markdown.trim() ||
           shape.some((x) => x !== "composer"))
       ) {
+        if (
+          prior &&
+          command.verifyOnly &&
+          command.promptId === previous.current &&
+          command.progress?.id &&
+          command.progress.id !== previous.answer
+        ) {
+          reply({
+            ok: false,
+            previousReply: previous.answer,
+            promptId: newest,
+          });
+          return false;
+        }
+        // A hidden document may have only the question, a blank answer
+        // shell, or no history. This can ask for a read-only copy, never
+        // attest to an answer. The last reply may predate the question.
+        const prompt = page.lastPromptId(document);
+        const answered = page.answered(document);
+        if (
+          command.verifyOnly &&
+          command.progress?.id &&
+          command.promptId &&
+          (prompt ? prompt === command.promptId : !seen) &&
+          (!answered ||
+            !seen?.messageId ||
+            seen.messageId === command.progress.id) &&
+          (!answered || !seen?.markdown.trim()) &&
+          !page.broke(document) &&
+          !page.streaming(document) &&
+          !way.leaving &&
+          !stopped &&
+          !way.going &&
+          (!way.touchedAt || Date.now() - way.touchedAt >= IN_USE) &&
+          !inUse()
+        ) {
+          reply({ ok: false, missingView: true, promptId: prompt });
+          return false;
+        }
+        // Distinguish a stuck copy of the exact turn from a different
+        // prompt or regeneration. This is never a receipt.
+        if (
+          matches(seen) &&
+          (page.streaming(document) || stale || page.cutOff(document)) &&
+          !way.leaving &&
+          !stopped &&
+          !inUse()
+        ) {
+          reply({ ok: false, stuck: true, promptId: newest });
+          return false;
+        }
         reply({ ok: false });
         return false;
       }
@@ -630,12 +747,21 @@
           matches(now) &&
           now?.messageId === seen.messageId &&
           now.markdown === seen.markdown;
+        if (sibling && command.verifyOnly) {
+          reply(
+            told
+              ? { verified: completion(now, { reread: true }) }
+              : { ok: false },
+          );
+          return;
+        }
         if (told) tellComplete(now, { reread: true });
         reply({
           ok: true,
           streaming: page.streaming(document),
           told,
           loaded,
+          ...(told && prior && { previousReply: previous.answer }),
           ...shown,
         });
       }, 600);
@@ -649,6 +775,7 @@
         conversation: shown,
         title: page.title(document),
         promptId: page.lastPromptId(document),
+        exact: page.exactOpening(document, command.text),
         ours:
           shown === command.conversation &&
           page.opened(
@@ -782,6 +909,28 @@
   globalThis.PostPaneContentStop = stop;
 
   report();
+  const home = globalThis.PostPaneHome;
+  if (home && !home.signal.aborted && !kept) {
+    const untouched = () =>
+      !stopped &&
+      !!chrome.runtime?.id &&
+      !home.signal.aborted &&
+      !way.action &&
+      !way.draft &&
+      !way.going &&
+      !way.leaving &&
+      location.href === "https://chatgpt.com/";
+    // Snapshot evidence once at arrival. A reply received later must
+    // never authorize a change to a draft already sitting on this page.
+    chrome.storage.local
+      .get("answeredHomes")
+      .then(({ answeredHomes }) => {
+        if (untouched() && Array.isArray(answeredHomes) && answeredHomes.length)
+          return page.restoreHome(document, answeredHomes, untouched);
+      })
+      .catch(() => {})
+      .finally(() => home.abort());
+  }
   // Writing already as it begins (loaded mid-answer, or put in again): no
   // change to writing is seen here, so the beginning is told now; PostPane
   // holds words back by it (#507 review round 4, P1-04).
