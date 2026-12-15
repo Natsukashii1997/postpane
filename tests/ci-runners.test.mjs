@@ -312,3 +312,18 @@ test("when a write times out but GitHub advances the attempt, read back instead 
   assert.equal(sent, 1);
   assert.equal(checks, 2);
 });
+
+test("real browser files run one at a time with the full extension glob and original time limit", async () => {
+  const { SUITES } = await import("../src/tooling/test-all.mjs");
+  const { scripts } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url)),
+  );
+  assert.equal(
+    scripts["test:extension"],
+    "node --test --test-concurrency=1 src/apps/chrome-extension/test/*.test.mjs",
+  );
+  assert.equal(
+    SUITES.find(([, , args]) => args.includes("test:extension"))[3],
+    600000,
+  );
+});

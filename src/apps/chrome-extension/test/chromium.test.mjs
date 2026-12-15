@@ -23,7 +23,7 @@ import {
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const extension = fileURLToPath(new URL("..", import.meta.url));
@@ -92,6 +92,7 @@ let context;
 let worker;
 let server;
 let scratch;
+let initialTabs;
 // How often each address was loaded: a tab loaded again loads its own.
 const loads = new Map();
 // Words ChatGPT has as an address's newest prompt, which a page loaded
@@ -157,6 +158,21 @@ before(async () => {
   worker =
     context.serviceWorkers()[0] ??
     (await context.waitForEvent("serviceworker"));
+  if (!context.pages().length) await context.newPage();
+  initialTabs = await worker.evaluate(async () =>
+    (await chrome.tabs.query({})).map((tab) => tab.id),
+  );
+});
+// Only the disposable profile above. Include tabs made by the worker and
+// discarded tabs that Playwright can no longer see. Keep the initial tab so
+// the browser stays alive. All tabs within a scenario still run together.
+afterEach(async () => {
+  await worker.evaluate(async (keep) => {
+    const ids = (await chrome.tabs.query({}))
+      .map((tab) => tab.id)
+      .filter((id) => !keep.includes(id));
+    if (ids.length) await chrome.tabs.remove(ids);
+  }, initialTabs);
 });
 after(async () => {
   await context?.close();
@@ -245,6 +261,15 @@ test("Chrome gives a discarded tab a new id; words for its conversation load it 
   assert.equal(await page.evaluate(() => window.sent), "下一轮");
 });
 
+test("a completed scenario leaves no ChatGPT tabs competing with the next one", async () => {
+  const urls = await worker.evaluate(async () =>
+    (await chrome.tabs.query({ url: "https://chatgpt.com/*" })).map(
+      (tab) => tab.url,
+    ),
+  );
+  assert.deepEqual(urls, []);
+});
+
 test("reading again loads a discarded tab again, and reads it", async () => {
   const { tabId, id } = await open(2);
   await inFront();
@@ -264,13 +289,21 @@ test("a page too busy to answer is not loaded again: the words go to a tab made 
   await inFront();
   // Its thread held for longer than a sending waits on it: no message is
   // answered and no script goes in meanwhile.
+  // A timer scheduled in a background tab can start *after* the worker
+  // has already sent its message. Observe entry into the busy task first.
+  const entered = page.waitForEvent(
+    "console",
+    (message) => message.text() === "fixture busy",
+  );
   await page.evaluate(() => {
     window.kept = "not loaded again";
     setTimeout(() => {
       const until = Date.now() + 14000;
+      console.log("fixture busy");
       while (Date.now() < until);
     }, 0);
   });
+  await entered;
   const before = loads.get(address(id));
   const sent = await worker.evaluate((id) => send(id, "下一轮"), id);
   assert.equal(sent.ok, true, JSON.stringify(sent));

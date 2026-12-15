@@ -7,7 +7,8 @@
 - 时间：开工 `2026-12-16 01:31`。主干运行 49592772587 连续三次没分到 Mac，三次均无步骤执行。
 - 主线：✅ Linux 预检和 Mac 选型、✅ 容量判定与有界恢复，▶ 全量检查与审查，⏳ 合并后主干实跑。
 - 改了哪些文件：`.github/workflows/ci.yml` 增加预检，保留原 Mac 检查，首次用标准 Intel Mac，重跑用标准 ARM Mac。`ci-recovery.yml` 只运行主干的 `scripts/ci-capacity.mjs`，仅对仍有效的首次容量失败请求重跑一次。`tests/ci-runners.test.mjs` 覆盖失败边界与回读。
-- 测试：`node --test tests/ci-runners.test.mjs` 原样结果 `ℹ pass 7` / `ℹ fail 0`。全量与远端检查以本次 PR 的最终记录为准。
+- 测试：`node --test tests/ci-runners.test.mjs` 原样结果 `ℹ pass 8` / `ℹ fail 0`。隔离 Chromium 的故障与相邻场景 `ℹ pass 5` / `ℹ fail 0`。全量与远端检查以本次 PR 的最终记录为准。
+- 首次 PR 检查 49605898367 分到 Intel Mac 后暴露插件测试问题。补测复现上一用例的标签页残留，`chromium.test.mjs` 每例结束收起临时浏览器中本例的标签，忙页测试看到忙碌信号再发送。`package.json` 让插件各测试文件依次执行，文件范围、原断言、600 秒总上限均保留。
 - 验证：本机逐项跑过预检命令，回放三次真实未分配记录，三次都命中容量判据。重跑写入与回读用替身，未对历史运行发请求。
 - 截图：无。发布与回读：无需装机，合并后看主干 Actions 的 preflight 和 check。回退可撤销本次合并，恢复原单 Mac 检查并移除恢复任务。
 - 遗留：两种标准机型都紧张时仍会等待。没有明确容量记录、PR 已换版本或第二次仍失败均保留失败，不放行。
