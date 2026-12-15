@@ -377,8 +377,18 @@
   // Only plain text, or a paragraph per line, exactly as sent. No
   // trimming or collapsing spaces. Preserve rich drafts and file tiles.
   function homeText(box) {
+    const text = (n) => n.nodeType === Node.TEXT_NODE;
+    // Chrome's editor preserves a literal paste inside this unstyled
+    // span. Other elements may be user formatting or attachments.
     const plain = (node) =>
-      [...node.childNodes].every((c) => c.nodeType === Node.TEXT_NODE);
+      [...node.childNodes].every(
+        (c) =>
+          text(c) ||
+          (c.nodeName === "SPAN" &&
+            c.hasAttribute("data-prompt-literal-paste") &&
+            c.attributes.length === 1 &&
+            [...c.childNodes].every(text)),
+      );
     if (plain(box)) return box.textContent;
     const lines = [...box.childNodes];
     return lines.every((n) => n.nodeName === "P" && plain(n))
@@ -391,7 +401,15 @@
     const bubble = node?.matches(SEL.user)
       ? node
       : node?.querySelector(SEL.user);
-    return !!bubble && homeText(bubble) === text;
+    // The user bubble wraps its text in layout divs. Only unwrap a
+    // single uninterrupted chain, never drop a branch or a sibling.
+    let inner = bubble;
+    while (
+      inner?.childNodes.length === 1 &&
+      inner.firstChild.nodeName === "DIV"
+    )
+      inner = inner.firstChild;
+    return !!inner && homeText(inner) === text;
   }
 
   async function restoreHome(doc, list, untouched) {
