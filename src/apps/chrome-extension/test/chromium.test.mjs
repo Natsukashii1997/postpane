@@ -26,14 +26,39 @@ import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Hosted Intel Macs throttle the headless extension worker: even a 500ms
-// timer took 10.5s (#746). Use a real window on that disposable host only.
-// The tabs under test can still be inactive, discarded, or unresponsive.
-const headless = !(
-  process.env.GITHUB_ACTIONS === "true" &&
-  process.env.RUNNER_OS === "macOS" &&
-  process.env.RUNNER_ARCH === "X64"
-);
+// Hosted Intel Macs can delay a 500ms worker timer by 10s (#746), even
+// with no competing test. While Playwright is waiting for a worker call,
+// sample its real clock. Never touch the page, timers or the result of the
+// command. No polling between commands or in the default ARM run.
+function observedWorker(target) {
+  if (
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.RUNNER_OS !== "macOS" ||
+    process.env.RUNNER_ARCH !== "X64"
+  )
+    return target;
+  return {
+    async evaluate(...args) {
+      let pending = false;
+      const timer = setInterval(async () => {
+        if (pending) return;
+        pending = true;
+        try {
+          await target.evaluate(() => performance.now());
+        } catch {
+          // Only the original command determines this call's outcome.
+        } finally {
+          pending = false;
+        }
+      }, 200);
+      try {
+        return await target.evaluate(...args);
+      } finally {
+        clearInterval(timer);
+      }
+    },
+  };
+}
 const extension = fileURLToPath(new URL("..", import.meta.url));
 // The fixture, with what chatgpt.com does and its stand-in composer leaves
 // out: a paste goes into the box, and words sent show as a new prompt. A
@@ -153,7 +178,6 @@ before(async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   context = await chromium.launchPersistentContext(join(scratch, "profile"), {
     channel: "chromium",
-    headless,
     args: [
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,
@@ -164,9 +188,10 @@ before(async () => {
       "--ignore-certificate-errors",
     ],
   });
-  worker =
+  worker = observedWorker(
     context.serviceWorkers()[0] ??
-    (await context.waitForEvent("serviceworker"));
+      (await context.waitForEvent("serviceworker")),
+  );
   if (!context.pages().length) await context.newPage();
   initialTabs = await worker.evaluate(async () =>
     (await chrome.tabs.query({})).map((tab) => tab.id),
@@ -1028,7 +1053,6 @@ test("the toolbar button with a native host that tells the list: 正常, then gr
     );
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium",
-      headless,
       args: [
         `--disable-extensions-except=${extension}`,
         `--load-extension=${extension}`,
