@@ -223,3 +223,92 @@ test("no retry on real failures, stale evidence, partial results or another retr
     /offline/,
   );
 });
+
+test("only the recovery job can request a rerun and it reads trusted main code", () => {
+  const recovery = workflow("ci-recovery");
+  assert.match(
+    recovery,
+    /workflow_run:\s+workflows: \[ci\]\s+types: \[completed\]/,
+  );
+  assert.match(recovery, /permissions: \{\}/);
+  assert.match(recovery, /actions: write/);
+  assert.match(recovery, /ref: \$\{\{ github\.workflow_sha \}\}/);
+  assert.match(recovery, /persist-credentials: false/);
+  assert.doesNotMatch(
+    recovery,
+    /pull_request_target|download-artifact|head_sha|contents: write|npm install/,
+  );
+  assert.equal(recovery.match(/uses:/g).length, 1);
+});
+
+test("recovery requests exactly one full rerun and checks GitHub accepted it", async () => {
+  const { recover } = await import("../scripts/ci-capacity.mjs");
+  const calls = [];
+  const post = async (path) => {
+    calls.push(path);
+  };
+  assert.equal(await recover(23, api({ notes: [] }), post), false);
+  assert.deepEqual(calls, []);
+  let started = false;
+  const read = api();
+  const currentRun = async (path) =>
+    started ? { ...run, run_attempt: 2, status: "queued" } : read(path);
+  assert.equal(
+    await recover(23, currentRun, async (path) => {
+      started = true;
+      await post(path);
+    }),
+    true,
+  );
+  assert.deepEqual(calls, ["actions/runs/23/rerun"]);
+  let writes = 0;
+  await assert.rejects(
+    recover(
+      23,
+      api(),
+      async () => {
+        writes++;
+        throw Error("timeout");
+      },
+      async () => {},
+    ),
+  );
+  assert.equal(writes, 1);
+  await assert.rejects(
+    recover(
+      23,
+      api(),
+      async () => {
+        writes++;
+      },
+      async () => {},
+    ),
+  );
+  assert.equal(writes, 2);
+});
+
+test("when a write times out but GitHub advances the attempt, read back instead of resubmitting", async () => {
+  const { recover } = await import("../scripts/ci-capacity.mjs");
+  let sent = 0;
+  let checks = 0;
+  const first = api();
+  const read = async (path) => {
+    if (!sent) return first(path);
+    assert.equal(path, "actions/runs/23");
+    return { ...run, run_attempt: ++checks === 1 ? 1 : 2 };
+  };
+  assert.equal(
+    await recover(
+      23,
+      read,
+      async () => {
+        sent++;
+        throw Error("timeout");
+      },
+      async () => {},
+    ),
+    true,
+  );
+  assert.equal(sent, 1);
+  assert.equal(checks, 2);
+});

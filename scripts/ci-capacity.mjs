@@ -100,3 +100,53 @@ export async function mayRetry(id, read) {
   const latest = await read(path);
   return initialFailure(latest, id) && latest.head_sha === run.head_sha;
 }
+
+// 整次重跑，Linux 和 Mac 都从头执行。写请求超时也只回读，不再发第二次。
+export async function recover(
+  id,
+  read,
+  request,
+  wait = () => new Promise((resolve) => setTimeout(resolve, 3000)),
+) {
+  if (!(await mayRetry(id, read))) return false;
+  const path = `actions/runs/${id}`;
+  let uncertain;
+  try {
+    await request(`${path}/rerun`);
+  } catch (error) {
+    uncertain = error;
+  }
+  for (let i = 0; i < 6; i++) {
+    if (i) await wait();
+    const result = await read(path);
+    if (result.id === id && result.run_attempt === 2) return true;
+  }
+  throw uncertain ?? Error("GitHub 未确认第二次检查，不再重试");
+}
+
+export async function runRecovery(id) {
+  const { GITHUB_REPOSITORY, GH_TOKEN } = process.env;
+  if (GITHUB_REPOSITORY !== repository || !GH_TOKEN)
+    throw Error("仅供本仓恢复任务使用");
+  const api = async (path, method = "GET") => {
+    const response = await fetch(
+      `https://api.github.com/repos/${repository}/${path}`,
+      {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+        headers: {
+          Authorization: `Bearer ${GH_TOKEN}`,
+          Accept: "application/vnd.github+json",
+        },
+      },
+    );
+    if (!response.ok)
+      throw Error(`GitHub ${method} 请求失败，HTTP ${response.status}`);
+    if (method === "GET") return response.json();
+  };
+  const started = await recover(id, api, (path) => api(path, "POST"));
+  console.log(
+    `ci #${id}：${started ? "已确认第二次检查" : "不符合容量故障恢复条件，保留原结果"}`,
+  );
+}
