@@ -897,7 +897,16 @@ async function readAgain(conversation, anew = false) {
   // words, nor without the network: then it is not known what is there.
   let held = false;
   const why = {};
-  if ((anew || doubtful(answer)) && !at.reloaded) {
+  // No composer is required for a read. Trying to reload a writing
+  // page would be refused, also skipping the safe sibling/redraw checks.
+  const readingStream =
+    answer?.streaming &&
+    answer.promptId &&
+    answer.progress &&
+    !answer.stale &&
+    answer.loaded &&
+    answer.missing?.every((part) => part === "composer");
+  if ((anew || (doubtful(answer) && !readingStream)) && !at.reloaded) {
     held = !(await loadIdle(tabId, conversation, Date.now() + REACH_BY, why));
     // Not loaded again for a read `anew`: whether it writes, it says still.
     if (!held || anew) answer = await (held ? ask() : settled());
@@ -918,7 +927,12 @@ async function readAgain(conversation, anew = false) {
   const hidden = !!answer?.undrawn || blank || redraw;
   let fronted = hidden && !stood.active;
   if (hidden) {
-    const redrawn = await drawnInFront(tabId, ask, redraw);
+    const redrawn = await drawnInFront(
+      tabId,
+      ask,
+      !!redraw,
+      redraw || undefined,
+    );
     if (redrawn) answer = redrawn;
     else if (redraw) fronted = false;
   }
@@ -973,8 +987,14 @@ function shouldRedraw(tabId, conversation, answer) {
     return false;
   }
   if (now < previous.next) return false;
-  previous.next = now + 20 * 60000;
-  return true;
+  // The user may be working in the window. Claim the cooldown only
+  // when actually about to try, and only for this unchanged answer.
+  return () => {
+    if (stillStreams.get(tabId) !== previous || Date.now() < previous.next)
+      return false;
+    previous.next = Date.now() + 20 * 60000;
+    return true;
+  };
 }
 
 /** Whether what a page answered a read is not to be gone by until it is
@@ -1152,7 +1172,7 @@ const REREAD_PAUSE = 2000;
 // was in front comes back, unless the person moved on meanwhile. The window
 // itself is not raised: one off screen still draws nothing (#457). What the
 // page last answered in front; null when it was not asked there.
-async function drawnInFront(tabId, ask, backgroundOnly = false) {
+async function drawnInFront(tabId, ask, backgroundOnly = false, claim) {
   // Every tab made active from here on, before anything is asked of Chrome
   // (round 7 review P2-05): those of its window but this one are the
   // person's doing. Its window is known only once Chrome says, so they are
@@ -1182,6 +1202,7 @@ async function drawnInFront(tabId, ask, backgroundOnly = false) {
       return null;
     // Not known to be in front in time, it is not read as if it were. The
     // ask is not over for that: Chrome may still put it in front.
+    if (claim && !claim()) return null;
     const putting = Promise.resolve()
       .then(() => chrome.tabs.update(tabId, active))
       .catch(() => null);
