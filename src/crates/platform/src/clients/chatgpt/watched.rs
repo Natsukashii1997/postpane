@@ -65,6 +65,9 @@ pub(super) fn watch_message(list: &[Watched], shadow: bool) -> Value {
 /// their tabs (#542), in order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ended {
+    /// Only confirmed prompts awaiting their answers (conversation, prompt).
+    /// A live tab alone does not authorize an extra check.
+    pub awaiting: Vec<(String, String)>,
     /// The conversations every handoff of which is closed.
     pub conversations: Vec<String>,
     /// The handoffs closed: a tab one opened is closed by it, though its

@@ -66,3 +66,27 @@ fn a_failed_handoff_ended_by_the_person_tells_its_tab_to_close() {
     desk.projection_told(&lines, 5);
     assert_eq!(last(&lines), (vec![], vec![handoff.id]), "no conversation");
 }
+
+#[test]
+fn recovery_734_check_only_the_confirmed_prompt_while_still_waiting() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let handoff = opened(&desk, &lines);
+    let waiting = |now| {
+        desk.projection_told(&lines, now);
+        lines.told_ended.borrow().last().unwrap().awaiting.clone()
+    };
+    assert!(waiting(3).is_empty());
+    assert!(desk.lock().asked_as(&handoff.id, Some("p1")));
+    assert_eq!(waiting(4), [("c-new".to_owned(), "p1".to_owned())]);
+    assert!(desk.lock().replied("c-new", "ok", Some("m1"), 5));
+    assert!(waiting(6).is_empty());
+    assert!(desk.lock().asked(&handoff.id, None, "more", 7));
+    assert!(waiting(8).is_empty());
+    assert!(desk.lock().asked_as(&handoff.id, Some("p2")));
+    assert_eq!(waiting(9), [("c-new".to_owned(), "p2".to_owned())]);
+    assert!(desk.lock().stop(&handoff.id, "pause", false, 10));
+    assert!(waiting(11).is_empty());
+    assert!(desk.lock().end(&handoff.id, 12));
+    assert!(waiting(13).is_empty());
+}
