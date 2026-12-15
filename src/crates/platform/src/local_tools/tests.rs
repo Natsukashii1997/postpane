@@ -60,18 +60,3 @@ fn a_caller_may_wait_longer_or_shorter_than_the_default() {
         "slow"
     );
 }
-
-#[test]
-fn stopping_frees_the_channel_while_a_starting_child_still_has_the_lock() {
-    // Turning the switch off and on again in Settings takes the lock again
-    // (#742). A child that another thread is starting may still have a copy
-    // of the lock file; the copy here stands in for it (#740).
-    let temporary = tempfile::Builder::new().prefix("").tempdir().unwrap();
-    let directory = temporary.path().join("t");
-    let server = channel(&directory, Duration::ZERO);
-    let starting_child = server.lock_copy().unwrap();
-    drop(server);
-    let again = Server::start(&directory, Arc::new(|_: Value, _: &AtomicBool| json!({})));
-    assert!(again.is_ok(), "the channel opens again: {:?}", again.err());
-    drop(starting_child);
-}

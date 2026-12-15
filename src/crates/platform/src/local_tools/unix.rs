@@ -199,11 +199,6 @@ impl Server {
     pub fn is_listening(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }
-    /// A copy of the lock file, standing in for a child process that has one.
-    #[cfg(test)]
-    pub(super) fn lock_copy(&self) -> std::io::Result<File> {
-        self._lock.try_clone()
-    }
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -256,4 +251,26 @@ pub fn request_with_timeout(
         return Err("Local tools response is too large".into());
     }
     serde_json::from_slice(&bytes).map_err(|_| "Local tools response was invalid".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_frees_the_channel_while_a_starting_child_still_has_the_lock() {
+        // The channel lets go once nothing wants it any longer and takes the
+        // lock again when something does (#742). A child that another thread
+        // is starting may still have a copy of the lock file; the copy here
+        // stands in for it (#740).
+        let temporary = tempfile::Builder::new().prefix("").tempdir().unwrap();
+        let directory = temporary.path().join("t");
+        let handler: crate::local_tools::Handler = Arc::new(|_: Value, _: &AtomicBool| json!({}));
+        let server = Server::start(&directory, handler.clone()).unwrap();
+        let starting_child = server._lock.try_clone().unwrap();
+        drop(server);
+        let again = Server::start(&directory, handler);
+        assert!(again.is_ok(), "the channel opens again: {:?}", again.err());
+        drop(starting_child);
+    }
 }
