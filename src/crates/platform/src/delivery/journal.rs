@@ -99,7 +99,15 @@ impl LocalClients {
             return Ok(None);
         };
         let receipt = self.refresh_receipt(latest, file, now)?;
-        Ok((!maintained(&receipt)).then_some(receipt.at_ms))
+        // Taken or uncertain an hour on, or expired by the clock two hours
+        // on, no plugin moves it any more.
+        let age = millis(now).saturating_sub(receipt.at_ms);
+        let stale = (matches!(
+            receipt.state,
+            DeliveryState::Taken | DeliveryState::Uncertain
+        ) && age > 3_600_000)
+            || (by_clock(&receipt) && age > 2 * 3_600_000);
+        Ok((!maintained(&receipt) || stale).then_some(receipt.at_ms))
     }
     pub(super) fn refresh_receipt(
         &self,
@@ -121,8 +129,18 @@ impl LocalClients {
                     attempt.receipt.reason = reason;
                     write_attempt(file, &attempt, false)?;
                 }
-            } else if millis(now).saturating_sub(attempt.receipt.at_ms) > 3_600_000 {
-                attempt.receipt.state = DeliveryState::Expired;
+            } else if attempt.receipt.state == DeliveryState::Waiting
+                && millis(now).saturating_sub(attempt.receipt.at_ms) > 3_600_000
+            {
+                // Its file gone an hour on, with no word of expiry: the plugin
+                // may have taken it and cleared the file before any look
+                // (#721 review round 4), and taken words are submitted once
+                // the session is idle. Unknown, not expired. Taken ones stay
+                // taken (#721 review round 3), uncertain ones uncertain.
+                attempt.receipt.state = DeliveryState::Uncertain;
+                attempt.receipt.reason = Some(
+                    "Its plugin's file is gone and it never said the words expired; they may have been taken".into(),
+                );
                 write_attempt(file, &attempt, false)?;
             }
         }
@@ -171,6 +189,11 @@ fn maintained(receipt: &Receipt) -> bool {
                 | DeliveryState::CancelRequested
                 | DeliveryState::Uncertain
         )
+        || by_clock(receipt)
+}
+/// Expired by Agent HUD's clock alone: the plugin may still say otherwise.
+fn by_clock(receipt: &Receipt) -> bool {
+    receipt.state == DeliveryState::Expired && receipt.reason.as_deref() == Some(EXPIRED_BY_CLOCK)
 }
 /// The file's name when it is one of the journal's receipts.
 fn owned_attempt(path: &Path) -> Option<String> {

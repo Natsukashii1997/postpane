@@ -11,7 +11,7 @@ impl AgentMessages {
     pub(crate) fn start_handoff(
         &self,
         card: &agent_hud_runtime::replies::HandoffStart,
-    ) -> Result<String, String> {
+    ) -> Result<Started, String> {
         use agent_hud_runtime::delivery::{Provider, StartRequest};
         let own = self.own.as_ref().ok_or_else(crate::handoff_start::cannot)?;
         // Logged out, the session would start and stop on "please log in",
@@ -43,22 +43,44 @@ impl AgentMessages {
                 &own.starts.offers_for(&sessions),
             )
             .map_err(|error| error.to_string())?;
-        let session = receipt
-            .session_id
-            .clone()
-            .filter(|_| receipt.state == "started")
-            .ok_or_else(|| {
-                let reason = receipt
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| receipt.state.clone());
-                start_failure(reason)
-            })?;
+        let session = match outcome(&receipt)? {
+            Started::Yes(session) => session,
+            unsure => return Ok(unsure),
+        };
         own.handoffs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .follow(&own.starts, &receipt, own.clients.waits_for(&session));
-        Ok(session)
+        Ok(Started::Yes(session))
+    }
+}
+
+/// How a handoff card's start went: started, or perhaps started without
+/// confirming (its outcome could not be saved, or the client did not say),
+/// which must not be told as not started: the card would be started twice
+/// (#721 review round 2).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    Yes(String),
+    Unsure(String),
+}
+
+/// The start `receipt` tells of, or why it did not start.
+pub(crate) fn outcome(
+    receipt: &agent_hud_runtime::delivery::StartReceipt,
+) -> Result<Started, String> {
+    let reason = || {
+        receipt
+            .reason
+            .clone()
+            .unwrap_or_else(|| receipt.state.clone())
+    };
+    match (receipt.state.as_str(), receipt.session_id.clone()) {
+        ("started", Some(session)) => Ok(Started::Yes(session)),
+        // Its session is known: it started, only its outcome was not saved.
+        ("uncertain", Some(session)) => Ok(Started::Yes(session)),
+        ("uncertain", None) => Ok(Started::Unsure(reason())),
+        _ => Err(start_failure(reason())),
     }
 }
 
@@ -79,7 +101,37 @@ fn start_failure(reason: String) -> String {
 
 #[cfg(test)]
 mod signed_out_tests {
-    use super::start_failure;
+    use super::{outcome, start_failure, Started};
+    use agent_hud_runtime::delivery::{Provider, StartReceipt};
+
+    #[test]
+    fn a_start_that_may_have_happened_is_told_as_unsure_not_as_failed() {
+        let receipt = |state: &str, session: Option<&str>| StartReceipt {
+            provider: Provider::Claude,
+            request_id: "r".into(),
+            session_id: session.map(str::to_owned),
+            thread_id: None,
+            state: state.into(),
+            reason: Some("The start's outcome could not be saved".into()),
+            job_id: None,
+            handoff_pending: false,
+        };
+        assert_eq!(
+            outcome(&receipt("started", Some("s1"))),
+            Ok(Started::Yes("s1".into()))
+        );
+        assert!(matches!(
+            outcome(&receipt("uncertain", None)),
+            Ok(Started::Unsure(_))
+        ));
+        // Its session is known: it started, only its outcome was not saved
+        // (#721 review round 3, R3-P2-02). Followed like any other.
+        assert_eq!(
+            outcome(&receipt("uncertain", Some("s2"))),
+            Ok(Started::Yes("s2".into()))
+        );
+        assert!(outcome(&receipt("rejected", None)).is_err());
+    }
 
     #[test]
     fn an_expired_login_during_start_gets_the_handoff_card_instruction() {

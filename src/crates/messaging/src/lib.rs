@@ -10,12 +10,18 @@
 //! The words are kept only while they are delivered: the journal keeps who sent
 //! what to whom, a fingerprint of the words and where the answer will be, and
 //! an answer is read again from the other session's transcript each time.
+//! A message held for a session whose plugin is away keeps its words in
+//! memory only, until it goes or its day ends (`held`, #721).
 mod flights;
 mod get;
+mod held;
 mod journal;
 mod listing;
 mod outcome;
+mod passes;
 mod preferences;
+mod rejoin;
+mod replaces;
 mod send;
 mod snapshot;
 mod start;
@@ -23,6 +29,7 @@ mod start;
 mod tests;
 mod tools;
 mod transcript;
+mod withdraw;
 mod words;
 
 pub use preferences::{Preferences, DEFAULT_LIMIT};
@@ -60,6 +67,9 @@ pub struct Host<'a> {
     pub snapshot: &'a Value,
     pub query: &'a dyn Fn(&str, Value) -> Result<Value>,
     pub conversations: Option<&'a dyn Turns>,
+    /// The app's settings as they are at this very moment, read again just
+    /// before a held message goes: the snapshot may be older (#721).
+    pub settings: Option<&'a dyn Fn() -> Option<Value>>,
 }
 
 /// Where the clients keep what this module reads about them.
@@ -113,6 +123,21 @@ pub struct Messaging {
     starts: SessionStarts,
     follow: Follow,
     fly: Fly,
+    /// The words of each held message, by its id, kept only in memory
+    /// until its session comes back (#721).
+    held: std::collections::BTreeMap<String, held::Held>,
+    /// Tests only: Agent HUD stops right after a held message's words were
+    /// handed over, before anything else is written (#721 review round 5).
+    #[cfg(test)]
+    pub(crate) crash_after_handing_over: bool,
+    /// Tests only: Agent HUD stops once this held message is written down
+    /// as going in, before its client is called (#721 review round 6).
+    #[cfg(test)]
+    pub(crate) crash_before_handing_over: Option<String>,
+    /// Tests only: Agent HUD stops right after this held message's client
+    /// call returned, whatever it returned (#721 review round 7).
+    #[cfg(test)]
+    pub(crate) crash_after_calling: Option<String>,
 }
 
 impl Messaging {
@@ -124,7 +149,7 @@ impl Messaging {
         follow: Follow,
         fly: Fly,
     ) -> Self {
-        Self {
+        let mut messaging = Self {
             preferences: Preferences::default(),
             data: directory.to_path_buf(),
             journal: Journal::load(directory.join("messaging/messages.json")),
@@ -133,7 +158,16 @@ impl Messaging {
             starts,
             follow,
             fly,
-        }
+            held: Default::default(),
+            #[cfg(test)]
+            crash_after_handing_over: false,
+            #[cfg(test)]
+            crash_before_handing_over: None,
+            #[cfg(test)]
+            crash_after_calling: None,
+        };
+        messaging.prove_going_in();
+        messaging
     }
 
     /// `host_tool`: one call from the relay.
@@ -188,12 +222,19 @@ impl Messaging {
     pub fn maintain(&mut self, host: &Host<'_>, now: i64) {
         self.preferences = Preferences::read(&host.snapshot["settings"]);
         let clients = self.clients.clone();
+        let zh = language(host.snapshot);
         let mut changed = self.journal.prune(now);
+        changed |= self.prove_going_in();
+        changed |= self.maintain_held(host, now);
         changed |= self.fly_answers(host, now);
+        let mut withdrawn = Vec::new();
         for message in self.journal.messages_mut() {
             if message.kind != Kind::Send
                 || !matches!(message.to.client.as_str(), "claude" | "deepseek")
-                || !matches!(message.state.as_str(), "queued" | "taken")
+                || !matches!(
+                    message.state.as_str(),
+                    "queued" | "taken" | "withdrawing" | "withdrawn"
+                )
             {
                 continue;
             }
@@ -202,13 +243,21 @@ impl Messaging {
                 &message.to.session_id,
                 &message.request_id,
             ) {
-                let state = delivered(receipt.state).to_owned();
+                let state = withdraw::followed(&message.state, receipt.state);
                 if state != message.state {
-                    message.state = state;
-                    message.reason = receipt.reason.clone();
+                    withdrawn.push((message.id.clone(), state));
+                    message.state = state.to_owned();
+                    message.reason = match state {
+                        "withdrawn" => Some(withdraw::confirmed(zh)),
+                        "withdrawing" => message.reason.take(),
+                        _ => receipt.reason.clone(),
+                    };
                     changed = true;
                 }
             }
+        }
+        for (id, state) in withdrawn {
+            self.settled_unsent(&id, state);
         }
         if changed {
             self.journal.save();

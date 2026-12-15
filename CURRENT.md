@@ -19,6 +19,62 @@
 - 本轮新坑：无。
 - skill 进化：无。
 
+## 本机通道锁放手时先解锁：hooks、本机工具通道同 #740 隐患（#742，2026-12-15，Claude，#740 那轮会话派单排查其余三处通道锁；已提交、无需发布）
+
+- 时间：开工 `2026-12-15 15:52`（取本会话第一次读文件的时间；开工时没跑 `date`，第一次跑是 16:06）。来由：#740 记下 `clients/chatgpt`、`local_tools`、`hooks` 三处通道锁同样只靠关文件放锁，未证实出过偶发。
+- 排查结论：hooks 会在运行中放锁再抢（`Hooks::configure(false)` 丢掉 `server`；`configure(true)` 发现监听停了先 `take()` 再立刻 `Server::start`）；本机工具通道也会（`host/src/tools.rs` 的 `ChannelState::configure`：「允许智能体调整侧栏」「允许智能体互发消息」、ChatGPT 插件登记、产品工具全都关掉时丢掉 `Server`，任一项再打开就重新抢；只关其中一项不放锁，见同文件 `channel_wanted`、`agent_tools_on`）；ChatGPT 通道不会（只在 `host/src/lib.rs` 启动时 `app.manage` 开一次，随应用退出才放）。
+- 改了哪些文件：`src/crates/platform/src/os/unix/files.rs`（新增 `HeldLock`：`take` 非阻塞加锁，`Drop` 先 `unlock()` 再关），`os/unix/mod.rs`、`os/mod.rs`（沿现有 unix 导出带出 `HeldLock`；共用的 `os/mod.rs` 里平台条件只能用来选 `mod` 或 `use`，不能直接包类型或实现，`check:platform` 拦过一次）；`hooks/unix.rs`、`local_tools/unix.rs`、`clients/chatgpt/unix.rs`（`_lock` 从 `File` 换成 `HeldLock`；外层 `Drop` 先删套接字、字段后放，原有顺序不变）；回归测试 `hooks::transport::tests::stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`（在 `hooks/unix.rs` 测试模块）、`local_tools::unix::tests::stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`（在 `local_tools/unix.rs` 新开的测试模块；第一版放在跨平台的 `local_tools/tests.rs`，审查指出 Windows 编不过，挪了过来，逻辑未变）；`docs/LESSONS.md` L-113「升级」一行改成现状。用共用类型而不在三个 `Drop` 里各写 unlock，是因为 `hooks/unix.rs` 非测试部分正卡在棘轮基线 487 行。
+- 测试：两条回归测试先红 `test result: FAILED. 0 passed; 2 failed`（报「Another application owns the local tools channel」「… the Agent HUD hooks channel」），改后 `test result: ok. 2 passed; 0 failed`。三条全量：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各 `test result` 合计 1535 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。第一次全量 `pnpm run check` 退出 1，是 `check:platform` 拦了 `os/mod.rs` 里包类型的 `#[cfg(unix)]`，挪进 `os/unix/files.rs` 后重跑全过。按审查挪测试后重跑：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 合计 1535 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。
+- 验证：只到单元测试（`try_clone()` 副本代替正在起的子进程）；没有做多线程起子进程的压力复现，三处都没有证实出过偶发，属预防。证据 `~/Library/Application Support/postpane/evidence/2026-12-15-742-channel-locks/`（红测输出、全量日志）。
+- 截图：无（无界面改动）。
+- 发布与回读：无需发布（放锁更及时，界面和正常行为不变；下次装机自然带上）。
+- 与授权不一致之处、遗留问题、范围外发现：ChatGPT 通道按派单本可只补注释，这里一并换成 `HeldLock`，同一行改动、不涨行数，PR 写明。`hooks/inbox.rs` 的 `account_lock()` 也是只靠关文件放的 `flock`（审查 P3 指出），但它是阻塞加锁，副本在时后来者只会多等一会、不会直接失败，本轮不改，记在 #744。`pnpm run check` 里 host 有 2 条旧警告（`handoff/book.rs:61` 未用的 `taken_over`、`handoff/gate/book_guard.rs:24` 未用的 `unsettled_top`），与本轮无关，未处理。
+- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）。受审 `d910af7b` 出口「不通过」：P1 一条（local_tools 回归测试放在跨平台 `tests.rs`、调了只在 unix 有的 `lock_copy()`，Windows 上 `cargo test` 编不过），P3 两条（`account_lock` 阻塞锁另记、交接两处措辞）；第二个提交 `babb4064` 全部处理，复审出口「通过」，P1 0、P2 0；P3 一条（L-113「以后持 `flock` 的一律用 `HeldLock`」范围过宽），已在第三个提交只改 LESSONS 和本节文字，未复审。原文 `evidence/2026-12-15-742-channel-locks/codex-review-r1.txt`、`codex-review-r2.txt`。
+- skill 进化：无。
+- 本轮新坑：无（沿用 L-113）。
+
+## 实例锁放手时先解锁，修掉 instance::tests 抢锁偶发（#740，2026-12-15，Claude，#739 那轮会话派单修这条 Rust 偶发；已提交、无需发布）
+
+- 时间：开工 `2026-12-15 13:59`（取会话创建时间 05:59:31Z；开工时没跑 `date`，第一次跑是 14:25）。来由：12-15 修 #739 时本机全量撞见 `instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build` 偶发报 `Held { executable: Some(<测试程序自己>) }`，当时没修。
+- 根因：锁是 `flock`，归属于打开的文件本身，`InstanceLock` 原来只靠 drop 关文件放锁；同一测试进程里别的线程正在起的子进程在执行自己的程序前握着父进程打开文件的副本，drop 后锁被副本撑住，同进程马上再抢就被拦。报错里的名字是测试程序自己，只因锁文件留着上一任写的名字，不是记录残留。详见 L-113。
+- 改了哪些文件：`src/crates/platform/src/instance/mod.rs`（`InstanceLock` 实现 `Drop`，先 `file.unlock()` 再关；字段 `_file` 改名 `file`；新增回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file`）；`docs/LESSONS.md` L-113。原有测试未改。
+- 测试：回归测试先红 `test result: FAILED. 9 passed; 1 failed`，加 `Drop` 后 `test result: ok. 10 passed; 0 failed`。三条全量：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各 `test result` 合计 1533 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。第一次跑 `pnpm run check` 退出 101，是新 worktree 没跑 `scripts/setup-worktree.sh`（`resource path resources doesn't exist`，L-01），补跑后重跑全过。
+- 验证：压力复现。仓库内临时测试（未提交）原测试主体循环 500 轮、旁边 4 个线程不停起 `/usr/bin/true`：修前 `failures=37`、报错与现场一致，修后 `failures=0`。独立复现程序 2 万轮：不起子进程 0；`posix_spawn` 133；走 fork 的起法 638–971；先 `unlock()` 后全部 0。单靠全量连跑复现不出：修前测试程序全量 200 次（6 并发）、600 次（16 并发）这条都没挂。证据 `~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`。
+- 截图：无（无界面改动）。
+- 发布与回读：无需发布（本次复现的「放手后同进程马上重抢」发生在测试里；正式启动时钩子锁抢不到也会放掉已拿到的数据锁，改后这一步同样立即放锁，行为只会更及时）。
+- 与授权不一致之处、遗留问题、范围外发现：`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs` 三处通道锁同样只靠关文件放锁，未改、未证实出过偶发，记在 #740。修前 600 次全量压力里另挂过 1 次 `handoff::tests::driver::a_refresh_that_waits_for_the_data_thread_does_not_hold_the_reading_thread`（16 并发、高负载），与本改动无关，未查。#716 其余几条不在本轮范围。
+- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）受审 `3dc89509` 出口「通过」，P1 0、P2 0；P3 一条（注释写成各平台都会继承副本，Windows 锁文件不可继承）已在第二个提交改成只说 macOS 和 Linux，对最终提交 `7d2e3f64` 复审出口「通过」，P3 两条措辞（「所有打开文件」过于绝对、「锁放手只发生在测试里」范围过宽）已在第三个提交改掉，只改文档和注释。原文 `evidence/2026-12-15-instance-lock-flaky/codex-review-r1.txt`。
+- skill 进化：无。
+- 本轮新坑：L-113。
+
+## 动效测试 CI 偶发失败修掉：减少动效时只数真正持续的动画（#714、#716，2026-12-15，Claude，会话按 #716 派单修 CI 偶发；已提交、无需发布）
+
+- 时间：开工 `2026-12-15 12:34`。来由：`motion-runtime.test.ts` 两条测试近三天在 CI 上挂了四次（run 49000731987、49077272045、49084123268 第 2 次、49105835817），每次都要重跑检查，拖慢 #722、#725、#723 的合并。
+- 根因：断言都在第三次观察（从开切回关之后，原文件第 188、206 行），不是派单里写的第一次。场景通知在挂载后 400 毫秒送到，等待小签挂满 5 秒（`TAG_NARROW_MS`）收成窄条，约在挂载后 5.4 秒；减少动效时 `global.css` 把过渡压成 0.01ms、不删掉，收窄这一下起一批过渡，下一帧才结束（本机诊断在收窄那一刻列出 19 个 0.01ms 过渡；CI 那 19 个没有逐个列出，全部来自收窄是高可信推断）。第三个观察窗的末尾取样正在挂载后 5.4 秒前后，CI 慢时就落进这一帧。不是产品缺陷：0.01ms 是减少动效的既定做法（`global.css` 注释写明），现有测试只锁了循环次数为 1，没有锁 0.01ms。
+- 改了哪些文件：`src/packages/hud/test/motion-runtime.test.ts`（侧栏和悬停面板两处计数只数持续超过 1 毫秒或无限循环的动画，读不出时长的也算）；`docs/LESSONS.md` L-112。产品代码、小人动效未改。
+- 测试：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（前端 `ℹ pass 636` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；`node --test src/packages/hud/test/motion-runtime.test.ts` 连跑 5 次均 `ℹ pass 4` / `ℹ fail 0`。按审查改完后重跑：`pnpm run check` 退出 0；`pnpm test` 第一次「6 套，失败 1 套」，挂的是 Rust `instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build`（`host/src/instance.rs:141` 抢锁报被自己占着），和本 PR 无关，单独连跑 5 次全过，全量重跑「6 套，失败 0 套」；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`；正式文件连跑 3 次 `ℹ pass 4` / `ℹ fail 0`；PR 第一个提交的 GitHub 检查 `check` 通过（run 49466838645，两条测试读数 `running` 均 0，开着时 1）。
+- 验证：复现脚本把第三窗取样对准收窄那一刻：修前连跑 5 次全挂（`running: 18`，断言行对应原文件 188、206）；修后同一时刻原始计数仍 18、新判定 0，连跑 3 次全过；反证在第三窗塞 4 秒动画，挂 `running: 1`。正式文件修后连跑 5 次 `ℹ pass 4` / `ℹ fail 0`。CPU 降速 6 倍复现不出（降速同时拖慢收窄和取样）。证据：`~/Library/Application Support/postpane/evidence/716-motion-runtime/zz-repro.test.ts`。
+- 截图：无（只改测试）。
+- 发布与回读：无需发布（只改测试和文档）。
+- 与授权不一致之处、遗留问题、范围外发现：派单说失败在第一次 `watch()`，CI 日志实为第三次，已按日志纠正。#716 里另几条（Chrome 插件两条、Rust 钩子一条）不在本轮范围，#716 不关；#714 就是这一条，随本 PR 关。第一个观察窗理论上也会踩中通知到达那一刻（复现时见过 `running: 15`），同一判定已覆盖。Rust `instance::tests` 那条抢锁偶发未登记过 issue，本轮不修，作为后续。
+- 审查：Codex 独立只读审查 HEAD `2ecdb2ad` 出口「通过」，无 P1；P2 一条（19 个的精确归属只算推断）、P3 三条（失败次数写错、现有测试没锁 0.01ms、`Number(...)` 读出 NaN 时会漏计），都在本 PR 第二个提交里改掉（判定改成 `!(activeDuration <= 1)`，读不出时长的也算）。
+- skill 进化：无。
+- 本轮新坑：L-112。
+
+## 上游 Agent HUD 对照后的三项借鉴：审批卡与空日志（#719）、侧栏窗口深度（#720）、互发消息送达（#721）（2026-12-13 至 12-15，Claude，常浩 2026-12-13 回「2345都做，1不用管」、「悬停验收」、「砍掉补送通知」，2026-12-15 回「修完这轮就合并」；三个 PR 均已合并，已从 main `f823360a` 装机回读）
+
+- 时间：开工 `2026-12-13 14:19`。来由：常浩要对照上游 Agent HUD（`jazzenchen/agent-hud-open`，0.7.8）最新主线找可借鉴之处；对照后报了 5 条，常浩选做第 2 到 5 条，第 1 条（Antigravity 本地服务封号风险）维持现状。
+- 改了哪些文件：#722（#719）`core/src/requests.rs` 与新拆的 `requests/validate.rs`（在自己窗口里问的审批卡不再按等待时间收走）、`core/src/log_files/stamp.rs`（空 `-wal` 不计入指纹）、DeepSeek 插件提问两处加锁后复查；#725（#720）宿主 `hud/depth.rs`、`hud/depth/model.rs`、`hud/macos/web_view.rs` 与前端 `HUDCanvas.tsx`、`lib/depth-follower.ts`、`lib/use-hud-depth.ts` 等（Mac 上窗口平时只盖贴边一条，悬停和动画时长到整块画布，网页视图始终整块画布、窗口只做裁剪框）；#723（#721）`messaging/src/` 下 `held.rs`、`rejoin.rs`、`replaces.rs`、`withdraw.rs`、`passes.rs` 等与平台 `delivery/journal.rs`、`claude_plugin/mod.rs`（对方插件不在时扣着、重新报到后补送一次，先写账本再交付；结果带 `delivered` 三态；`replaces` 撤回替换）；`docs/DECIDED.md` 三行；`docs/LESSONS.md` L-110、L-111。
+- 测试：三个 PR 合并前各在变基到最新 main 后重跑。#723 最终 `pnpm run check` 退出 0，`pnpm test`「全量测试汇总：6 套，失败 0 套」，`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`，消息模块 `112 passed; 0 failed`；#725 同三条全过（Rust 1464、前端 636）；#722 同三条全过。各轮先红后绿记录在 `evidence/2026-12-13-721-message-delivery/`、`evidence/2026-12-13-720-hud-depth/`。
+- 审查：Codex 独立只读复审。#722 两轮通过；#725 六轮通过（遗留 P2 记 #726）；#723 九轮，第九轮仍有 1 条 P1（以本人身份发送时同文消息歧义导致计数漏算），常浩 2026-12-15 定带已知限制合并，记 #736。期间常浩定砍掉「补送成功后通知发件方」，移到 #727。
+- 验证：#725 真环境通过：第三轮包常浩实机回「有闪」，55 帧每秒录屏抓到改尺寸时空白 1 到 2 帧；第四轮改为网页固定整块画布后两次录屏 843 帧空白 0，常浩回「悬停验收」；合并后主线包复验两次 839 帧空白 0、悬停中段面板完整展开（`evidence/2026-12-13-725-main/flash/hover1-sheet.png`）。#723 只到单元测试和替身：装机后 `get_message` 返回带 `delivered` 字段、工具说明含新状态，补送与撤回的真实情形没有在两个真会话之间实测（实测要往别的会话送消息）。#722 装机后日志正常。
+- 截图：`evidence/2026-12-13-725-main/flash/`；其余无界面改动。
+- 发布与回读：#722 合并 `8581a241`；#725 2026-12-13 19:45 合并 `e8264400`，19:48 主线包 `b21944222a19` 装机回读；#723 2026-12-15 12:26 合并执行器按策略合并（记录 `m-20261215122622-89d70d`）→ `f823360a`，12:29 从主线打包，`install.sh 723-main --takeover`（装前是 Codex #732 分支包 `3aadea63bb8a`，#733 已合并进主线，本包已含），产物 = 已装 = `8388c8c483a8`，签名一致，冒烟侧栏在动，12:29:53 插件连上、没写「版本对不上」。回滚：`osascript -e 'quit app "PostPane"'; ditto "$HOME/Library/Application Support/postpane/evidence/2026-12-15-723-main/PostPane-3aadea63bb8a.app" /Applications/PostPane.app; open /Applications/PostPane.app`。
+- 代你定（已在会话里逐条报告）：Claude 桌面版提问照旧按「等待回答」筛；撤掉上游的读日志 400 毫秒上限；保留 `get_message`（#586 靠它读回复）；删掉第一轮自加的「常浩换话题后扣着的消息作废」规则，回到上游做法；#723 补送改为先写账本再交付；#725 带 #726 的 P2 先合并。
+- 与授权不一致之处、遗留：#723 已知限制 #736（含 R9-P2-01 普通排队消息时钟过期仍报确定未送达、R9-P2-02 跟进时长口径、R8-P2-01 正文引用旧标签误匹配等）；补送通知 #727；#725 遗留 #726（退避上限回归、静置时序、拖动异常回读）；DeepSeek 插件提问卡寿命 #724。CI 上 `motion-runtime.test.ts` 动效开关测试 12-13、12-14 在三个不同分支偶发失败，读数都是首次观察 `running: 19`，记在 #716，未修。修 #723 的子代理 12-14 14:38 前后用 `pkill -f "node src/tooling/test-all.mjs"` 停自己的测试，可能误停别的会话的全量测试，无法事后确认。
+- 本轮新坑：L-110、L-111。
+- skill 进化：E 待批：postpane-round「审查」一步加一句「同一模块第二轮复审仍有 P1，先补状态表与持久化顺序再修；第三轮还收不住带推荐问常浩」，以及「发起 Codex 复审后协调方自己监视任务状态文件」（来由 L-110）。
+
 ## 接力发送与回信恢复（#732，2026-12-15，Codex，获准公开脱敏修复、审查通过后合并装机，已提交代码，未发布）
 
 - 时间：开工 `2026-12-15 01:23`。排查送审失败、长时间等回信和接力回程停滞。

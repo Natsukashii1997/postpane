@@ -890,3 +890,35 @@
 - 正确做法：判断「输入框里的字是谁的」，要算上第三方页面自己会恢复、搬运的内容；认领要有一字不差的证据，不能拿「格式像驿窗的」充数。这次插件开新对话时把整段话的指纹（去空白 SHA-256）记在 `chrome.storage.local`，新对话页输入框整段对得上某个指纹才清掉，多一个字少一个字都算常浩的。第一版只认「第一行是完整请求行」，Codex 审查（#729 P1-01、P1-02）指出两条误删路径：常浩接在驿窗的字后面写的字会被一起删，常浩草稿里抄一个请求号也会被删，已改成认指纹。第 2 轮又指出 P1-03：算指纹是异步的，拿「算之前」的判断去处理「算完之后」的输入框，中间补的字会被删；改成动手那一刻同步复核框里还是不是那段；第 3 轮再指出等待期间输入框可能被整个重画成新节点，复核的必须是页面上当前那一个，删前把焦点放回它。异步判断之后再动第三方页面，动手前要重新看一眼。排查「反复出现的拦截」先把本机记录按条件分组（这次一分就看出全在新开对话），再去现场看拦截的到底是什么，不先猜。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/`（`red.txt` 修前复现、`red-r2.txt` 拿掉修复时六条挂、`red-r3.txt` 第二版上三条挂、`red-r4.txt` 第三版上重画输入框那条挂、`codex-review*.txt` 各轮审查）；#728。
 - 升级：〔机检〕已升级（2026-12-14，#728）：`page.test.mjs` 新对话页七条、`content.test.mjs`「an earlier opening's words in a new chat's box neither stop an opening nor keep the page」、`background.test.mjs`「an opening sends the page the fingerprints of earlier openings' words, and keeps its own」「an opening that cannot read the fingerprints kept does not write over them」，进必经检查 `check`。
+
+## L-110 补送这类「交出去之后、记账之前」的时序问题，按审查意见一条条打补丁，九轮复审每轮都推演出新的退出窗口；审查分身转发 Codex 任务后不会报回结论，协调方干等了两个多小时（2026-12-13 至 12-15）
+
+- 现象：#723（#721 互发消息补送、送达三态、撤回替换）Codex 复审九轮，#725（#720 侧栏窗口深度）六轮。每轮按上一轮的 P1 逐条修，下一轮在新加的那段代码上又推演出新的乱序、重启或同文歧义路径：先交后撤、撤回不等锁、重启查回执、先写账本、按回执归类、只认插件证据、取大计数……其中三轮的新问题是上一轮修法本身带出来的（例如「有回执就算交出去过」，而首份回执在交付前就写下）。另外 12-13 三个 Codex 复审 15:32 到 16:05 就跑完了，转发它们的审查分身只负责发起、收不到完成通知，协调方 18:45 被常浩问起才发现。
+- 根因：一是修之前没有先把「消息在每个状态下遇到每种事件变成什么、写盘在交付前还是后、重启后磁盘上可能剩哪几种记录」列成状态表，就开始按条修，每条修法只看自己那条路径；二是把「交出」「记账」两步之间的崩溃窗口当成小概率边角，后来才改成先写账本、再交付这种标准做法；三是以为发起 Codex 任务的子代理会在任务结束后回报。
+- 正确做法：同一模块第二轮复审还出 P1 时，停下来先补状态表（写进 PR 正文），把持久化顺序定成「先落盘意图、再做外部动作、再落盘结果」，重启只面对有限几种记录再逐一定义，然后按表修、按表补测；第三轮还收不住就带推荐问常浩要不要把剩余的极端组合记成已知限制（#723 第九轮即按此合并，见 DECIDED 2026-12-15）。发起 Codex 复审后，协调方自己挂后台监视读 `~/.claude/plugins/data/codex-openai-codex/state/*/jobs/<任务编号>.json` 的 `status`，结束就读 `result`，不等转发方回报。
+- 证据：PR #723、#725 正文各轮返修记录；Codex 任务 `task-mxliqiut-0fpb4k` 至 `task-mxmws7t6-8kj0jx`；`~/Library/Application Support/postpane/evidence/2026-12-13-721-message-delivery/`（`red-round*.txt`、`green-round*.txt`）。
+- 升级：〔文字〕未升级：postpane-round「审查」一步加「同一模块第二轮仍有 P1 先补状态表；发起 Codex 复审后自己监视任务状态文件」待常浩批（见 2026-12-15 交接 skill 进化）。
+
+## L-111 用每 0.13 到 0.2 秒一张的截图验「悬停展开闪不闪」，一次没抓到；常浩用真鼠标一看就闪。录 55 帧每秒的视频逐帧算平均亮度，才看到窗口长大时空白 2 帧、缩回时空白 1 帧（2026-12-13）
+
+- 现象：#725 第三轮包，侧栏窗口按悬停改尺寸。截图脚本连拍、看窗口宽度，没见异常；常浩实机回「有闪」。
+- 根因：WebKit 在窗口改尺寸时重排一次，期间只空白一两帧（约 20 到 40 毫秒），间隔 130 毫秒以上的截图基本抓不到。根本修法是网页视图始终保持整块画布、窗口只做裁剪框（#725 第四轮）。
+- 正确做法：验动效、闪烁这类一两帧的问题用录屏：`screencapture -v -V7 -R<区域> out.mov`，ffmpeg 抽帧后对侧栏那一列算平均亮度，找突然变亮又回落的帧；检测脚本先拿已知会闪的录像校验能抓到（第三轮录像第 128、328 帧），再测新包。只看截图不算验过。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-13-720-hud-depth-r4/flash/`、`evidence/2026-12-13-725-main/flash/`（主线包两次 839 帧，空白帧 0）。
+- 升级：〔提醒〕未升级。
+
+## L-112 动效测试在某一刻数 `document.getAnimations()` 里还在跑的动画，减少动效时也偶发数到 19 个；减少动效只把 CSS 动画和过渡压成 0.01ms、并不删掉，侧栏这时一变布局，就有一帧里挂着一批「在跑」的过渡（2026-12-15）
+
+- 现象：`src/packages/hud/test/motion-runtime.test.ts` 两条测试在 CI 上四次挂（run 49000731987、49077272045、49084123268 第 2 次、49105835817，含 #714 那次；侧栏开关那条三次，系统开关那条一次），读数都是 `{"motion":"reduce","updates":[0,…],"layers":[false,…],"running":19}`；本机连跑都是 0。断言都在**第三次**观察（从开切回关之后，原文件第 188、206 行），不是第一次。
+- 根因：场景里的通知在页面挂载后 400 毫秒送到，等待的小签挂满 `TAG_NARROW_MS = 5000`（`src/scene/tag-fold.ts`）后收成窄条，约在挂载后 5.4 秒；减少动效时 `global.css` 把过渡压成 0.01ms，收窄这一下同时起一批过渡（`hud-expanded-surface`、`hud-compact-request` 等），到下一帧才结束：本机诊断每 50 毫秒列一次运行中的动画，收窄那一刻列出 19 个、全是 0.01ms 的 CSSTransition。CI 那 19 个没有逐个列出，「全部来自收窄」是高可信推断（数量、时刻、断言位置都吻合）。测试第三个观察窗的末尾取样恰在挂载后 5.4 秒前后，CI 机器慢、帧间隔长，取样就落进这一帧。CPU 降速 6 倍本机复现不出，因为降速同时拖慢收窄和取样，两者没对齐。
+- 正确做法：判断「还有没有动画在动」时只数持续时长超过 1 毫秒或无限循环的（`!(activeDuration <= 1)`，读不出时长的也算），一帧就完的 0.01ms 过渡不算动效。复现时不要只靠降速碰运气：把取样时刻对准触发布局变化的那一刻（MutationObserver 看到目标元素的 style 一变就取样），先跑出原读数，再验修法；另加反证（观察窗里塞一个 4 秒动画，必须挂）确认判定没被放水。
+- 证据：复现脚本 `~/Library/Application Support/postpane/evidence/716-motion-runtime/zz-repro.test.ts`（取样对准收窄：修前连跑 5 次全挂、`running: 18`；修后原始计数仍 18、新判定 0、全过；塞 4 秒动画后挂 `running: 1`）。
+- 升级：〔机检〕已升级（2026-12-15，#716）：判定写进 `motion-runtime.test.ts`，随 GitHub 检查 `check` 必跑。
+
+## L-113 实例锁 drop 后在同一进程里马上再抢，偶发报「被测试程序自己占着」；`flock` 归属于打开的文件本身，别的线程正在起的子进程在执行自己的程序前握着它的副本，只靠关文件放锁时锁被副本撑住（2026-12-15）
+
+- 现象：`instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build`（`src/crates/host/src/instance.rs`）全量 `pnpm test` 偶发挂在 `drop(lock)` 之后的 `claim_collector(...).unwrap()`，报 `Held { executable: Some(<测试程序自己>) }`；单独跑、全量重跑都过（#740）。
+- 根因：锁是 `flock`，锁归属于「打开的文件」，只要还有任何描述符指向它就不放。`InstanceLock` 原来只靠 drop 时关文件放锁。同一测试进程里别的测试线程在起子进程，子进程从创建到执行自己的程序这一小段里可能仍持有锁文件的副本（`O_CLOEXEC` 只在 exec 那一刻关），父进程这时关掉自己那份，锁仍被副本撑住，下一次 `try_lock` 就是 `WouldBlock`。报错里的名字是测试程序自己，因为锁文件内容本来就留着上一任写的名字，只有锁还被占时才被读出来，所以不是「持有者记录残留」。
+- 正确做法：持锁对象实现 `Drop`，先 `file.unlock()` 再关。`flock` 解锁作用在打开的文件上，不管谁还持有副本都立即生效。不要用睡眠或重试掩盖。回归测试用 `file.try_clone()` 留一份副本模拟正在起的子进程，drop 后再抢必须拿到；不修时稳定失败。复现时别指望全量连跑（本机 200 次、600 次全量都没撞上），直接在同一进程里开几个线程不停起子进程，同时循环「加锁 → drop → 再加锁」：不修 500 轮挂 37 次，修后 0 次；走 fork 的起法（改了 `PATH` 又用裸命令名、带 `pre_exec`）比 `posix_spawn` 更容易撞上。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`（独立复现程序源码与各起法的计数、仓库内压力结果、回归测试先红的输出）。
+- 升级：〔机检〕已升级（2026-12-15，#740）：回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file` 随 GitHub 检查 `check` 必跑。三处通道锁（`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs`）原来也只靠关文件放锁，2026-12-15 #742 改为共用 `crate::os::HeldLock`（放手先解锁）；hooks、本机工具通道运行中会随设置开关放锁再抢，各加了 `try_clone()` 回归测试 `stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`；ChatGPT 通道只随应用退出放锁，不受影响，一并换上。以后新加非阻塞的独占通道锁，直接用 `HeldLock`；阻塞加锁的（如 `hooks/inbox.rs` 的 `account_lock()`，记在 #744）不能直接套用，放手时同样要先解锁。「持 `flock` 的对象放手时先显式解锁」换个项目也成立，可提议提升为全局坑。

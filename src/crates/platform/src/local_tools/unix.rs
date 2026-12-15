@@ -79,7 +79,7 @@ pub struct Server {
     owned: (u64, u64),
     running: Arc<AtomicBool>,
     wake: UnixStream,
-    _lock: File,
+    _lock: crate::os::HeldLock,
 }
 impl Server {
     pub fn start(data: &Path, handler: Handler) -> Result<Self, String> {
@@ -93,7 +93,7 @@ impl Server {
             .mode(0o600)
             .open(path.with_extension("lock"))
             .map_err(|_| "Local tools lock unavailable")?;
-        lock.try_lock()
+        let lock = crate::os::HeldLock::take(lock)
             .map_err(|_| "Another application owns the local tools channel")?;
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if !metadata.file_type().is_socket() {
@@ -251,4 +251,26 @@ pub fn request_with_timeout(
         return Err("Local tools response is too large".into());
     }
     serde_json::from_slice(&bytes).map_err(|_| "Local tools response was invalid".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_frees_the_channel_while_a_starting_child_still_has_the_lock() {
+        // The channel lets go once nothing wants it any longer and takes the
+        // lock again when something does (#742). A child that another thread
+        // is starting may still have a copy of the lock file; the copy here
+        // stands in for it (#740).
+        let temporary = tempfile::Builder::new().prefix("").tempdir().unwrap();
+        let directory = temporary.path().join("t");
+        let handler: crate::local_tools::Handler = Arc::new(|_: Value, _: &AtomicBool| json!({}));
+        let server = Server::start(&directory, handler.clone()).unwrap();
+        let starting_child = server._lock.try_clone().unwrap();
+        drop(server);
+        let again = Server::start(&directory, handler);
+        assert!(again.is_ok(), "the channel opens again: {:?}", again.err());
+        drop(starting_child);
+    }
 }
