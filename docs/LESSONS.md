@@ -906,3 +906,11 @@
 - 正确做法：验动效、闪烁这类一两帧的问题用录屏：`screencapture -v -V7 -R<区域> out.mov`，ffmpeg 抽帧后对侧栏那一列算平均亮度，找突然变亮又回落的帧；检测脚本先拿已知会闪的录像校验能抓到（第三轮录像第 128、328 帧），再测新包。只看截图不算验过。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-13-720-hud-depth-r4/flash/`、`evidence/2026-12-13-725-main/flash/`（主线包两次 839 帧，空白帧 0）。
 - 升级：〔提醒〕未升级。
+
+## L-112 动效测试在某一刻数 `document.getAnimations()` 里还在跑的动画，减少动效时也偶发数到 19 个；减少动效只把 CSS 动画和过渡压成 0.01ms、并不删掉，侧栏这时一变布局，就有一帧里挂着一批「在跑」的过渡（2026-12-15）
+
+- 现象：`src/packages/hud/test/motion-runtime.test.ts` 两条测试在 CI 上三次挂（run 49000731987、49077272045、49084123268 第 2 次、49105835817，含 #714 那次），读数都是 `{"motion":"reduce","updates":[0,…],"layers":[false,…],"running":19}`；本机连跑都是 0。断言都在**第三次**观察（从开切回关之后，原文件第 188、206 行），不是第一次。
+- 根因：场景里的通知在页面挂载后 400 毫秒送到，等待的小签挂满 `TAG_NARROW_MS = 5000`（`src/scene/tag-fold.ts`）后收成窄条，约在挂载后 5.4 秒；减少动效时 `global.css` 把过渡压成 0.01ms，收窄这一下同时起 19 个过渡（`hud-expanded-surface`、`hud-compact-request` 等），到下一帧才结束。测试第三个观察窗的末尾取样恰在挂载后 5.4 秒前后，CI 机器慢、帧间隔长，取样就落进这一帧。CPU 降速 6 倍本机复现不出，因为降速同时拖慢收窄和取样，两者没对齐。
+- 正确做法：判断「还有没有动画在动」时只数持续时长超过 1 毫秒或无限循环的（`getComputedTiming().activeDuration > 1`），一帧就完的 0.01ms 过渡不算动效。复现时不要只靠降速碰运气：把取样时刻对准触发布局变化的那一刻（MutationObserver 看到目标元素的 style 一变就取样），先跑出原读数，再验修法；另加反证（观察窗里塞一个 4 秒动画，必须挂）确认判定没被放水。
+- 证据：复现脚本 `~/Library/Application Support/postpane/evidence/716-motion-runtime/zz-repro.test.ts`（取样对准收窄：修前连跑 5 次全挂、`running: 18`；修后原始计数仍 18、新判定 0、全过；塞 4 秒动画后挂 `running: 1`）。
+- 升级：〔机检〕已升级（2026-12-15，#716）：判定写进 `motion-runtime.test.ts`，随 GitHub 检查 `check` 必跑。

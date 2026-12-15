@@ -37,7 +37,8 @@ interface Seen {
   updates: number[];
   /** Per bot canvas: whether it is a layer of its own. */
   layers: boolean[];
-  /** Animations still running on the side bar. */
+  /** Animations still running on the side bar that last longer than the
+   * 0.01ms less motion cuts them to. */
   running: number;
 }
 
@@ -123,16 +124,22 @@ const watch = (page: Page) =>
             layers: canvases.map(
               (canvas) => canvas.style.willChange === "transform",
             ),
-            running: document
-              .getAnimations()
-              .filter(
-                (animation) =>
-                  animation.playState === "running" &&
-                  scene.contains(
-                    (animation.effect as KeyframeEffect | null)
-                      ?.target as Node | null,
-                  ),
-              ).length,
+            running: document.getAnimations().filter(
+              (animation) =>
+                animation.playState === "running" &&
+                // Less motion cuts every CSS animation and transition to
+                // 0.01ms (global.css), so a change on a still side bar,
+                // such as its tags folding 5 s after they come (#716),
+                // starts transitions that are over by the next frame:
+                // a sample can land in that frame. Only one that lasts
+                // is motion.
+                Number(animation.effect?.getComputedTiming().activeDuration) >
+                  1 &&
+                scene.contains(
+                  (animation.effect as KeyframeEffect | null)
+                    ?.target as Node | null,
+                ),
+            ).length,
           });
         }, 1500);
       }),
@@ -218,6 +225,8 @@ const panelRunning = (page: Page) =>
         ?.target as Node | null;
       return (
         animation.playState === "running" &&
+        // As on the side bar: a transition cut to 0.01ms is not motion.
+        Number(animation.effect?.getComputedTiming().activeDuration) > 1 &&
         !!panel?.contains(target) &&
         !scene?.contains(target)
       );
