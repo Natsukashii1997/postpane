@@ -107,20 +107,7 @@ impl Handoff {
             return Some(Waited::TooLong);
         }
         match self.writing_at() {
-            None => {
-                let unread = read.unread().filter(|_| read.epoch == self.phase_at);
-                Some(match unread {
-                    Some(reason) => Waited::Unread(reason),
-                    None if self
-                        .last_asked()
-                        .and_then(|s| s.asked_id.as_ref())
-                        .is_some() =>
-                    {
-                        Waited::Unverified
-                    }
-                    None => Waited::Silent,
-                })
-            }
+            None => Some(self.no_writing()),
             Some(at) if now - at <= WRITING_FRESH_MS => None,
             Some(_) => Some(read.unread().map_or(Waited::Quiet, Waited::Unread)),
         }
@@ -133,16 +120,7 @@ impl Handoff {
                 &format!("{}，自动往返停下，交还常浩", Waited::Unverified.why()),
                 "PostPane could not verify an answer on the ChatGPT page within 30 minutes; left to you",
             ),
-            Waited::Unread(seen) => l10n::text(
-                &format!("{}，自动往返停下，交还常浩", Waited::Unread(seen).why()),
-                match seen {
-                    Seen::Closed => "The ChatGPT tab of this conversation was closed; left to you",
-                    Seen::Disconnected => "The Chrome extension is not connected; left to you",
-                    Seen::Stale => "The ChatGPT tab lost its connection midway and could not be loaded again; left to you",
-                    Seen::Unready => "PostPane cannot read this answer in the ChatGPT tab (the page or answer has not appeared); left to you",
-                    _ => "The ChatGPT tab does not answer (signed out or an error page?); left to you",
-                },
-            ),
+            Waited::Unread(seen) => waited::unread_out(seen),
             Waited::Quiet => l10n::text(
                 &format!("{}，自动往返停下，交还常浩", Waited::Quiet.why()),
                 "ChatGPT stopped writing midway (not writing for 5 minutes); left to you",
@@ -153,6 +131,48 @@ impl Handoff {
             ),
             Waited::Failed => waited::failed_out(),
         })
+    }
+}
+
+impl Waited {
+    /// 读不到时，常浩怎样能把回信收回来（发给会话的通知里说）。
+    pub fn hint(self) -> &'static str {
+        match self {
+            Waited::Unread(Seen::Stale) => waited::STALE_HINT,
+            Waited::Unread(Seen::Unready) => waited::UNREADY_HINT,
+            Waited::Failed => waited::FAILED_HINT,
+            Waited::Unread(Seen::Closed) => "常浩重新打开那个 ChatGPT 对话，驿窗就能读到。",
+            Waited::Unread(Seen::Disconnected) => {
+                "要先让 Chrome 插件重新连上驿窗（在 Chrome 扩展程序页重新加载驿窗插件）。"
+            }
+            Waited::Unread(_) => "常浩打开那个 ChatGPT 标签页看看，可能要重新登录。",
+            _ => "",
+        }
+    }
+
+    /// 发给会话的那句开头（会话里只说中文）。
+    pub fn why(self) -> String {
+        match self {
+            Waited::Unread(Seen::Stale) => waited::STALE.to_owned(),
+            Waited::Unread(Seen::Unready) => waited::UNREADY.to_owned(),
+            Waited::Failed => waited::FAILED.to_owned(),
+            Waited::Unverified => waited::unverified(),
+            Waited::Silent => format!("ChatGPT {} 分钟没回信", REPLY_WAIT_MS / 60_000),
+            Waited::Unread(Seen::Closed) => {
+                "ChatGPT 那个会话的标签页已经关了，驿窗读不到回信".to_owned()
+            }
+            Waited::Unread(Seen::Disconnected) => {
+                "Chrome 插件没连上，驿窗读不到 ChatGPT".to_owned()
+            }
+            Waited::Unread(_) => {
+                "ChatGPT 标签页不应答（可能掉了登录或停在错误页），驿窗读不到回信".to_owned()
+            }
+            Waited::Quiet => format!(
+                "ChatGPT 写到一半没了动静（{} 分钟没在写）",
+                WRITING_FRESH_MS / 60_000
+            ),
+            Waited::TooLong => format!("ChatGPT 写了 {} 小时还没写完", REPLY_MOST_MS / 3_600_000),
+        }
     }
 }
 
@@ -180,17 +200,8 @@ impl Book {
         if read.stopped || read.failed {
             return (false, false);
         }
-        // Leave room before the 30-minute deadline for the fourth read.
-        // Keep this interval stable across retries and worker restarts.
-        let wait = if read.attempts == 3
-            && h.auto
-            && !h.unsure()
-            && h.last_asked().and_then(|s| s.asked_id.as_ref()).is_some()
-        {
-            10 * 60_000
-        } else {
-            AGAIN_MS << read.attempts.min(MISSES_MOST)
-        };
+        let backoff = AGAIN_MS << read.attempts.min(MISSES_MOST);
+        let wait = h.read_interval(read.attempts, backoff);
         if read.at != 0 && now - read.at < wait {
             return (false, false);
         }

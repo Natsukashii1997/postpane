@@ -2,7 +2,7 @@
 //! 那句，和常浩怎样能把回信收回来。
 
 use super::super::super::{Cause, Handoff, Step, StepKind};
-use super::{Reading, Seen, Waited, REPLY_MOST_MS, REPLY_WAIT_MS, WRITING_FRESH_MS};
+use super::{Reading, Seen, Waited, REPLY_WAIT_MS};
 use agent_hud_runtime::l10n;
 
 pub const STALE: &str = "ChatGPT 标签页中途断过线，驿窗没能重新加载它（还没连上网、输入框里有没发出的字，或页面正在用），读不到完整回信";
@@ -63,47 +63,51 @@ impl Reading {
     }
 }
 
-impl Waited {
-    /// 读不到时，常浩怎样能把回信收回来（发给会话的通知里说）。
-    pub fn hint(self) -> &'static str {
-        match self {
-            Waited::Unread(Seen::Stale) => STALE_HINT,
-            Waited::Unread(Seen::Unready) => UNREADY_HINT,
-            Waited::Failed => FAILED_HINT,
-            Waited::Unread(Seen::Closed) => "常浩重新打开那个 ChatGPT 对话，驿窗就能读到。",
-            Waited::Unread(Seen::Disconnected) => {
-                "要先让 Chrome 插件重新连上驿窗（在 Chrome 扩展程序页重新加载驿窗插件）。"
-            }
-            Waited::Unread(_) => "常浩打开那个 ChatGPT 标签页看看，可能要重新登录。",
-            _ => "",
+impl Handoff {
+    // An acknowledged question can be waiting on a page that has not drawn
+    // the answer. Silence alone says nothing about generation there.
+    pub(super) fn no_writing(&self) -> Waited {
+        let read = &self.gate.rereading;
+        match read.unread().filter(|_| read.epoch == self.phase_at) {
+            Some(seen) => Waited::Unread(seen),
+            None if self.has_prompt() => Waited::Unverified,
+            None => Waited::Silent,
         }
     }
 
-    /// 发给会话的那句开头（会话里只说中文）。
-    pub fn why(self) -> String {
-        match self {
-            Waited::Unread(Seen::Stale) => STALE.to_owned(),
-            Waited::Unread(Seen::Unready) => UNREADY.to_owned(),
-            Waited::Failed => FAILED.to_owned(),
-            Waited::Unverified => format!(
-                "驿窗 {} 分钟内未能从网页核实本轮回信",
-                REPLY_WAIT_MS / 60_000
-            ),
-            Waited::Silent => format!("ChatGPT {} 分钟没回信", REPLY_WAIT_MS / 60_000),
-            Waited::Unread(Seen::Closed) => {
-                "ChatGPT 那个会话的标签页已经关了，驿窗读不到回信".to_owned()
-            }
-            Waited::Unread(Seen::Disconnected) => {
-                "Chrome 插件没连上，驿窗读不到 ChatGPT".to_owned()
-            }
-            Waited::Unread(_) => {
-                "ChatGPT 标签页不应答（可能掉了登录或停在错误页），驿窗读不到回信".to_owned()
-            }
-            Waited::Quiet => format!(
-                "ChatGPT 写到一半没了动静（{} 分钟没在写）",
-                WRITING_FRESH_MS / 60_000
-            ),
-            Waited::TooLong => format!("ChatGPT 写了 {} 小时还没写完", REPLY_MOST_MS / 3_600_000),
+    fn has_prompt(&self) -> bool {
+        self.last_asked()
+            .and_then(|s| s.asked_id.as_ref())
+            .is_some_and(|id| !id.is_empty())
+    }
+
+    // Leave room for a check before the 30-minute timeout. Compute the
+    // same interval after a restart and when recording a refused request.
+    pub(super) fn read_interval(&self, attempts: u32, backoff: i64) -> i64 {
+        if attempts == 3 && self.auto && !self.unsure() && self.has_prompt() {
+            10 * 60_000
+        } else {
+            backoff
         }
     }
+}
+
+pub(super) fn unverified() -> String {
+    format!(
+        "驿窗 {} 分钟内未能从网页核实本轮回信",
+        REPLY_WAIT_MS / 60_000
+    )
+}
+
+pub(super) fn unread_out(seen: Seen) -> String {
+    l10n::text(
+                &format!("{}，自动往返停下，交还常浩", Waited::Unread(seen).why()),
+                match seen {
+                    Seen::Closed => "The ChatGPT tab of this conversation was closed; left to you",
+                    Seen::Disconnected => "The Chrome extension is not connected; left to you",
+                    Seen::Stale => "The ChatGPT tab lost its connection midway and could not be loaded again; left to you",
+                    Seen::Unready => "PostPane cannot read this answer in the ChatGPT tab (the page or answer has not appeared); left to you",
+                    _ => "The ChatGPT tab does not answer (signed out or an error page?); left to you",
+                },
+            )
 }
