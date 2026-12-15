@@ -12,7 +12,7 @@
 - 截图：无（无界面改动）。
 - 发布与回读：无需发布（放锁更及时，界面和正常行为不变；下次装机自然带上）。
 - 与授权不一致之处、遗留问题、范围外发现：ChatGPT 通道按派单本可只补注释，这里一并换成 `HeldLock`，同一行改动、不涨行数，PR 写明。`hooks/inbox.rs` 的 `account_lock()` 也是只靠关文件放的 `flock`（审查 P3 指出），但它是阻塞加锁，副本在时后来者只会多等一会、不会直接失败，本轮不改，记在 #744。`pnpm run check` 里 host 有 2 条旧警告（`handoff/book.rs:61` 未用的 `taken_over`、`handoff/gate/book_guard.rs:24` 未用的 `unsettled_top`），与本轮无关，未处理。
-- 审查：送审后补。
+- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）。受审 `d910af7b` 出口「不通过」：P1 一条（local_tools 回归测试放在跨平台 `tests.rs`、调了只在 unix 有的 `lock_copy()`，Windows 上 `cargo test` 编不过），P3 两条（`account_lock` 阻塞锁另记、交接两处措辞）；第二个提交 `babb4064` 全部处理，复审出口「通过」，P1 0、P2 0；P3 一条（L-113「以后持 `flock` 的一律用 `HeldLock`」范围过宽），已在第三个提交只改 LESSONS 和本节文字，未复审。原文 `evidence/2026-12-15-742-channel-locks/codex-review-r1.txt`、`codex-review-r2.txt`。
 - skill 进化：无。
 - 本轮新坑：无（沿用 L-113）。
 
