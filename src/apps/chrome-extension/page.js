@@ -878,8 +878,12 @@
       doc.querySelector(SEL.composer) === box &&
       lastPromptId(doc) === initialPrompt;
     const changed = () => {
-      if (streaming(doc) || lastPromptId(doc) !== initialPrompt)
+      if (lastPromptId(doc) !== initialPrompt)
         return { ok: false, reason: "busy" };
+      if (streaming(doc))
+        return holding() && sameBox()
+          ? unsent("busy")
+          : { ok: false, reason: "busy" };
       // The editor itself was replaced after the paste. Only the same
       // unsent words in the new editor can use the existing retry.
       if (!sameBox()) {
