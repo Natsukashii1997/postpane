@@ -206,6 +206,12 @@ pub struct LocalClientPaths {
     pub receipts: PathBuf,
 }
 
+/// The reason a receipt reads expired when only Agent HUD's clock says so:
+/// its words' hour is over and the plugin has written nothing yet, so it may
+/// still have taken them a moment before (#721 review round 8).
+pub const EXPIRED_BY_CLOCK: &str =
+    "Its hour is over by Agent HUD's clock; the plugin has not said it took or let go of the words";
+
 /// One host owns this service. Clone the Arc, not a second service instance: the
 /// per-session gate preserves send order without serializing unrelated clients.
 pub struct LocalClients {
@@ -225,6 +231,13 @@ pub struct LocalClients {
     /// The folder whose hook inbox records which of Agent HUD's surfaces
     /// sent each prompt (`delivered`); none records nothing.
     deliveries: Option<PathBuf>,
+    /// Tests only: the next send's outcome cannot be saved, so it reads
+    /// uncertain, as when the disk filled up after the client took it.
+    lose_outcome: std::sync::atomic::AtomicBool,
+    /// Tests only: the send of this request stops right after its first
+    /// receipt is written, before the client is called, as when Agent HUD
+    /// quits there (#721 review round 7).
+    stop_after_record: Mutex<Option<String>>,
 }
 
 pub(crate) fn valid_name(value: &str) -> bool {

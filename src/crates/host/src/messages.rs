@@ -22,7 +22,7 @@ use std::{
 };
 use tauri::Manager;
 
-mod handoff;
+pub(crate) mod handoff;
 
 const LOOK: Duration = Duration::from_secs(5);
 
@@ -107,17 +107,42 @@ impl AgentMessages {
 
     /// One tool call from the relay: `{name, arguments, caller}`.
     pub(crate) fn call(&self, params: &Value) -> Result<Value, String> {
+        // The settings a call goes by are read once it is its turn, not
+        // before it waited behind another (#721 review round 2).
+        let mut messaging = self
+            .messaging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let snapshot = self.snapshot()?;
         let query = self.query();
+        let fresh = || self.snapshot().ok().map(|now| now["settings"].clone());
         let host = Host {
             snapshot: &snapshot,
             query: &query,
             conversations: self.conversations.as_deref(),
+            settings: Some(&fresh),
         };
+        messaging.call(params, &host, chrono::Utc::now().timestamp_millis())
+    }
+
+    /// The messaging switch a Settings write turns off, if it does.
+    pub(crate) fn switch_off(method: &str, params: &Value) -> Option<String> {
+        let key = params["key"].as_str()?;
+        let switch = matches!(
+            key,
+            "agentMessages" | "agentMessagesAsUser" | "claudeMessages" | "deepseekMessages"
+        );
+        (method == "set_setting" && switch && params["value"] == false).then(|| key.to_owned())
+    }
+
+    /// A switch was turned off in Settings: what it held never goes (#721
+    /// review round 2). Called with no lock of the app's held.
+    pub(crate) fn turned_off(&self, key: &str) {
+        let language = agent_hud_runtime::l10n::text("zh", "en");
         self.messaging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .call(params, &host, chrono::Utc::now().timestamp_millis())
+            .settings_turned_off(key, &serde_json::json!({ "language": language }));
     }
 
     /// The 5-second look: the host's own senders' receipts and moves, and
@@ -130,24 +155,31 @@ impl AgentMessages {
                 .unwrap_or_else(PoisonError::into_inner)
                 .hand_off_stopped(&own.starts, |session| own.clients.waits_for(session));
         }
-        let Ok(snapshot) = self.snapshot() else {
-            return;
-        };
-        if !Preferences::read(&snapshot["settings"]).enabled {
-            return;
-        }
+        // The settings are read once it is the look's turn, not before it
+        // waited behind a call (#721 review round 3).
         let mut messaging = self
             .messaging
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let Ok(snapshot) = self.snapshot() else {
+            return;
+        };
+        let enabled = Preferences::read(&snapshot["settings"]).enabled;
+        // Turned off: what is held never goes, even if turned on again (#721).
+        if !enabled {
+            messaging.let_held_go(&snapshot);
+            return;
+        }
         if !messaging.waiting() {
             return;
         }
         let query = self.query();
+        let fresh = || self.snapshot().ok().map(|now| now["settings"].clone());
         let host = Host {
             snapshot: &snapshot,
             query: &query,
             conversations: self.conversations.as_deref(),
+            settings: Some(&fresh),
         };
         messaging.maintain(&host, chrono::Utc::now().timestamp_millis());
     }
@@ -243,4 +275,34 @@ fn own_delivery(
         conversations: None,
     };
     Ok((delivery, Some(own)))
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::AgentMessages;
+    use serde_json::json;
+
+    #[test]
+    fn settings_turning_a_messaging_switch_off_reach_messaging() {
+        // #721 review round 3: the host's wiring, as the app's settings
+        // command decides it.
+        for key in [
+            "agentMessages",
+            "agentMessagesAsUser",
+            "claudeMessages",
+            "deepseekMessages",
+        ] {
+            let off = json!({"key":key,"value":false});
+            assert_eq!(
+                AgentMessages::switch_off("set_setting", &off).as_deref(),
+                Some(key)
+            );
+            let on = json!({"key":key,"value":true});
+            assert_eq!(AgentMessages::switch_off("set_setting", &on), None);
+        }
+        let other = json!({"key":"hudTools","value":false});
+        assert_eq!(AgentMessages::switch_off("set_setting", &other), None);
+        let read = json!({"key":"agentMessages","value":false});
+        assert_eq!(AgentMessages::switch_off("snapshot", &read), None);
+    }
 }

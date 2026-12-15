@@ -41,7 +41,7 @@ impl Messaging {
         if !offered {
             return Ok(refused(&words::folder(zh, &folder, &offer.folders)));
         }
-        let (chain, count) = self.next_pass(caller, host, None);
+        let passes::Pass { chain, count, also } = self.next_pass(caller, host, None);
         let sender = party(host.snapshot, &caller.client, &caller.session_id);
         let newcomer = Party {
             client: client.into(),
@@ -57,7 +57,7 @@ impl Messaging {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::limit(zh, limit)));
         }
-        let round = self.review_round(chain.as_deref(), &left, caller, client);
+        let round = self.review_round(chain.as_deref(), &left, caller, client, &also);
         if let Some(cap) = self.review_cap_reached(round) {
             (self.fly)(flight(&sender, &newcomer, from_left, true, true));
             return Ok(refused(&words::review_limit(zh, cap)));
@@ -124,6 +124,7 @@ impl Messaging {
             turn: None,
             answered: false,
             replied_by: None,
+            held: false,
         });
         let newcomer = Party {
             session_id: session.clone().unwrap_or_default(),
@@ -137,7 +138,7 @@ impl Messaging {
             state == "refused",
         ));
         Ok(
-            json!({"id":id,"state":state,"reason":reason,"sessionId":session,"pass":count,"round":round}),
+            json!({"id":id,"state":state,"delivered":handed_over(state),"reason":reason,"sessionId":session,"pass":count,"round":round}),
         )
     }
 }

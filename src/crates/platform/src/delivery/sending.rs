@@ -8,6 +8,40 @@ impl LocalClients {
     pub fn send(&self, request: SendRequest) -> Result<Receipt> {
         self.send_at(request, SystemTime::now())
     }
+    /// Whether `request` would be refused before anything is handed over:
+    /// the same checks `send` makes first, with nothing written. A caller
+    /// that must undo something to send (a replacement taking back older
+    /// words) asks this first (#721).
+    pub fn check(&self, request: &SendRequest) -> Result<()> {
+        validate(request)?;
+        self.target_of(request)?;
+        self.check_client(request, SystemTime::now())
+    }
+    fn target_of(&self, request: &SendRequest) -> Result<SessionTarget> {
+        self.targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|target| {
+                target.provider == request.provider
+                    && (target.session_id == request.session_id
+                        || (request.provider == Provider::Antigravity
+                            && antigravity_cascade_id(&target.session_id)
+                                == antigravity_cascade_id(&request.session_id)))
+                    && target.parent_id.is_none()
+            })
+            .cloned()
+            .ok_or_else(|| Failure::Unavailable("Unknown or child session target".into()))
+    }
+    fn check_client(&self, request: &SendRequest, now: SystemTime) -> Result<()> {
+        if request.provider == Provider::Claude {
+            ClaudeChannel::new(self.paths.claude_channel.clone()).check_request(request, now)?;
+        }
+        if request.provider == Provider::DeepSeek {
+            self.deepseek()?.check_request(request, now)?;
+        }
+        Ok(())
+    }
     pub fn send_at(&self, request: SendRequest, now: SystemTime) -> Result<Receipt> {
         validate(&request)?;
         let gate = self.gate(request.provider, &request.session_id);
@@ -34,27 +68,8 @@ impl LocalClients {
                 return self.refresh_receipt(attempt, &file, now);
             }
         }
-        let target = self
-            .targets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|target| {
-                target.provider == request.provider
-                    && (target.session_id == request.session_id
-                        || (request.provider == Provider::Antigravity
-                            && antigravity_cascade_id(&target.session_id)
-                                == antigravity_cascade_id(&request.session_id)))
-                    && target.parent_id.is_none()
-            })
-            .cloned()
-            .ok_or_else(|| Failure::Unavailable("Unknown or child session target".into()))?;
-        if request.provider == Provider::Claude {
-            ClaudeChannel::new(self.paths.claude_channel.clone()).check_request(&request, now)?;
-        }
-        if request.provider == Provider::DeepSeek {
-            self.deepseek()?.check_request(&request, now)?;
-        }
+        let target = self.target_of(&request)?;
+        self.check_client(&request, now)?;
         let mut receipt = Receipt {
             provider: request.provider,
             session_id: request.session_id.clone(),
@@ -74,6 +89,18 @@ impl LocalClients {
             receipt: receipt.clone(),
         };
         write_attempt(&file, &attempt, true)?;
+        {
+            let mut stop = self
+                .stop_after_record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if stop.as_deref() == Some(request.request_id.as_str()) {
+                *stop = None;
+                return Err(Failure::Unavailable(
+                    "Stopped after recording (test)".into(),
+                ));
+            }
+        }
         let sent = match request.provider {
             Provider::Claude => ClaudeChannel::new(self.paths.claude_channel.clone())
                 .leave(&request, now)
@@ -113,7 +140,10 @@ impl LocalClients {
         // The transport has already been called. If recording its result fails,
         // we cannot safely report a refusal: a recipient may have taken it.
         // The initial journal entry was written as uncertain before the call.
-        if write_attempt(&file, &attempt, false).is_err() {
+        let lost = self
+            .lose_outcome
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        if lost || write_attempt(&file, &attempt, false).is_err() {
             receipt.state = DeliveryState::Uncertain;
             receipt.reason =
                 Some("Submission outcome could not be saved; do not retry automatically".into());
