@@ -1255,6 +1255,9 @@ async function reread(conversation, anew = false, scheduled = false) {
         ["streaming", "stale", "waiting"].includes(found.outcome)));
   const report = () =>
     post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
+  // A chat ChatGPT limits for now (#737) is told at once. Reading its data
+  // too would only add to what is limited.
+  if (found.heldBy === "limited") return report();
   // Two consecutive undrawn reports can pause the host. Give this
   // scheduled verification its chance first, never post a stale failure
   // over the verified turn. Other reads still report immediately.
@@ -1320,7 +1323,7 @@ async function readAgain(conversation, anew = false) {
     let answer = await ask();
     for (
       let tries = 0;
-      answer?.loaded === false && tries < REREAD_TRIES;
+      answer?.loaded === false && !answer.limited && tries < REREAD_TRIES;
       tries++
     ) {
       await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
@@ -1388,6 +1391,16 @@ async function readAgain(conversation, anew = false) {
     if (redrawn) answer = redrawn;
     else if (redraw) fronted = false;
   }
+  // An explicit limit is no evidence of a redesign. Neither reload the
+  // chat nor spend another read on it. Keep the host's normal backoff.
+  if (answer?.limited || why.why === "limited")
+    return {
+      outcome: "unloaded",
+      heldBy: "limited",
+      ...stood,
+      fronted,
+      ...(at.reloaded && { reloaded: true }),
+    };
   const missing = answer?.missing?.length && { missing: answer.missing };
   return {
     outcome: held && answer ? heldOutcome(answer) : outcomeOf(answer),
@@ -1456,7 +1469,7 @@ function shouldRedraw(tabId, conversation, answer) {
  * is not that once the answer is told: a tab in the background may not draw
  * it (L-96). */
 function doubtful(answer) {
-  if (!answer) return false;
+  if (!answer || answer.limited) return false;
   const missing = (answer.missing ?? []).filter(
     (part) => !(answer.told && part === "composer"),
   );
