@@ -85,6 +85,9 @@ pub struct Ended {
 pub(super) fn watch_of(state: &State, data: &Path) -> Value {
     let mut message = watch_message(&state.watched, shadow::on(data));
     let ended = &state.ended;
+    if message["shadow"] == true && !ended.awaiting.is_empty() {
+        message["awaiting"] = json!(ended.awaiting);
+    }
     let done: Vec<String> = ended
         .conversations
         .iter()

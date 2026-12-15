@@ -1,7 +1,7 @@
 //! 接力结束后关掉它的 ChatGPT 标签页（#542）：每次刷新告诉插件哪些会话的接力都已结束、
 //! 哪些接力已结束、哪些会话还有接力在用，插件只关「驿窗接力」组里的标签页。
 use super::{Desk, Lines};
-use crate::handoff::book::{Book, Status};
+use crate::handoff::book::{Book, Phase, Status};
 use agent_hud_runtime::chatgpt::Ended;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -43,6 +43,28 @@ pub(crate) fn ended_handoffs(book: &Book) -> Vec<String> {
     ids.into_iter().collect()
 }
 
+/// The shadow switch alone cannot authorize an additional check: the
+/// desk still has to be waiting on these exact, acknowledged words.
+fn awaiting(book: &Book) -> Vec<(String, String)> {
+    book.list
+        .iter()
+        .filter(|h| {
+            h.status == Status::Open
+                && h.auto
+                && !h.unsure()
+                && matches!(h.phase, Phase::Delivered | Phase::Working)
+                && !(h.gate.rereading.epoch == h.phase_at
+                    && (h.gate.rereading.failed || h.gate.rereading.stopped))
+        })
+        .filter_map(|h| {
+            Some((
+                h.chatgpt_conversation.clone()?,
+                h.last_asked()?.asked_id.clone()?,
+            ))
+        })
+        .collect()
+}
+
 impl Desk {
     /// The snapshot's handoffs as of `now`, and then the extension told what
     /// ended (#542): told after, so one the snapshot ends (24 hours idle) is
@@ -56,6 +78,7 @@ impl Desk {
                 conversations: ended_conversations(&book),
                 handoffs: ended_handoffs(&book),
                 live: live_conversations(&book),
+                awaiting: awaiting(&book),
                 ..Ended::default()
             }
         };
