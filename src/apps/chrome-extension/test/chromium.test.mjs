@@ -1589,6 +1589,27 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
           await page.goto(home);
           return page;
         };
+        // A verified reread can still be a provisional half answer. A
+        // sibling, even with the right IDs, does not own the opening tab.
+        await worker.evaluate(
+          ({ opened, text }) => {
+            const tab = tabFor(opened);
+            if (!tab || !homes.has(tab))
+              throw new Error("missing original opening");
+            const msg = {
+              type: "turn",
+              phase: "complete",
+              conversation: opened,
+              promptId: "p9",
+              messageId: "m10",
+              prompt: text,
+              reply: "provisional",
+            };
+            onPage({ ...msg, reread: true }, { tab: { id: tab } });
+            onPage(msg, { tab: { id: tab + 1000000 } });
+          },
+          { opened, text },
+        );
         const pending = await restore(text);
         await new Promise((r) => setTimeout(r, 1000));
         assert.equal(await pending.locator(".ProseMirror").textContent(), text);
