@@ -6373,3 +6373,58 @@ test("previous turn 734: a stale page triggers the current check only with both 
     assert.ok(reports.every((m) => !("previousReply" in m)));
   }
 });
+
+for (const source of ["state sync", "report from the old document"]) {
+  test(`a ${source} cannot finish a reload (#746)`, async () => {
+    const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+    const tab = { id: 2, url: `https://chatgpt.com/c/${conversation}` };
+    const posted = [];
+    const { listeners, chrome } = load([tab], {
+      watched: [conversation],
+      posted,
+      now: true,
+      parked: [45000],
+    });
+    await tick();
+    const report = (documentId) =>
+      listeners.message(
+        { type: "page", conversation, hidden: false },
+        { tab, documentId },
+      );
+    report("old");
+    const send = chrome.tabs.sendMessage;
+    const events = [];
+    chrome.tabs.sendMessage = async (id, message) => {
+      if (message.op === "state") {
+        events.push("state");
+        return { conversation, hidden: false };
+      }
+      if (message.op === "reload") {
+        if (source === "state sync") {
+          // Reconnecting reads the old document before the new one reports.
+          await listeners.installed({ reason: "update" });
+          await tick();
+        } else report("old");
+        setImmediate(() => {
+          events.push("new page");
+          report("new");
+        });
+        return true;
+      }
+      if (message.op === "asked") {
+        events.push("asked");
+        return shows(true);
+      }
+      return send(id, message);
+    };
+    await listeners.port({ type: "find", conversation, request: "h1~send5" });
+    await tick();
+    assert.deepEqual(
+      events,
+      source === "state sync"
+        ? ["state", "new page", "asked"]
+        : ["new page", "asked"],
+    );
+    assert.equal(posted.find((m) => m.type === "found").outcome, "there");
+  });
+}

@@ -14,6 +14,9 @@ let watched = new Set();
 let awaiting = new Map();
 const pages = new Map(); // tabId -> {conversation, hidden}
 const opening = new Map(); // tabId -> requestId
+// Only explicit page reports. During a reload a late state/alive reply
+// can put the outgoing document straight back in pages (#746).
+const reports = new Map();
 const waiters = new Map(); // tabId -> [resolve]
 
 // --- Native port -------------------------------------------------------------
@@ -176,8 +179,8 @@ function tabFor(conversation) {
 }
 
 /** Resolves once the content script in `tabId` reports, or null after `ms`. */
-function ready(tabId, ms, test = () => true) {
-  const page = pages.get(tabId);
+function ready(tabId, ms, test = () => true, known = pages) {
+  const page = known.get(tabId);
   if (page && test(page)) return Promise.resolve(page);
   return new Promise((resolve) => {
     const done = (value) => {
@@ -567,6 +570,7 @@ async function stands(tabId, conversation, until) {
  * not: out of time it may load again all the same); null when it cannot be
  * loaded again (no such tab). */
 async function loadAgain(tabId, conversation, until) {
+  const previous = reports.get(tabId);
   pages.delete(tabId);
   const begun = await by(until, () =>
     chrome.tabs.reload(tabId).then(
@@ -575,8 +579,8 @@ async function loadAgain(tabId, conversation, until) {
     ),
   );
   if (begun === "refused") return null;
-  const loaded = (p) => p.conversation === conversation;
-  const page = begun && (await ready(tabId, until - Date.now(), loaded));
+  const page =
+    begun && (await afterReload(tabId, conversation, until, previous));
   return !!page && Date.now() < until;
 }
 
@@ -1216,6 +1220,7 @@ async function find(conversation, request, after) {
  * as it loads, or hung), is waited for as one loading. */
 async function loadIdle(tabId, conversation, until, held = {}) {
   const listed = pages.get(tabId);
+  const previous = reports.get(tabId);
   pages.delete(tabId);
   const own = await ownWords(conversation);
   const said = await by(until, () =>
@@ -1228,12 +1233,22 @@ async function loadIdle(tabId, conversation, until, held = {}) {
     if (listed && !pages.has(tabId)) pages.set(tabId, listed);
     return false;
   }
-  const loaded = (p) => p.conversation === conversation;
-  const page = await ready(tabId, until - Date.now(), loaded);
+  const page = await afterReload(tabId, conversation, until, previous);
   const back = !!page && Date.now() < until;
   // `by` gives null for no word in time (#703 review P2-01).
   if (!back) held.why = said === null ? "silent" : "not-back";
   return back;
+}
+
+// A fresh report can arrive before the reload call resolves. Keep it even
+// across a resync, but never accept the old document changing visibility.
+function afterReload(tabId, conversation, until, previous) {
+  const fresh = (page) =>
+    page !== previous &&
+    page.conversation === conversation &&
+    (!previous?.documentId ||
+      (!!page.documentId && page.documentId !== previous.documentId));
+  return ready(tabId, until - Date.now(), fresh, reports);
 }
 
 /** The same of a page that was not to be loaded again: not to be gone by
@@ -2957,7 +2972,9 @@ function onPage(message, sender) {
     const page = {
       conversation: message.conversation,
       hidden: message.hidden,
+      documentId: sender.documentId,
     };
+    reports.set(tabId, page);
     pages.set(tabId, page);
     for (const check of waiters.get(tabId) || []) check(page);
     statusSoon();
@@ -3044,6 +3061,7 @@ async function again(conversation) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   homes.delete(tabId);
   stillStreams.delete(tabId);
+  reports.delete(tabId);
   pages.delete(tabId);
   if (tabId in blank) {
     delete blank[tabId];
@@ -3057,6 +3075,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // is no tab's from then on.
 chrome.tabs.onReplaced.addListener((added, removed) => {
   stillStreams.delete(removed);
+  reports.delete(removed);
   pages.delete(removed);
   // Still the handoff's, under the id Chrome gave it (#542).
   if (removed in blank) {
@@ -3074,6 +3093,7 @@ chrome.tabs.onReplaced.addListener((added, removed) => {
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   // A tab navigating away from chatgpt.com no longer runs our content script.
   if (change.url && !change.url.startsWith(HOME)) {
+    reports.delete(tabId);
     pages.delete(tabId);
     statusSoon();
   }
