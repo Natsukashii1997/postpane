@@ -1842,7 +1842,7 @@ for (const [i, change] of [
 }
 
 test("a temporary chat limit is unloaded, even in front or on a fresh read, until the same chat returns", async () => {
-  const { page, id, url } = await cutPage(815);
+  const { page, id, url } = await cutPage(73701);
   const limited = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
   served.set(url, limited);
   await page.reload();
