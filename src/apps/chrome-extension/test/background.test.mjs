@@ -6081,3 +6081,50 @@ test("recovery 734: a fronted retry cannot restart the original opening budget",
   assert.equal(seen[1].until, seen[0].retrySince + pressBy());
   assert.equal(seen[0].retrySince, seen[1].retrySince);
 });
+
+test("recovery 734: a withdrawn partial completion cannot disable the renewed wait", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const kit = await delayed734([pending, pending, done734]);
+  await kit.read();
+  kit.complete(2, SHADOWED, { reply: "unfinished header", reread: true });
+  await settle();
+  await kit.watch(null);
+  await kit.read();
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 2);
+  // The desk rejected a provisional page report and went back to waiting
+  // on the original prompt. A new check still needs a positive finish.
+  await kit.watch(P(1));
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 3);
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+});
+
+test("recovery 734: a provisional reply cancels in-flight work and never resets the limit", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734([pending, done734, ...Array(80).fill(pending)], {
+    gate: () => (++n === 2 ? block.promise : undefined),
+  });
+  await kit.read();
+  await kit.read();
+  kit.complete(2, SHADOWED);
+  await settle();
+  await kit.watch(P(1));
+  block.resolve();
+  await settle();
+  assert.deepEqual(kit.verify, []);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 3);
+  for (let i = 0; i < 25; i++) {
+    await kit.read(600000);
+    kit.complete(2, SHADOWED);
+    await settle();
+    await kit.watch(P(1));
+  }
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 20); // first + 18 follow-ups + one complete
+});
