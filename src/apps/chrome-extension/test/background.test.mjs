@@ -1564,7 +1564,16 @@ const sending = async (
   const { sendMessage } = chrome.tabs;
   chrome.tabs.sendMessage = (tabId, message) => {
     if (message.op === "submit") submits.push(message);
-    return sendMessage(tabId, message);
+    const sent = sendMessage(tabId, message);
+    if (message.op !== "submit" || message.retryTurn || message.verify)
+      return sent;
+    // The fixture's unchanged conversation supplies a retry stamp just
+    // like the real content script. Receipts without one are tested below.
+    return sent.then((r) =>
+      r?.pressed === false
+        ? { ...r, retryTurn: { key: "first", prompt: "p2", answer: "m2" } }
+        : r,
+    );
   };
   rig?.(chrome, listeners);
   await new Promise((resolve) => setImmediate(resolve));
@@ -6069,7 +6078,14 @@ test("recovery 734: a fronted retry cannot restart the original opening budget",
   api.chrome.tabs.sendMessage = async (id, m) => {
     if (m.op !== "submit") return original(id, m);
     seen.push(m);
-    return { ok: false, reason: "composer-mismatch", pressed: false };
+    return {
+      ok: false,
+      reason: "composer-mismatch",
+      pressed: false,
+      ...(!m.retryTurn && {
+        retryTurn: { key: "home", prompt: null, answer: null },
+      }),
+    };
   };
   await api.listeners.port({
     type: "open",
@@ -6154,6 +6170,7 @@ test("recovery 734: a refused copy can be made later, an unconfirmed one cannot"
       create = api.create;
     let made = 0;
     api.sendMessage = async (id, m) => {
+      if (m.op === "rereadSame" && !m.verifyOnly) return { ok: false };
       if (m.op === "rereadSame" && id === 2)
         return { stuck: true, promptId: P(1) };
       return send(id, m);

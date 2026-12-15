@@ -292,12 +292,13 @@ async function submit(
     if (reply?.value?.failed) return closed;
     return reply?.value ?? { ok: false, reason: "timeout" };
   };
-  const first = await attempt(ask);
+  const { retryTurn, ...first } = await attempt(ask);
   if (
     first.ok ||
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
+  if (first.pressed === false && !retryTurn?.key) return first;
   if (first.pressed !== false && !conversation) return first;
   // Give the existing page a chance to draw the receipt in front. The
   // focus change and both phases share the original worker budget.
@@ -317,7 +318,7 @@ async function submit(
     });
     return proof.ok ? proof : both(first, proof);
   }
-  return attempt({ ...ask, until: askUntil });
+  return attempt({ ...ask, until: askUntil, retryTurn });
 }
 
 // The host owns this list. A cache write cannot annul a verified send.
@@ -2643,10 +2644,16 @@ async function checkPage(conversation, wait, messageId, current) {
       pages.get(stuck)?.conversation !== conversation
     )
       return false;
-    wait.made = true;
     return true;
   };
-  const { tabId } = await makeOnce(conversation, Date.now() + REACH_BY, allow);
+  const { tabId, made } = await makeOnce(
+    conversation,
+    Date.now() + REACH_BY,
+    allow,
+  );
+  // Definite refusal leaves the next scheduled check a chance. A timed
+  // out create may yet deliver its tab, so it consumes the single slot.
+  if (made) wait.made = true;
   if (tabId === undefined) return false;
   for (let n = 0; n < 3 && usable(); n++) {
     if (n) await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));

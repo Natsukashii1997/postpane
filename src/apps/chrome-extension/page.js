@@ -825,6 +825,76 @@
   const ELSEWHERE = Symbol("elsewhere");
   const INTERRUPTED = Symbol("interrupted");
 
+  // Capture before waiting for the editor. A stop button may come and go
+  // entirely while the worker is bringing the tab forward. Keep observing
+  // until the retry ends, including a pulse within one mutation batch.
+  function watchTurn(doc) {
+    const prompt = lastPromptId(doc);
+    const latest = () => newest(doc, SEL.assistant)?.node;
+    const answerId = (node) =>
+      node?.getAttribute(IDS)?.trim().split(/\s+/).at(-1) || null;
+    const reply = latest();
+    const question = newestPrompt(doc)?.node.closest(`[${UNIT}]`);
+    const answer = answerId(reply);
+    const empty =
+      !hasPrompt(doc) && !reply && !conversationId(doc.location.href);
+    const reliable = empty || (!!prompt && !!answer && answered(doc));
+    let changed = streaming(doc);
+    const stop = (node) =>
+      node.nodeType === 1 &&
+      (node.matches('[data-testid="stop-button"]') ||
+        (node.matches("button") &&
+          STOP_LABELS.includes(node.getAttribute("aria-label"))) ||
+        streaming(node));
+    const observe = (records) => {
+      if (changed) return;
+      for (const r of records) {
+        if (
+          r.type === "attributes"
+            ? r.attributeName === IDS
+              ? (r.target === question || r.target === reply) &&
+                r.oldValue !== r.target.getAttribute(IDS)
+              : r.attributeName === "aria-label"
+                ? STOP_LABELS.includes(r.oldValue) ||
+                  STOP_LABELS.includes(r.target.getAttribute("aria-label"))
+                : r.oldValue === "stop-button" ||
+                  r.target.getAttribute("data-testid") === "stop-button"
+            : [...r.addedNodes, ...r.removedNodes].some(stop)
+        ) {
+          changed = true;
+          break;
+        }
+      }
+    };
+    const observer = new MutationObserver(observe);
+    observer.observe(doc.documentElement, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["aria-label", "data-testid", IDS],
+      attributeOldValue: true,
+    });
+    const stamp = {
+      key: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      prompt,
+      answer,
+    };
+    return {
+      stamp,
+      reliable,
+      same() {
+        observe(observer.takeRecords());
+        return (
+          !changed &&
+          !streaming(doc) &&
+          lastPromptId(doc) === prompt &&
+          answerId(latest()) === answer &&
+          (!empty || (!hasPrompt(doc) && !latest()))
+        );
+      },
+      close: () => observer.disconnect(),
+    };
+  }
+
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;
    * not ok, `pressed` says whether send was pressed (then they may have
    * gone all the same); ok, `promptId`, ChatGPT's id of the prompt it
@@ -856,6 +926,7 @@
     own = [],
     prints = [],
     untouched = () => true,
+    turn,
   ) {
     // Whether anything of `text` was put in the box.
     const put = { begun: false };
@@ -863,6 +934,7 @@
       if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
       if (!shows()) throw ELSEWHERE;
+      if (turn && !turn.same()) throw INTERRUPTED;
     };
     const wait = async (check, ms) => {
       const got = await waitFor(
@@ -918,8 +990,11 @@
     own = [],
     prints = [],
   ) {
+    const initialPrompt = lastPromptId(doc);
     if (streaming(doc)) return unsent("busy");
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
+    if (lastPromptId(doc) !== initialPrompt)
+      return { ok: false, reason: "busy" };
     if (!box) return unsent("no-composer");
     timely();
     box.focus();
@@ -968,7 +1043,6 @@
     // The fallback can be replaced by a restored draft of the same
     // length. Hold both paths to the actual words (#734).
     const holding = () => bare(box.textContent) === bare(text);
-    const initialPrompt = lastPromptId(doc);
     const sameBox = () =>
       doc.querySelector(SEL.composer) === box &&
       lastPromptId(doc) === initialPrompt;
@@ -1306,6 +1380,7 @@
     reveal,
     behind,
     markdown,
+    watchTurn,
     submit,
   };
 })();

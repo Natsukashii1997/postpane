@@ -1146,6 +1146,9 @@ test("relay recovery: a manual send during the second paste never gets a fallbac
   const text = "【驿窗送审 h1~send42】\nsecond paste";
   try {
     await page.evaluate(() => {
+      document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      ).dataset.chatgptSearchMessageIds = "p2";
       const slot = document.querySelector("#slot");
       slot.type = "button";
       slot.style.cssText = "display:block;width:80px;height:30px";
@@ -1470,6 +1473,8 @@ test("recovery 734: a composer redrawn after paste submits the current opening e
     }, url);
     assert.ok(tabId);
     await page.evaluate(() => {
+      // A project landing page has no conversation history.
+      document.querySelector("main").replaceChildren();
       window.presses = [];
       const box = document.querySelector(".ProseMirror");
       const slot = document.querySelector("#slot");

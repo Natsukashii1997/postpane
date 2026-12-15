@@ -476,6 +476,26 @@
         reply({ ok: false, reason: "draft", pressed: false });
         return false;
       }
+      const retry = command.retryTurn;
+      const previous = way.retry;
+      way.retry = null;
+      if (previous) clearTimeout(previous.timer);
+      // No retry in a new document, on a changed turn, or from an older
+      // content script that could not prove which turn it started on.
+      if (
+        retry &&
+        (!previous ||
+          previous.stamp.key !== retry.key ||
+          previous.stamp.prompt !== retry.prompt ||
+          previous.stamp.answer !== retry.answer ||
+          !previous.same())
+      ) {
+        previous?.close();
+        reply({ ok: false, reason: "busy" });
+        return false;
+      }
+      if (!retry) previous?.close();
+      const turn = retry ? previous : page.watchTurn(document);
       way.draft = false;
       way.submitAction = action;
       way.going++;
@@ -484,24 +504,48 @@
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      page.submit(document, text, until, shows, own, prints, untouched).then(
-        (result) => {
-          way.going--;
-          if (result.ok || result.pressed !== false) way.at = Date.now();
-          if (result.ok) {
-            expecting = true;
-            sentWords = command.text;
-            gone = !page.holdsOwn(document, sentWords);
-            soon();
-          }
-          reply(result);
-        },
-        (error) => {
-          way.going--;
-          way.at = Date.now();
-          reply({ ok: false, reason: "send-failed", detail: String(error) });
-        },
-      );
+      page
+        .submit(document, text, until, shows, own, prints, untouched, turn)
+        .then(
+          (result) => {
+            way.going--;
+            if (result.ok || result.pressed !== false) way.at = Date.now();
+            if (result.ok) {
+              expecting = true;
+              sentWords = command.text;
+              gone = !page.holdsOwn(document, sentWords);
+              soon();
+            }
+            if (
+              !retry &&
+              command.retrySince &&
+              !result.ok &&
+              result.pressed === false &&
+              ["send-failed", "composer-mismatch", "no-composer"].includes(
+                result.reason,
+              ) &&
+              turn.reliable &&
+              untouched() &&
+              turn.same()
+            ) {
+              way.retry = turn;
+              turn.timer = setTimeout(() => {
+                if (way.retry === turn) way.retry = null;
+                turn.close();
+              }, 30000);
+              reply({ ...result, retryTurn: turn.stamp });
+            } else {
+              turn.close();
+              reply(result);
+            }
+          },
+          (error) => {
+            turn.close();
+            way.going--;
+            way.at = Date.now();
+            reply({ ok: false, reason: "send-failed", detail: String(error) });
+          },
+        );
       return true;
     }
     // PostPane heard nothing of a turn it waits on (#356): the newest reply,
