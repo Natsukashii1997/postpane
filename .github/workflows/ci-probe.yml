@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   intel:
-    runs-on: macos-26-intel
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -20,27 +20,30 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium
-      - name: 用临时浏览器对照定时器
+      - name: 对照后台与带窗口的真实浏览器，保留默认定时器
         run: |
-          node --input-type=module <<'JS'
+          for mode in headless window awake; do
+            if [ "$mode" = awake ]; then
+              # Only on this disposable runner, without changing any Playwright time limits.
+              defaults write -g NSAppSleepDisabled -bool true
+            fi
+            MODE=$mode node --input-type=module <<'JS'
           import { chromium } from "@playwright/test";
           import { resolve } from 'node:path';
           const ext=resolve('src/apps/chrome-extension');
           const context=await chromium.launchPersistentContext('',{
             channel:'chromium',
+            headless:process.env.MODE!=='window',
             args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--host-resolver-rules=MAP * 127.0.0.1','--no-proxy-server']
           });
           const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-          console.log(await worker.evaluate(async()=>{
-            const elapsed=[];
-            for(const ms of [100,500,2000,10000]){
-              const a=Date.now();
-              await new Promise(ok=>setTimeout(ok,ms));
-              elapsed.push([ms,Date.now()-a]);
-            }
-            return elapsed;
-          }));
+          const sample=async()=>{
+            const start=Date.now();
+            return Promise.all([100,500,2000].map(ms=>new Promise(ok=>setTimeout(()=>ok([ms,Date.now()-start]),ms))));
+          };
+          const page=await context.newPage();
+          await page.bringToFront();
+          console.log(process.env.MODE,JSON.stringify(await Promise.all([worker.evaluate(sample),page.evaluate(sample),sample()])));
           await context.close();
           JS
-      - name: 核验真实插件的忙页、回读、建页
-        run: node --test --test-name-pattern="too busy to answer|words followed by another|an opening is confirmed" src/apps/chrome-extension/test/chromium.test.mjs
+          done
