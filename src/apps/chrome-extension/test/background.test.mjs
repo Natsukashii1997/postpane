@@ -6048,3 +6048,36 @@ test("recovery 734: a page proof is rechecked after the stability window", async
     if (turns.length) assert.equal(turns[0].reply, "the full answer");
   }
 });
+
+test("recovery 734: the first opening and its retry share the same deadline", async () => {
+  const clock = { now: 500000 };
+  let api;
+  api = load([], {
+    clock,
+    now: true,
+    stored: {},
+    onCreate: (tab) =>
+      setImmediate(() =>
+        api.listeners.message(
+          { type: "page", conversation: null, hidden: false },
+          { tab },
+        ),
+      ),
+  });
+  const seen = [];
+  const original = api.chrome.tabs.sendMessage;
+  api.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op !== "submit") return original(id, m);
+    seen.push(m);
+    return { ok: false, reason: "composer-mismatch", pressed: false };
+  };
+  await api.listeners.port({
+    type: "open",
+    requestId: "h1~0",
+    text: "a new check",
+  });
+  assert.equal(seen.length, 2);
+  assert.ok(seen[0].until > seen[0].retrySince);
+  assert.equal(seen[0].until, seen[1].until);
+  assert.equal(seen[0].retrySince, seen[1].retrySince);
+});
