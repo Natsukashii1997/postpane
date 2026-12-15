@@ -313,17 +313,45 @@ test("when a write times out but GitHub advances the attempt, read back instead 
   assert.equal(checks, 2);
 });
 
-test("real browser files run one at a time with the full extension glob and original time limit", async () => {
+test("the live extension has its own turn, every file runs once under the same time limit", async () => {
   const { SUITES } = await import("../src/tooling/test-all.mjs");
   const { scripts } = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url)),
   );
-  assert.equal(
-    scripts["test:extension"],
-    "node --test --test-concurrency=1 src/apps/chrome-extension/test/*.test.mjs",
-  );
+  assert.equal(scripts["test:extension"], "node scripts/test-extension.mjs");
   assert.equal(
     SUITES.find(([, , args]) => args.includes("test:extension"))[3],
     600000,
   );
+});
+
+test("run all extension files even on a failure, and never hide either group's failure", async () => {
+  const { globSync } = await import("node:fs");
+  const { runExtension } = await import("../scripts/test-extension.mjs");
+  const files = globSync("src/apps/chrome-extension/test/*.test.mjs").sort();
+  const chromium = "src/apps/chrome-extension/test/chromium.test.mjs";
+  for (const [first, rest, expected] of [
+    [0, 0, 0],
+    [1, 0, 1],
+    [0, 1, 1],
+    [null, 0, 1],
+    [0, null, 1],
+  ]) {
+    const batches = [];
+    const result = runExtension((command, args) => {
+      assert.equal(command, process.execPath);
+      assert.equal(args[0], "--test");
+      batches.push(args);
+      return { status: batches.length === 1 ? first : rest };
+    });
+    assert.deepEqual(batches, [
+      ["--test", chromium],
+      [
+        "--test",
+        "--test-concurrency=3",
+        ...files.filter((f) => f !== chromium),
+      ],
+    ]);
+    assert.equal(result, expected);
+  }
 });
