@@ -890,3 +890,10 @@
 - 正确做法：判断「输入框里的字是谁的」，要算上第三方页面自己会恢复、搬运的内容；认领要有一字不差的证据，不能拿「格式像驿窗的」充数。这次插件开新对话时把整段话的指纹（去空白 SHA-256）记在 `chrome.storage.local`，新对话页输入框整段对得上某个指纹才清掉，多一个字少一个字都算常浩的。第一版只认「第一行是完整请求行」，Codex 审查（#729 P1-01、P1-02）指出两条误删路径：常浩接在驿窗的字后面写的字会被一起删，常浩草稿里抄一个请求号也会被删，已改成认指纹。第 2 轮又指出 P1-03：算指纹是异步的，拿「算之前」的判断去处理「算完之后」的输入框，中间补的字会被删；改成动手那一刻同步复核框里还是不是那段；第 3 轮再指出等待期间输入框可能被整个重画成新节点，复核的必须是页面上当前那一个，删前把焦点放回它。异步判断之后再动第三方页面，动手前要重新看一眼。排查「反复出现的拦截」先把本机记录按条件分组（这次一分就看出全在新开对话），再去现场看拦截的到底是什么，不先猜。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-14-728-open-leftover/`（`red.txt` 修前复现、`red-r2.txt` 拿掉修复时六条挂、`red-r3.txt` 第二版上三条挂、`red-r4.txt` 第三版上重画输入框那条挂、`codex-review*.txt` 各轮审查）；#728。
 - 升级：〔机检〕已升级（2026-12-14，#728）：`page.test.mjs` 新对话页七条、`content.test.mjs`「an earlier opening's words in a new chat's box neither stop an opening nor keep the page」、`background.test.mjs`「an opening sends the page the fingerprints of earlier openings' words, and keeps its own」「an opening that cannot read the fingerprints kept does not write over them」，进必经检查 `check`。
+
+## L-110 可见的对话页也可能只有临时限制提示，不能据此判断页面改版（2026-12-15）
+
+- 现象：重读连续缺少输入框和对话轮次。真实 Chrome 中，聊天主区只有临时限制提示及重试按钮。页面恢复后原回信仍在。
+- 根因：L-108 排除了隐藏窗口未绘制的情况，可见页却把加载失败也算进结构缺项。
+- 正确做法：同时核对错误提示所在区域、已知提示、相邻按钮和对话元素缺失。未知提示和有内容的页面仍按原判断，不根据单个词忽略结构变化。
+- 升级：〔机检〕#737 的内容脚本和 Chromium 扩展测试覆盖限制页、相似提示、正常聊天引用和原对话恢复。
