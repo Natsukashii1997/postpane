@@ -485,6 +485,8 @@
 - 证据：`~/Library/Application Support/postpane/evidence/2026-11-20-439第2轮漏报.md`；`evidence/2026-11-20-457-reread-undrawn/` 下 `red-background.txt`、`red-host.txt`、`red-platform.txt`（改前红）。测试：插件 `reading again tells PostPane what it found and how the tab stood`、`a read again says whether it was told, …`；驿窗 `handoff::tests::undrawn` 三条；平台 `the_extension_opens_a_conversation_and_reports_its_reply` 里 #457 那段。
 - 升级：〔提醒〕部分升级（2026-11-20：写成测试；「窗口不在屏幕上就不画」还没有实测，等第 1 批记录攒到证据，再定第 3 批的自动救回）。
 
+- 补充（2026-12-15，#734）后台页有时先没有回答，后来只显示了空白回答格。要求原页先给出正文才能换页，会使这两种情况都无法恢复。先用可信完成信号定位同一轮，再从独立网页核实稳定正文。连续两次未显示会暂停接力，第二次报告必须等本次复核。超时通知也会在客户端队列里等到接力结束才显示，所以 Codex 忙时要先留在可撤销的本机记录里。隔离 Chromium、插件后台及宿主测试见 `missing view 734` 和 `missing_view_734`。
+
 ## L-62 侧栏有两条指针路径，「挂件不算侧栏」只在网页路径生效：实机悬停挂件时 DeepSeek 小人跟着动、小收据长成面板（2026-11-20）
 
 - 现象：常浩把鼠标放到侧栏下方的随手记猫球、磁盘瘦身球上，最下面一格 DeepSeek 的小人做悬停动作，有时还弹出 DeepSeek 的单家面板（#480）。场景预览台里同样操作没有这个问题。
