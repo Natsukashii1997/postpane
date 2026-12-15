@@ -2,6 +2,20 @@
 
 当前阶段目标：ROADMAP 阶段 5「多智能体接力」做完并实机验收。（2026-11-08 常浩确认，digital-twin#114）
 
+## 实例锁放手时先解锁，修掉 instance::tests 抢锁偶发（#740，2026-12-15，Claude，#739 那轮会话派单修这条 Rust 偶发；已提交、无需发布）
+
+- 时间：开工 `2026-12-15 13:59`（取会话创建时间 05:59:31Z；开工时没跑 `date`，第一次跑是 14:25）。来由：12-15 修 #739 时本机全量撞见 `instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build` 偶发报 `Held { executable: Some(<测试程序自己>) }`，当时没修。
+- 根因：锁是 `flock`，归属于打开的文件本身，`InstanceLock` 原来只靠 drop 关文件放锁；同一测试进程里别的线程正在起的子进程在执行自己的程序前握着父进程打开文件的副本，drop 后锁被副本撑住，同进程马上再抢就被拦。报错里的名字是测试程序自己，只因锁文件留着上一任写的名字，不是记录残留。详见 L-113。
+- 改了哪些文件：`src/crates/platform/src/instance/mod.rs`（`InstanceLock` 实现 `Drop`，先 `file.unlock()` 再关；字段 `_file` 改名 `file`；新增回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file`）；`docs/LESSONS.md` L-113。原有测试未改。
+- 测试：回归测试先红 `test result: FAILED. 9 passed; 1 failed`，加 `Drop` 后 `test result: ok. 10 passed; 0 failed`。三条全量：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各 `test result` 合计 1533 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。第一次跑 `pnpm run check` 退出 101，是新 worktree 没跑 `scripts/setup-worktree.sh`（`resource path resources doesn't exist`，L-01），补跑后重跑全过。
+- 验证：压力复现。仓库内临时测试（未提交）原测试主体循环 500 轮、旁边 4 个线程不停起 `/usr/bin/true`：修前 `failures=37`、报错与现场一致，修后 `failures=0`。独立复现程序 2 万轮：不起子进程 0；`posix_spawn` 133；走 fork 的起法 638–971；先 `unlock()` 后全部 0。单靠全量连跑复现不出：修前测试程序全量 200 次（6 并发）、600 次（16 并发）这条都没挂。证据 `~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`。
+- 截图：无（无界面改动）。
+- 发布与回读：无需发布（锁放手只发生在测试里同进程重抢；正式运行时锁持有到进程结束）。
+- 与授权不一致之处、遗留问题、范围外发现：`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs` 三处通道锁同样只靠关文件放锁，未改、未证实出过偶发，记在 #740。修前 600 次全量压力里另挂过 1 次 `handoff::tests::driver::a_refresh_that_waits_for_the_data_thread_does_not_hold_the_reading_thread`（16 并发、高负载），与本改动无关，未查。#716 其余几条不在本轮范围。
+- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）受审 `3dc89509` 出口「通过」，P1 0、P2 0；P3 一条（注释写成各平台都会继承副本，Windows 锁文件不可继承）已在第二个提交改成只说 macOS 和 Linux，对最终提交复审结论见 PR。原文 `evidence/2026-12-15-instance-lock-flaky/codex-review-r1.txt`。
+- skill 进化：无。
+- 本轮新坑：L-113。
+
 ## 动效测试 CI 偶发失败修掉：减少动效时只数真正持续的动画（#714、#716，2026-12-15，Claude，会话按 #716 派单修 CI 偶发；已提交、无需发布）
 
 - 时间：开工 `2026-12-15 12:34`。来由：`motion-runtime.test.ts` 两条测试近三天在 CI 上挂了四次（run 49000731987、49077272045、49084123268 第 2 次、49105835817），每次都要重跑检查，拖慢 #722、#725、#723 的合并。

@@ -914,3 +914,11 @@
 - 正确做法：判断「还有没有动画在动」时只数持续时长超过 1 毫秒或无限循环的（`!(activeDuration <= 1)`，读不出时长的也算），一帧就完的 0.01ms 过渡不算动效。复现时不要只靠降速碰运气：把取样时刻对准触发布局变化的那一刻（MutationObserver 看到目标元素的 style 一变就取样），先跑出原读数，再验修法；另加反证（观察窗里塞一个 4 秒动画，必须挂）确认判定没被放水。
 - 证据：复现脚本 `~/Library/Application Support/postpane/evidence/716-motion-runtime/zz-repro.test.ts`（取样对准收窄：修前连跑 5 次全挂、`running: 18`；修后原始计数仍 18、新判定 0、全过；塞 4 秒动画后挂 `running: 1`）。
 - 升级：〔机检〕已升级（2026-12-15，#716）：判定写进 `motion-runtime.test.ts`，随 GitHub 检查 `check` 必跑。
+
+## L-113 实例锁 drop 后在同一进程里马上再抢，偶发报「被测试程序自己占着」；`flock` 归属于打开的文件本身，别的线程正在起的子进程在执行自己的程序前握着它的副本，只靠关文件放锁时锁被副本撑住（2026-12-15）
+
+- 现象：`instance::tests::a_second_launch_hands_over_to_this_executable_and_refuses_another_build`（`src/crates/host/src/instance.rs`）全量 `pnpm test` 偶发挂在 `drop(lock)` 之后的 `claim_collector(...).unwrap()`，报 `Held { executable: Some(<测试程序自己>) }`；单独跑、全量重跑都过（#740）。
+- 根因：锁是 `flock`，锁归属于「打开的文件」，只要还有任何描述符指向它就不放。`InstanceLock` 原来只靠 drop 时关文件放锁。同一测试进程里别的测试线程在起子进程，子进程从创建到执行自己的程序这一小段里持有父进程所有打开文件的副本（`O_CLOEXEC` 只在 exec 那一刻关），父进程这时关掉自己那份，锁仍被副本撑住，下一次 `try_lock` 就是 `WouldBlock`。报错里的名字是测试程序自己，因为锁文件内容本来就留着上一任写的名字，只有锁还被占时才被读出来，所以不是「持有者记录残留」。
+- 正确做法：持锁对象实现 `Drop`，先 `file.unlock()` 再关。`flock` 解锁作用在打开的文件上，不管谁还持有副本都立即生效。不要用睡眠或重试掩盖。回归测试用 `file.try_clone()` 留一份副本模拟正在起的子进程，drop 后再抢必须拿到；不修时稳定失败。复现时别指望全量连跑（本机 200 次、600 次全量都没撞上），直接在同一进程里开几个线程不停起子进程，同时循环「加锁 → drop → 再加锁」：不修 500 轮挂 37 次，修后 0 次；走 fork 的起法（改了 `PATH` 又用裸命令名、带 `pre_exec`）比 `posix_spawn` 更容易撞上。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`（独立复现程序源码与各起法的计数、仓库内压力结果、回归测试先红的输出）。
+- 升级：〔机检〕已升级（2026-12-15，#740）：回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file` 随 GitHub 检查 `check` 必跑。`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs` 三处通道锁也只靠关文件放锁，未改、未证实出过偶发，记在 #740。「持 `flock` 的对象放手时先显式解锁」换个项目也成立，可提议提升为全局坑。

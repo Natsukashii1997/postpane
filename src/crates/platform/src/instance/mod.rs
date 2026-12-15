@@ -112,10 +112,12 @@ pub struct InstanceLock {
 }
 
 impl Drop for InstanceLock {
-    /// Closing the file alone does not let go while a child process that
-    /// another thread is starting still has a copy of it: a copy lives until
-    /// the child runs its program, and the lock lasts as long as any copy is
-    /// open. Unlocking lets go at once, whoever else has the file.
+    /// On macOS and Linux, closing the file alone does not let go while a
+    /// child process that another thread is starting still has a copy of it:
+    /// a copy lives until the child runs its program, and an `flock` lasts as
+    /// long as any copy is open. Unlocking lets go at once, whoever else has
+    /// the file. (Windows opens the lock without inheritance; unlocking first
+    /// does no harm there.)
     fn drop(&mut self) {
         let _ = self.file.unlock();
     }
@@ -262,9 +264,9 @@ mod tests {
 
     #[test]
     fn letting_go_frees_the_lock_while_a_starting_child_still_has_the_file() {
-        // A child that another thread is starting keeps a copy of every open
-        // file until it runs its program, and the lock lasts while any copy
-        // is open. The copy here stands in for that child.
+        // On macOS and Linux a child that another thread is starting keeps a
+        // copy of every open file until it runs its program, and the lock
+        // lasts while any copy is open. The copy here stands in for that child.
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("data/instance.lock");
         let Claim::Acquired(lock) = claim(&path, None) else {
