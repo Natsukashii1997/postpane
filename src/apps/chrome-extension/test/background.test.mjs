@@ -6301,3 +6301,75 @@ test("missing view 734: a stalled ledger cannot swallow the page report", async 
   assert.equal(kit.verify.length, 0);
   assert.equal(kit.reads().length, 0);
 });
+
+test("previous turn 734: a stale page triggers the current check only with both prior ids", async () => {
+  for (const mode of [
+    "ok",
+    "bad reply",
+    "other prompt",
+    "old wait",
+    "duplicate",
+    "no proof",
+  ]) {
+    const kit = await delayed734([done734], { parked: [150000, 65000] });
+    const pair = [SHADOWED, mode === "old wait" ? P(3) : P(1), P(2), M(2)];
+    // Deliver the full watch for a fresh wait, as on a new connection.
+    await kit.watch(null);
+    const watch = () =>
+      kit.listeners.port({
+        type: "watch",
+        shadow: true,
+        conversations: [SHADOWED],
+        live: [SHADOWED],
+        awaiting: [[SHADOWED, P(1)]],
+        previousTurns: mode === "duplicate" ? [pair, pair] : [pair],
+      });
+    await watch();
+    await watch();
+    const tabs = kit.chrome.tabs;
+    const send = tabs.sendMessage;
+    let checks = 0;
+    tabs.sendMessage = async (id, m) => {
+      if (m.op === "reread")
+        return {
+          ok: true,
+          loaded: true,
+          told: true,
+          promptId: mode === "other prompt" ? P(3) : P(2),
+          previousReply: mode === "bad reply" ? M(3) : M(2),
+        };
+      if (m.op === "rereadSame") {
+        checks++;
+        assert.equal(m.promptId, P(1));
+        assert.equal(m.progress.id, M(1));
+        assert.equal(m.progress.chars, 1);
+        assert.equal(m.previous.answer, M(2));
+        assert.equal(m.verifyOnly, true);
+        if (mode === "no proof") return { ok: false };
+        return {
+          verified: {
+            type: "turn",
+            phase: "complete",
+            reread: true,
+            conversation: SHADOWED,
+            promptId: P(1),
+            messageId: M(1),
+            reply: "verified",
+          },
+        };
+      }
+      return send(id, m);
+    };
+    await kit.read();
+    assert.equal(checks, Number(mode === "ok" || mode === "no proof"), mode);
+    const reports = kit.posted.filter(
+      (m) => m.type === "turn" || m.type === "reread",
+    );
+    assert.deepEqual(
+      reports.map((m) => m.phase || m.outcome),
+      mode === "ok" ? ["complete"] : ["told"],
+      mode,
+    );
+    assert.ok(reports.every((m) => !("previousReply" in m)));
+  }
+});

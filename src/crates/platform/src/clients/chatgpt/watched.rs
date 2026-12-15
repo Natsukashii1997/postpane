@@ -68,6 +68,9 @@ pub struct Ended {
     /// Only confirmed prompts awaiting their answers (conversation, prompt).
     /// A live tab alone does not authorize an extra check.
     pub awaiting: Vec<(String, String)>,
+    /// Only the adjacent accepted exchange of an awaiting prompt.
+    /// (conversation, waiting prompt, previous prompt, previous answer)
+    pub previous_turns: Vec<(String, String, String, String)>,
     /// For process-local change detection only. A withdrawn partial
     /// answer restarts the same prompt, even if no interim watch was sent.
     pub wait_epochs: Vec<i64>,
@@ -90,6 +93,9 @@ pub(super) fn watch_of(state: &State, data: &Path) -> Value {
     let ended = &state.ended;
     if message["shadow"] == true && !ended.awaiting.is_empty() {
         message["awaiting"] = json!(ended.awaiting);
+        if !ended.previous_turns.is_empty() {
+            message["previousTurns"] = json!(ended.previous_turns);
+        }
     }
     let done: Vec<String> = ended
         .conversations

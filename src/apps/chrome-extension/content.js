@@ -580,6 +580,24 @@
       // earlier one of PostPane's says its last words are not there (#669).
       const newest = page.behind(document) ? null : page.lastPromptId(document);
       if (newest) shown.promptId = newest;
+      // A reply to the immediately preceding question can remain on
+      // screen long after an acknowledged follow-up has finished.
+      const previous = command.previous;
+      const prior =
+        previous?.prompt &&
+        previous.prompt === newest &&
+        previous.current !== newest &&
+        previous.answer &&
+        previous.answer === seen?.messageId &&
+        ready() &&
+        !page.broke(document) &&
+        !page.cutOff(document) &&
+        !stale &&
+        !way.leaving &&
+        !stopped &&
+        !way.going &&
+        !inUse() &&
+        (!way.touchedAt || Date.now() - way.touchedAt >= IN_USE);
       const matches = (current) =>
         !sibling ||
         (!!command.conversation &&
@@ -599,6 +617,20 @@
           !seen?.markdown.trim() ||
           shape.some((x) => x !== "composer"))
       ) {
+        if (
+          prior &&
+          command.verifyOnly &&
+          command.promptId === previous.current &&
+          command.progress?.id &&
+          command.progress.id !== previous.answer
+        ) {
+          reply({
+            ok: false,
+            previousReply: previous.answer,
+            promptId: newest,
+          });
+          return false;
+        }
         // A hidden document may have only the question, a blank answer
         // shell, or no history. This can ask for a read-only copy, never
         // attest to an answer. The last reply may predate the question.
@@ -729,6 +761,7 @@
           streaming: page.streaming(document),
           told,
           loaded,
+          ...(told && prior && { previousReply: previous.answer }),
           ...shown,
         });
       }, 600);

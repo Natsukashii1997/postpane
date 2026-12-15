@@ -1940,3 +1940,106 @@ for (const [n, state] of [
     },
   );
 }
+
+for (const [n, mode] of [
+  "early",
+  "scheduled",
+  "another reply",
+  "unrelated",
+  "withdrawn",
+  "paused",
+  "used",
+].entries()) {
+  test(
+    "previous turn 734: short answer while the original shows a long prior answer - " +
+      mode,
+    async () => {
+      const n2 = 7400 + n;
+      const url = address(conversation(n2));
+      const key = (x) =>
+        `0b1c2d3e-0000-4000-8000-${String(x).padStart(12, "0")}`;
+      const [p1, m1, p2, m2, other] = [1, 2, 3, 4, 5].map(key);
+      const html = (p, m, words) =>
+        answer(words)
+          .replace('ids="p8"', 'ids="' + p + '"')
+          .replace('ids="m9"', 'ids="' + m + '"');
+      served.set(
+        url,
+        html(
+          mode === "unrelated" ? other : p1,
+          mode === "another reply" ? other : m1,
+          "旧".repeat(3652),
+        ),
+      );
+      const { page, id } = await open(n2);
+      served.set(url, html(p2, m2, "新".repeat(77)));
+      const before = loads.get(url);
+      if (mode === "used") await page.locator(".ProseMirror").click();
+      const front = await context.newPage();
+      await front.bringToFront();
+      try {
+        const result = await worker.evaluate(
+          async ({ id, p1, m1, p2, m2, mode }) => {
+            const original = chrome.runtime.connectNative;
+            const send = post;
+            const events = [];
+            chrome.runtime.connectNative = () => {
+              throw new Error("offline fixture");
+            };
+            post = (m) => {
+              if (m.conversation === id) events.push(m);
+            };
+            try {
+              live.add(id);
+              const pairs = [[id, p2]];
+              updateAwaiting(pairs, [[id, p2, p1, m1]]);
+              const wait = awaiting.get(id);
+              wait.cue = { id: m2, current: () => awaiting.get(id) === wait };
+              wait.attempts = 0;
+              wait.checked = true;
+              if (mode === "withdrawn") updateAwaiting(pairs, []);
+              if (mode === "paused") updateAwaiting([]);
+              if (mode === "scheduled") await reread(id, false, true);
+              else await followSignal(id, wait);
+              return {
+                made: !!wait.made,
+                turns: events
+                  .filter(
+                    (m) =>
+                      m.type === "turn" &&
+                      m.phase === "complete" &&
+                      m.promptId === p2,
+                  )
+                  .map((m) => [m.messageId, m.reply.length, m.reread]),
+              };
+            } finally {
+              awaiting.delete(id);
+              live.delete(id);
+              post = send;
+              chrome.runtime.connectNative = original;
+            }
+          },
+          { id, p1, m1, p2, m2, mode },
+        );
+        const recover = mode === "early" || mode === "scheduled";
+        assert.deepEqual(result, {
+          made: recover,
+          turns: recover ? [[m2, 77, true]] : [],
+        });
+        assert.equal(loads.get(url), before + Number(recover));
+        assert.equal(
+          await front.evaluate(() => document.visibilityState),
+          "visible",
+        );
+        assert.equal(await page.locator(".ProseMirror").textContent(), "");
+      } finally {
+        await Promise.all(
+          context
+            .pages()
+            .filter((p) => p === front || p.url() === url)
+            .map((p) => p.close()),
+        );
+      }
+    },
+  );
+}

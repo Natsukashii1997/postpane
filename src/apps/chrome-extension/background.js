@@ -98,7 +98,7 @@ async function onHost(message) {
       ended = new Set(message.ended || []);
       endedRelays = new Set(message.endedRelays || []);
       live = new Set(message.live || []);
-      updateAwaiting(message.awaiting);
+      updateAwaiting(message.awaiting, message.previousTurns);
       closeEnded();
       listed = true;
       showState();
@@ -902,12 +902,19 @@ async function tabShowing(conversation) {
 async function reread(conversation, anew = false, scheduled = false) {
   if (!watched.has(conversation)) return;
   const wait = awaiting.get(conversation);
-  const found = await readAgain(conversation, anew);
+  const { previousReply, ...found } = await readAgain(conversation, anew);
   const expected =
     wait && wait === awaiting.get(conversation) ? wait.prompt : null;
   if (wait && !expected) return;
-  const current = expected && (!found.promptId || expected === found.promptId);
-  const missing = current && ["unloaded", "undrawn"].includes(found.outcome);
+  const behind =
+    found.outcome === "told" &&
+    !!wait?.previous &&
+    found.promptId === wait.previous.prompt &&
+    previousReply === wait.previous.answer;
+  const current =
+    expected && (behind || !found.promptId || expected === found.promptId);
+  const missing =
+    current && (behind || ["unloaded", "undrawn"].includes(found.outcome));
   const verify =
     current &&
     !found.heldBy &&
@@ -924,7 +931,9 @@ async function reread(conversation, anew = false, scheduled = false) {
   const reading = shadowRead(
     conversation,
     "reread",
-    { pageOutcome: found.outcome },
+    // The host still gets its original report for #699 if verification
+    // fails. Only the check of the waiting prompt sees a missing view.
+    { pageOutcome: behind ? "undrawn" : found.outcome },
     current &&
       (scheduled || !ledger[conversation + ":" + expected]?.includes("reread"))
       ? expected
@@ -969,7 +978,11 @@ async function readAgain(conversation, anew = false) {
   // another conversation by now, counts as not answering.
   const ask = () =>
     by(Date.now() + ASK_BY, () =>
-      chrome.tabs.sendMessage(tabId, { op: "reread", conversation }),
+      chrome.tabs.sendMessage(tabId, {
+        op: "reread",
+        conversation,
+        ...(wait?.previous && { previous: wait.previous }),
+      }),
     ).then((said) => (said === true || said?.ok === false ? null : said));
   const settled = async () => {
     let answer = await ask();
@@ -1054,6 +1067,7 @@ async function readAgain(conversation, anew = false) {
     // The newest prompt there: one of PostPane's before its last says that
     // one is not (#669).
     ...(answer?.promptId && { promptId: answer.promptId }),
+    ...(answer?.previousReply && { previousReply: answer.previousReply }),
   };
 }
 
@@ -2540,7 +2554,16 @@ async function readShadow(conversation, why, beside, named) {
 
 // Authorization comes only from the host. Keep the same object while
 // the same wait continues, invalidate pending work even on pause/resume.
-function updateAwaiting(pairs = []) {
+function updateAwaiting(pairs = [], previousTurns = []) {
+  // This is a hint about a *specific* accepted answer, never evidence
+  // for the current one. Do not infer it from cached prompts or lengths.
+  const priors = new Map();
+  for (const tuple of previousTurns ?? []) {
+    if (!Array.isArray(tuple) || tuple.length !== 4) continue;
+    const [id, current, prompt, answer] = tuple;
+    if (!tuple.every(isId) || current === prompt) continue;
+    priors.set(id, priors.has(id) ? null : { current, prompt, answer });
+  }
   const next = new Map();
   for (const [id, prompt] of pairs) {
     if (!isId(id) || !isId(prompt) || !watched.has(id) || !live.has(id))
@@ -2550,7 +2573,18 @@ function updateAwaiting(pairs = []) {
       continue;
     }
     const old = awaiting.get(id);
-    next.set(id, old?.prompt === prompt ? old : { prompt });
+    const prior = priors.get(id);
+    const previous = prior?.current === prompt ? prior : undefined;
+    if (old?.prompt === prompt) {
+      // A refreshed watch must not reset the creation or retry budget.
+      // Invalidate pending proofs if the pair has been withdrawn.
+      if (
+        old.previous?.prompt !== previous?.prompt ||
+        old.previous?.answer !== previous?.answer
+      )
+        old.previous = undefined;
+      next.set(id, old);
+    } else next.set(id, { prompt, previous });
   }
   awaiting = next;
 }
@@ -2601,8 +2635,12 @@ function finishedSignal(answer, prompt) {
 // only tab confirms the same turn is stuck, give the DOM one fresh,
 // inactive copy. Never reload it, activate it, or reopen a closed tab.
 async function checkPage(conversation, wait, messageId, current) {
+  const previous = wait.previous;
   const usable = () =>
-    current() && (!wait.progress || wait.progress.id === messageId);
+    current() &&
+    previous === wait.previous &&
+    messageId !== previous?.answer &&
+    (!wait.progress || wait.progress.id === messageId);
   const ask = async (id) => {
     if (!usable()) return null;
     const proof = await by(Date.now() + ASK_BY, () =>
@@ -2612,6 +2650,7 @@ async function checkPage(conversation, wait, messageId, current) {
         promptId: wait.prompt,
         progress: { id: messageId, chars: wait.progress?.chars || 1 },
         verifyOnly: true,
+        ...(previous && { previous }),
       }),
     );
     // The host can withdraw the wait during the content script's 600 ms
@@ -2637,6 +2676,9 @@ async function checkPage(conversation, wait, messageId, current) {
       return true;
     }
     if (
+      (previous &&
+        proof?.previousReply === previous.answer &&
+        proof.promptId === previous.prompt) ||
       (proof?.missingView === true &&
         (!proof.promptId || proof.promptId === wait.prompt)) ||
       (proof?.stuck && proof.promptId === wait.prompt)

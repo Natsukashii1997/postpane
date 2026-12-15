@@ -90,3 +90,59 @@ fn recovery_734_check_only_the_confirmed_prompt_while_still_waiting() {
     assert!(desk.lock().end(&handoff.id, 12));
     assert!(waiting(13).is_empty());
 }
+
+#[test]
+fn previous_turn_734_only_an_immediately_preceding_acknowledged_pair() {
+    for mode in [
+        "format",
+        "followup",
+        "no previous question",
+        "no previous answer",
+        "gap",
+    ] {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let h = opened(&desk, &lines);
+        let prior = |now| {
+            desk.projection_told(&lines, now);
+            lines
+                .told_ended
+                .borrow()
+                .last()
+                .unwrap()
+                .previous_turns
+                .clone()
+        };
+        if mode != "no previous question" {
+            assert!(desk.lock().asked_as(&h.id, Some("p1")));
+        }
+        assert!(prior(3).is_empty());
+        assert!(desk.lock().replied(
+            "c-new",
+            "review",
+            (mode != "no previous answer").then_some("m1"),
+            4
+        ));
+        if mode == "gap" {
+            assert!(desk.lock().asked(&h.id, None, "between", 5));
+            assert!(desk.lock().replied("c-new", "other", None, 6));
+        }
+        if mode == "followup" {
+            assert!(desk.lock().asked(&h.id, None, "follow", 7));
+        } else {
+            assert!(desk.lock().format_asked(&h.id, "format", 7));
+        }
+        assert!(prior(8).is_empty());
+        assert!(desk.lock().asked_as(&h.id, Some("p2")));
+        if matches!(mode, "format" | "followup") {
+            assert_eq!(
+                prior(9),
+                [("c-new".into(), "p2".into(), "p1".into(), "m1".into())]
+            );
+        } else {
+            assert!(prior(9).is_empty(), "{mode}");
+        }
+        assert!(desk.lock().stop(&h.id, "pause", false, 10));
+        assert!(prior(11).is_empty());
+    }
+}
