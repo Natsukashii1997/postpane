@@ -5813,3 +5813,142 @@ test("recovery 734: a missing composer while writing cannot block a read-only re
   assert.deepEqual(other.fronted, []);
   assert.deepEqual(other.reloaded, []);
 });
+
+const done734 = {
+  outcome: "read",
+  status: 200,
+  asked: P(1),
+  prompt: P(1),
+  written: true,
+  askFound: true,
+  exchange: true,
+  final: {
+    id: M(1),
+    status: "finished_successfully",
+    endTurn: true,
+    complete: true,
+    finish: "stop",
+    chars: 123,
+  },
+};
+
+// Only the page may send a turn. A positive data check may ask the page
+// for it, without issuing another submission or another host receipt.
+async function delayed734(answers, { trusted = true, ...options } = {}) {
+  const clock = { now: 1_000_000 };
+  const kit = await shadowed({
+    clock,
+    answers,
+    stored: { shadowPrompts: { [SHADOWED]: P(1) } },
+    ...options,
+  });
+  const watch = async (prompt = P(1)) => {
+    await kit.listeners.port({
+      type: "watch",
+      shadow: true,
+      conversations: [SHADOWED],
+      live: [SHADOWED],
+      awaiting: prompt ? [[SHADOWED, prompt]] : [],
+    });
+  };
+  await watch();
+  if (trusted) kit.docs[2] = "doc-2-reloaded";
+  const verify = [];
+  const original = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = async (id, command) => {
+    if (command.op === "reread")
+      return {
+        ok: true,
+        loaded: true,
+        streaming: true,
+        promptId: P(1),
+        progress: { id: M(1), chars: 8 },
+      };
+    if (command.op === "rereadSame") {
+      verify.push(JSON.parse(JSON.stringify(command)));
+      return { ok: true, told: true, promptId: P(1) };
+    }
+    return original(id, command);
+  };
+  const read = async (advance = 120000) => {
+    clock.now += advance;
+    await kit.listeners.port({ type: "reread", conversation: SHADOWED });
+    await settle();
+  };
+  return { ...kit, read, verify, watch };
+}
+
+test("recovery 734: a later trustworthy finish asks the page for exactly that answer", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.read();
+  await kit.read(1);
+  assert.equal(kit.reads().length, 1);
+  assert.deepEqual(kit.verify, []);
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  assert.deepEqual(kit.verify, [
+    {
+      op: "rereadSame",
+      conversation: SHADOWED,
+      promptId: P(1),
+      progress: { id: M(1), chars: 1 },
+    },
+  ]);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+  assert.deepEqual(
+    readsOf(kit.posted).map((r) => r.outcome),
+    Array(3).fill("streaming"),
+  );
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: stale, untrusted or incomplete signals never authorize recovery", async () => {
+  for (const change of [
+    { trusted: false },
+    { prompt: P(2) },
+    { exchange: false },
+    { askFound: false },
+    { written: false },
+    { status: 403 },
+    { final: { ...done734.final, complete: null } },
+    { final: { ...done734.final, finish: "max_tokens" } },
+  ]) {
+    const kit = await delayed734(
+      [change.trusted === false ? done734 : { ...done734, ...change }],
+      { trusted: change.trusted !== false },
+    );
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+  }
+  for (const prompt of [null, P(2)]) {
+    const kit = await delayed734([done734, done734]);
+    await kit.watch(prompt);
+    await kit.read();
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+    assert.equal(kit.reads().length, 1);
+  }
+});
+
+test("recovery 734: repeated checks stop on a refusal and have a finite budget", async () => {
+  const kit = await delayed734(
+    Array(100).fill({ outcome: "read", status: 200, written: false }),
+  );
+  for (let i = 0; i < 80; i++) await kit.read();
+  assert.ok(kit.reads().length > 3 && kit.reads().length <= 19);
+  const refused = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    { outcome: "http", status: 429 },
+    done734,
+  ]);
+  await refused.read();
+  await refused.read();
+  await refused.read();
+  assert.equal(refused.reads().length, 2);
+  assert.deepEqual(refused.verify, []);
+});
