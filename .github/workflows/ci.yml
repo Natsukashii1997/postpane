@@ -40,7 +40,7 @@ jobs:
     needs: preflight
     if: ${{ !cancelled() || needs.preflight.result == 'cancelled' }}
     # 预检没过也要明确报错，不能让必需的 check 被跳过。首选 ARM，整次重跑换标准 Intel。
-    runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-latest' || 'macos-26-intel') }}
+    runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-latest' || 'macos-15-intel') }}
     timeout-minutes: 90
     env:
       # .cargo/config.toml 把编译中间产物放到 ~/.cargo/build/postpane，好让本机各工作目录共用（#691）。

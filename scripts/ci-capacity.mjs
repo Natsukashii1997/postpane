@@ -6,7 +6,7 @@ export function unassigned(job, annotations) {
     job.status === "completed" &&
     job.conclusion === "cancelled" &&
     job.labels?.length === 1 &&
-    ["macos-latest", "macos-26-intel"].includes(job.labels[0]) &&
+    ["macos-latest", "macos-15-intel"].includes(job.labels[0]) &&
     job.runner_id === 0 &&
     job.runner_name === "" &&
     Array.isArray(job.steps) &&

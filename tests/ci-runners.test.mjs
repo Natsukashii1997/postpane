@@ -32,7 +32,7 @@ test("Linux checks early, check still requires the complete macOS suite", () => 
   );
   assert.match(
     mac,
-    /github\.run_attempt == '1' && 'macos-latest' \|\| 'macos-26-intel'/,
+    /github\.run_attempt == '1' && 'macos-latest' \|\| 'macos-15-intel'/,
   );
   assert.match(mac, /node \.agent-kit\/git-hooks\/check-rules\.mjs \./);
   for (const command of [
@@ -87,7 +87,7 @@ const macJob = {
   id: 42,
   name: "check",
   conclusion: "cancelled",
-  labels: ["macos-26-intel"],
+  labels: ["macos-15-intel"],
   runner_id: 0,
   runner_name: "",
   steps: [],

@@ -26,37 +26,39 @@ import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Hosted Intel Macs can delay a 500ms worker timer by 10s (#746), even
-// with no competing test. While Playwright is waiting for a worker call,
-// sample its real clock. Never touch the page, timers or the result of the
-// command. No polling between commands or in the default ARM run.
+// A 500ms extension timer took 10.5s on a hosted Intel Mac (#746).
+// Sample the target's real clock only during an outstanding Playwright
+// command or while reading the proof of a page response. No foreground
+// switch, synthetic clock, extra send, or change to the original deadline.
+const hostedIntel =
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.RUNNER_OS === "macOS" &&
+  process.env.RUNNER_ARCH === "X64";
+async function observeClock(target, task) {
+  if (!hostedIntel) return task();
+  let pending = false;
+  const timer = setInterval(async () => {
+    if (pending) return;
+    pending = true;
+    try {
+      await target.evaluate(() => performance.now());
+    } catch {
+      // Only the original command determines the outcome.
+    } finally {
+      pending = false;
+    }
+  }, 200);
+  try {
+    return await task();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 function observedWorker(target) {
-  if (
-    process.env.GITHUB_ACTIONS !== "true" ||
-    process.env.RUNNER_OS !== "macOS" ||
-    process.env.RUNNER_ARCH !== "X64"
-  )
-    return target;
+  if (!hostedIntel) return target;
   return {
-    async evaluate(...args) {
-      let pending = false;
-      const timer = setInterval(async () => {
-        if (pending) return;
-        pending = true;
-        try {
-          await target.evaluate(() => performance.now());
-        } catch {
-          // Only the original command determines this call's outcome.
-        } finally {
-          pending = false;
-        }
-      }, 200);
-      try {
-        return await target.evaluate(...args);
-      } finally {
-        clearInterval(timer);
-      }
-    },
+    evaluate: (...args) => observeClock(target, () => target.evaluate(...args)),
   };
 }
 const extension = fileURLToPath(new URL("..", import.meta.url));
@@ -1691,8 +1693,10 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
           document.getElementById("slot").type = "submit";
           document.getElementById("slot").setAttribute("aria-label", "发送");
         });
-        for (let n = 0; n < 35 && !(await proof()).length; n++)
-          await new Promise((r) => setTimeout(r, 100));
+        await observeClock(sent, async () => {
+          for (let n = 0; n < 35 && !(await proof()).length; n++)
+            await new Promise((r) => setTimeout(r, 100));
+        });
         const kept = await proof();
         assert.equal(kept.length, 1);
         assert.ok(!JSON.stringify(kept).includes(text));
