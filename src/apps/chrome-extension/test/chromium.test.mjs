@@ -1457,3 +1457,57 @@ test("recovery 734: raw text and rendered inline/fenced code with the same reque
     await page.close();
   }
 });
+
+test("recovery 734: a composer redrawn after paste submits the current opening exactly once", async () => {
+  const page = await context.newPage();
+  const url = "https://chatgpt.com/g/g-p-ok/project";
+  try {
+    await page.goto(url);
+    const tabId = await worker.evaluate(async (url) => {
+      const [tab] = await chrome.tabs.query({ url, active: true });
+      return (await ready(tab.id, 4000)) && tab.id;
+    }, url);
+    assert.ok(tabId);
+    await page.evaluate(() => {
+      window.presses = [];
+      const box = document.querySelector(".ProseMirror");
+      const slot = document.querySelector("#slot");
+      slot.addEventListener(
+        "click",
+        () =>
+          window.presses.push(
+            document.querySelector(".ProseMirror").textContent,
+          ),
+        true,
+      );
+      box.addEventListener(
+        "paste",
+        () => {
+          const next = box.cloneNode(true);
+          box.replaceWith(next);
+          next.addEventListener("paste", (e) => {
+            e.preventDefault();
+            next.textContent = e.clipboardData.getData("text/plain");
+          });
+          new MutationObserver(
+            () => (slot.disabled = !next.textContent.trim()),
+          ).observe(next, {
+            subtree: true,
+            characterData: true,
+            childList: true,
+          });
+          slot.disabled = false;
+        },
+        { once: true },
+      );
+    });
+    const result = await worker.evaluate(
+      async (tabId) => submit(tabId, "new check", Date.now() + 14000, null),
+      tabId,
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(await page.evaluate(() => window.presses), ["new check"]);
+  } finally {
+    await page.close();
+  }
+});

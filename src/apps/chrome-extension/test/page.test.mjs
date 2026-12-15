@@ -1560,3 +1560,83 @@ test("a writing widget whose block cannot be told is not read as the answer", as
   );
   await two.close();
 });
+
+test("recovery 734: a restored same-length opening after typed fallback is never sent", async () => {
+  const fresh = await composer({ secure: true, keep: 0 });
+  try {
+    await fresh.evaluate(() => {
+      const box = document.querySelector(".ProseMirror");
+      const edit = document.execCommand.bind(document);
+      document.execCommand = (op, ...args) => {
+        const ok = edit(op, ...args);
+        if (op === "insertText" && args[1] === "check B")
+          box.textContent = "check A";
+        return ok;
+      };
+    });
+    const result = await open(
+      fresh,
+      "check B",
+      await printsOf(fresh, ["check A"]),
+    );
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    assert.equal(result.pressed, false);
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("recovery 734: an attachment arriving with the paste prevents the click", async () => {
+  const fresh = await composer({ secure: true });
+  try {
+    await fresh.evaluate(() =>
+      document.addEventListener(
+        "paste",
+        () =>
+          document
+            .querySelector("form")
+            .insertAdjacentHTML(
+              "afterbegin",
+              "<div data-composer-attachments><div></div></div>",
+            ),
+        { once: true },
+      ),
+    );
+    const result = await open(fresh, "check B", []);
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    assert.equal(result.pressed, false);
+    assert.equal(
+      await fresh.locator("[data-composer-attachments] > *").count(),
+      1,
+    );
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("recovery 734: another draft restoring as the old one clears is not pasted into", async () => {
+  const fresh = await composer({ secure: true, draft: "check A" });
+  try {
+    await fresh.evaluate(() => {
+      const edit = document.execCommand.bind(document);
+      document.execCommand = (op, ...args) => {
+        const ok = edit(op, ...args);
+        if (op === "delete") {
+          document.querySelector(".ProseMirror").textContent = "my words";
+          document.getElementById("slot").disabled = true;
+        }
+        return ok;
+      };
+    });
+    const result = await open(
+      fresh,
+      "check B",
+      await printsOf(fresh, ["check A"]),
+    );
+    assert.equal(result.pressed, false);
+    assert.equal(await fresh.locator(".ProseMirror").textContent(), "my words");
+    assert.deepEqual(await fresh.evaluate(() => window.pastes), []);
+  } finally {
+    await fresh.close();
+  }
+});
