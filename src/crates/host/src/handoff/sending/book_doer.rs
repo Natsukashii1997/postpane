@@ -44,15 +44,23 @@ pub fn codex_began(app: &tauri::AppHandle, thread: &str, id: &str, words: &str) 
 }
 
 fn delivery_step(book: &Book, thread: &str, id: &str) -> Option<super::Step> {
-    book.list
-        .iter()
-        .filter(|h| h.doer.as_deref() == Some("codex") && h.claude_session == thread)
-        .flat_map(|h| h.steps.iter().rev())
-        .find(|s| {
-            matches!(s.kind, super::StepKind::Back | super::StepKind::Again)
-                && s.prompt.as_deref() == Some(id)
-        })
-        .cloned()
+    use super::{Delivery, StepKind};
+    // A queue turn itself has no delivery id. Do not credit one opener
+    // to two pending deliveries of the same words in this thread.
+    let letters = || {
+        book.list
+            .iter()
+            .filter(|h| h.doer.as_deref() == Some("codex") && h.claude_session == thread)
+            .flat_map(|h| h.steps.iter().rev())
+            .filter(|s| matches!(s.kind, StepKind::Back | StepKind::Again))
+    };
+    let step = letters().find(|s| s.prompt.as_deref() == Some(id))?;
+    let ambiguous = letters().any(|s| {
+        s.prompt != step.prompt
+            && s.key == step.key
+            && matches!(s.delivery, Some(Delivery::Waiting | Delivery::Taken))
+    });
+    (!ambiguous).then(|| step.clone())
 }
 
 impl Book {

@@ -45,7 +45,7 @@ pub(crate) fn ended_handoffs(book: &Book) -> Vec<String> {
 
 /// The shadow switch alone cannot authorize an additional check: the
 /// desk still has to be waiting on these exact, acknowledged words.
-fn awaiting(book: &Book) -> Vec<(String, String)> {
+fn awaiting(book: &Book) -> (Vec<(String, String)>, Vec<i64>) {
     book.list
         .iter()
         .filter(|h| {
@@ -57,12 +57,13 @@ fn awaiting(book: &Book) -> Vec<(String, String)> {
                     && (h.gate.rereading.failed || h.gate.rereading.stopped))
         })
         .filter_map(|h| {
-            Some((
+            let pair = (
                 h.chatgpt_conversation.clone()?,
                 h.last_asked()?.asked_id.clone()?,
-            ))
+            );
+            Some((pair, h.phase_at))
         })
-        .collect()
+        .unzip()
 }
 
 impl Desk {
@@ -74,11 +75,13 @@ impl Desk {
         let snapshot = self.projection(now);
         let ended = {
             let book = self.lock();
+            let (awaiting, wait_epochs) = awaiting(&book);
             Ended {
                 conversations: ended_conversations(&book),
                 handoffs: ended_handoffs(&book),
                 live: live_conversations(&book),
-                awaiting: awaiting(&book),
+                awaiting,
+                wait_epochs,
                 ..Ended::default()
             }
         };

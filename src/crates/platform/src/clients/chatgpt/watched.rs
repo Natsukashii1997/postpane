@@ -68,6 +68,9 @@ pub struct Ended {
     /// Only confirmed prompts awaiting their answers (conversation, prompt).
     /// A live tab alone does not authorize an extra check.
     pub awaiting: Vec<(String, String)>,
+    /// For process-local change detection only. A withdrawn partial
+    /// answer restarts the same prompt, even if no interim watch was sent.
+    pub wait_epochs: Vec<i64>,
     /// The conversations every handoff of which is closed.
     pub conversations: Vec<String>,
     /// The handoffs closed: a tab one opened is closed by it, though its
