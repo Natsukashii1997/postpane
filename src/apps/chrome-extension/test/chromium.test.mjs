@@ -583,7 +583,16 @@ test("a tab in front loaded again to look is read once its new page is there", a
     const request = `h1a2~send17952330024${n}`;
     asked.set(address(id), `【驿窗送审 ${request}】下一轮`);
     await page.bringToFront();
-    assert.equal((await find(id, request)).outcome, "there", `try ${n}`);
+    await page.waitForFunction(
+      () => document.visibilityState === "visible",
+      undefined,
+      { timeout: 5000 },
+    );
+    assert.deepEqual(
+      await find(id, request),
+      { outcome: "there", promptId: "p8" },
+      `try ${n}`,
+    );
     await page.close();
   }
 });
@@ -1971,8 +1980,20 @@ for (const [n, state] of [
               chrome.runtime.connectNative = () => {
                 throw new Error("offline fixture");
               };
-              awaiting.set(id, wait);
               try {
+                // A reconnect started before the stub can still clear
+                // awaiting. Finish that disconnect before acting as the host.
+                if (port) {
+                  await by(
+                    Date.now() + 5000,
+                    () =>
+                      new Promise((done) =>
+                        port.onDisconnect.addListener(() => done()),
+                      ),
+                  );
+                  if (port) throw Error("fixture port did not disconnect");
+                }
+                awaiting.set(id, wait);
                 await reread(id, false, true);
               } finally {
                 chrome.runtime.connectNative = native;
@@ -2051,6 +2072,8 @@ for (const [n, mode] of [
       try {
         const result = await worker.evaluate(
           async ({ id, p1, m1, p2, m2, mode }) => {
+            // Exercise a pending disconnect deterministically (#746).
+            if (mode === "early" && !port) connect();
             const original = chrome.runtime.connectNative;
             const send = post;
             const events = [];
@@ -2061,6 +2084,18 @@ for (const [n, mode] of [
               if (m.conversation === id) events.push(m);
             };
             try {
+              // A reconnect started before the stub can still clear
+              // awaiting. Finish that disconnect before acting as the host.
+              if (port) {
+                await by(
+                  Date.now() + 5000,
+                  () =>
+                    new Promise((done) =>
+                      port.onDisconnect.addListener(() => done()),
+                    ),
+                );
+                if (port) throw Error("fixture port did not disconnect");
+              }
               live.add(id);
               const pairs = [[id, p2]];
               updateAwaiting(pairs, [[id, p2, p1, m1]]);
