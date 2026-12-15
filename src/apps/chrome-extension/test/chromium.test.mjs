@@ -9,6 +9,7 @@
 // tab the extension makes loads before they are set, from the real site.
 import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -1514,103 +1515,149 @@ test("recovery 734: a composer redrawn after paste submits the current opening e
 
 // A saved opening is not by itself evidence of delivery. Use a fresh
 // home document, a real extension click and a reply to the opening.
-test("recovery 734: a home restore needs the exact answered opening, with no interaction", async () => {
-  const home = "https://chatgpt.com/";
-  const text = "opening check 74";
-  const base = fixture.replace(/<main[^>]*>[\s\S]*?<\/main>/, "<main></main>");
-  const opened = conversation(740);
-  const tabs = [];
-  try {
-    served.set(
-      home,
-      base.replace(
-        "</body>",
-        `<script>
-      slot.addEventListener("click", () => history.pushState({}, "", "/c/${opened}"));
-    </script></body>`,
-      ),
-    );
-    const ack = await worker.evaluate(
-      (text) => open(text, undefined, "check-example"),
-      text,
-    );
-    assert.equal(ack.ok, true);
-    assert.equal(ack.promptId, "p9");
-    const sent = await pageAt(opened);
-    tabs.push(sent);
-    const proof = () =>
-      worker.evaluate(
-        async () =>
-          (await chrome.storage.local.get("answeredHomes")).answeredHomes ?? [],
+for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
+  test(
+    "recovery 734: a home restore needs the exact answered opening, with no interaction " +
+      (project ? "from a project" : "from home"),
+    async () => {
+      const home = "https://chatgpt.com/";
+      const text = project
+        ? "【驿窗送审 h99~0】\nopening check"
+        : "opening check 74";
+      const digest = createHash("sha256").update(text).digest("hex");
+      const base = fixture.replace(
+        /<main[^>]*>[\s\S]*?<\/main>/,
+        "<main></main>",
       );
-    const restore = async (words, extra = "") => {
-      const page = await context.newPage();
-      tabs.push(page);
-      served.set(
-        home,
-        base.replace(
-          "</body>",
-          `<script>
+      const opened = conversation(740);
+      const tabs = [];
+      try {
+        served.set(
+          project || home,
+          base.replace(
+            "</body>",
+            `<script>
+      slot.addEventListener("click", () => {
+        const bubble=document.querySelector("[data-user-message-bubble]");
+        bubble.replaceChildren(...window.sent.split("\\n").map(line=>Object.assign(document.createElement("p"),{textContent:line})));
+        history.pushState({}, "", "/c/${opened}");
+      });
+    </script></body>`,
+          ),
+        );
+        const ack = await worker.evaluate(
+          ([text, project]) => open(text, project, "check-example"),
+          [text, project],
+        );
+        assert.equal(ack.ok, true);
+        assert.equal(ack.promptId, "p9");
+        const sent = await pageAt(opened);
+        tabs.push(sent);
+        const proof = async () =>
+          (
+            await worker.evaluate(
+              async () =>
+                (await chrome.storage.local.get("answeredHomes"))
+                  .answeredHomes ?? [],
+            )
+          ).filter((v) => v.hash === digest);
+        const restore = async (words, extra = "") => {
+          const page = await context.newPage();
+          tabs.push(page);
+          served.set(
+            home,
+            base.replace(
+              "</body>",
+              `<script>
         box.textContent = ${JSON.stringify(words)};
         ${extra}
         window.clicks = 0;
         slot.addEventListener("click", () => window.clicks++);
       </script></body>`,
-        ),
-      );
-      await page.goto(home);
-      return page;
-    };
-    const pending = await restore(text);
-    await new Promise((r) => setTimeout(r, 1000));
-    assert.equal(await pending.locator(".ProseMirror").textContent(), text);
-    assert.deepEqual(await proof(), []);
-    await sent.evaluate(() => {
-      document
-        .querySelector("main")
-        .insertAdjacentHTML(
-          "beforeend",
-          '<div data-chatgpt-search-unit-key="x:10:assistant" data-chatgpt-search-message-ids="m10"><p data-d-component="text">received</p></div>',
+            ),
+          );
+          await page.goto(home);
+          return page;
+        };
+        const pending = await restore(text);
+        await new Promise((r) => setTimeout(r, 1000));
+        assert.equal(await pending.locator(".ProseMirror").textContent(), text);
+        assert.deepEqual(await proof(), []);
+        await sent.evaluate(() => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div data-chatgpt-search-unit-key="x:10:assistant" data-chatgpt-search-message-ids="m10"><p data-d-component="text">received</p></div>',
+            );
+          document.getElementById("slot").type = "submit";
+          document.getElementById("slot").setAttribute("aria-label", "发送");
+        });
+        for (let n = 0; n < 35 && !(await proof()).length; n++)
+          await new Promise((r) => setTimeout(r, 100));
+        const kept = await proof();
+        assert.equal(kept.length, 1);
+        assert.ok(!JSON.stringify(kept).includes(text));
+        const exact = await restore(
+          text,
+          'const p=document.createElement("p");p.textContent=box.textContent;box.replaceChildren(p);',
         );
-      document.getElementById("slot").type = "submit";
-      document.getElementById("slot").setAttribute("aria-label", "发送");
-    });
-    for (let n = 0; n < 35 && !(await proof()).length; n++)
-      await new Promise((r) => setTimeout(r, 100));
-    const kept = await proof();
-    assert.equal(kept.length, 1);
-    assert.ok(!JSON.stringify(kept).includes(text));
-    const exact = await restore(text);
-    await exact.waitForFunction(
-      () => document.querySelector(".ProseMirror").textContent === "",
-      null,
-      { timeout: 4000 },
-    );
-    assert.equal(await exact.evaluate(() => window.clicks), 0);
-    const touched = await restore(text);
-    await touched.keyboard.press("ArrowLeft");
-    const other = await restore(text + " ");
-    const file = await restore(
-      text,
-      'box.before(Object.assign(document.createElement("div"),{innerHTML:"<div data-composer-attachments><div></div></div>"}));',
-    );
-    const edited = await restore(
-      text,
-      'setTimeout(()=>box.textContent+="!",100);',
-    );
-    await new Promise((r) => setTimeout(r, 1200));
-    for (const [p, w] of [
-      [pending, text],
-      [touched, text],
-      [other, text + " "],
-      [file, text],
-      [edited, text + "!"],
-    ]) {
-      assert.equal(await p.locator(".ProseMirror").textContent(), w);
-      assert.equal(await p.evaluate(() => window.clicks), 0);
-    }
-  } finally {
-    served.delete(home);
-    for (const p of tabs) await p.close();
-  }
-});
+        await exact.waitForFunction(
+          () => document.querySelector(".ProseMirror").textContent === "",
+          null,
+          { timeout: 4000 },
+        );
+        assert.equal(await exact.evaluate(() => window.clicks), 0);
+        const reload = await restore(text);
+        await reload.keyboard.press("ArrowLeft");
+        await reload.reload();
+        const rich = await restore(
+          text,
+          'box.innerHTML="<p><b>"+box.textContent+"</b></p>";',
+        );
+        const touched = await restore(text);
+        await touched.keyboard.press("ArrowLeft");
+        const other = await restore(text + " ");
+        const file = await restore(
+          text,
+          'box.before(Object.assign(document.createElement("div"),{innerHTML:"<div data-composer-attachments><div></div></div>"}));',
+        );
+        const edited = await restore(
+          text,
+          'setTimeout(()=>box.textContent+="!",100);',
+        );
+        const lateFile = await restore(
+          text,
+          'setTimeout(()=>box.insertAdjacentHTML("beforebegin","<div data-composer-attachments><div></div></div>"),100);',
+        );
+        await worker.evaluate(
+          (kept) =>
+            chrome.storage.local.set({
+              answeredHomes: [{ ...kept[0], at: Date.now() - 86400001 }],
+            }),
+          kept,
+        );
+        const expired = await restore(text);
+        await new Promise((r) => setTimeout(r, 1200));
+        for (const [p, w] of [
+          [expired, text],
+          [rich, text],
+          [reload, text],
+          [lateFile, text],
+          [pending, text],
+          [touched, text],
+          [other, text + " "],
+          [file, text],
+          [edited, text + "!"],
+        ]) {
+          assert.equal(await p.locator(".ProseMirror").textContent(), w);
+          assert.equal(await p.evaluate(() => window.clicks), 0);
+        }
+      } finally {
+        served.delete(home);
+        if (project) served.delete(project);
+        for (const p of tabs) await p.close();
+      }
+    },
+  );
+}
