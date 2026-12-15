@@ -551,6 +551,18 @@
           !seen?.markdown.trim() ||
           shape.some((x) => x !== "composer"))
       ) {
+        // Distinguish a stuck copy of the exact turn from a different
+        // prompt or regeneration. This is never a receipt.
+        if (
+          matches(seen) &&
+          (page.streaming(document) || stale || page.cutOff(document)) &&
+          !way.leaving &&
+          !stopped &&
+          !inUse()
+        ) {
+          reply({ ok: false, stuck: true, promptId: newest });
+          return false;
+        }
         reply({ ok: false });
         return false;
       }

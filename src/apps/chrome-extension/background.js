@@ -623,10 +623,15 @@ async function reach(conversation, until, makeMissing = true) {
     if (again === false) return { reloaded: true };
   }
   if (!makeMissing) return {};
+  return makeOnce(conversation, until);
+}
+
+function makeOnce(conversation, until, allow) {
+  if (making.has(conversation)) return {};
   // Said at once, before anything is waited for: another looking for a tab
   // meanwhile waits for this one.
   const asked = {};
-  const made = make(conversation, until, asked);
+  const made = make(conversation, until, asked, allow);
   const done = made.then(() => asked.till).catch(() => {});
   making.set(conversation, done);
   done.then(
@@ -642,9 +647,9 @@ async function reach(conversation, until, makeMissing = true) {
  * the tab it made, if any, shows the conversation or `MADE_BY` is up, to
  * wait on past `until`: a tab just made has no address yet, and is not
  * found at the conversation's (review P2-02). */
-async function make(conversation, until, asked = {}) {
+async function make(conversation, until, asked = {}, allow) {
   const open = await tabsAt(conversation, until);
-  if (!open || open.length >= TABS_MOST) return {};
+  if (!open || open.length >= TABS_MOST || (allow && !allow(open))) return {};
   if (Date.now() >= until) return {};
   const url = `${HOME}c/${conversation}`;
   const loaded = (p) => p.conversation === conversation;
@@ -2497,13 +2502,12 @@ function finishedSignal(answer, prompt) {
   );
 }
 
-// This hint cannot supply text, claim an answer or advance a handoff.
-// Ask existing documents to re-prove the exact turn in their own DOM.
+// The data supplies no words and never advances the handoff. If the
+// only tab confirms the same turn is stuck, give the DOM one fresh,
+// inactive copy. Never reload it, activate it, or reopen a closed tab.
 async function checkPage(conversation, wait, messageId, current) {
-  for (const [id, page] of [...pages]) {
-    if (page.conversation !== conversation) continue;
-    if (!current()) return;
-    const proof = await by(Date.now() + ASK_BY, () =>
+  const ask = (id) =>
+    by(Date.now() + ASK_BY, () =>
       chrome.tabs.sendMessage(id, {
         op: "rereadSame",
         conversation,
@@ -2511,8 +2515,24 @@ async function checkPage(conversation, wait, messageId, current) {
         progress: { id: messageId, chars: 1 },
       }),
     );
+  let stuck;
+  for (const [id, page] of [...pages]) {
+    if (page.conversation !== conversation) continue;
+    if (!current()) return;
+    const proof = await ask(id);
     if (proof?.told && proof.promptId === wait.prompt) return;
+    if (proof?.stuck === true && proof.promptId === wait.prompt) stuck = id;
   }
+  if (stuck === undefined || !current()) return;
+  const allow = (open) =>
+    current() &&
+    open.length === 1 &&
+    open[0].id === stuck &&
+    open[0].active === false &&
+    !open[0].pendingUrl &&
+    pages.get(stuck)?.conversation === conversation;
+  const { tabId } = await makeOnce(conversation, Date.now() + REACH_BY, allow);
+  if (tabId !== undefined && current()) await ask(tabId);
 }
 
 /** One read, as `readShadow` says; what it found, once told. */
