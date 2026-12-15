@@ -39,8 +39,8 @@ jobs:
     # 预检被取消也要留下明确失败。预检通过后，旧版本跑着的 Mac 则应响应取消。
     needs: preflight
     if: ${{ !cancelled() || needs.preflight.result == 'cancelled' }}
-    # 预检没过也要明确报错，不能让必需的 check 被跳过。ARM 容量紧张，先选 Intel。
-    runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-15-intel' || 'macos-latest') }}
+    # 预检没过也要明确报错，不能让必需的 check 被跳过。首选 ARM，整次重跑换标准 Intel。
+    runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-latest' || 'macos-26-intel') }}
     timeout-minutes: 90
     env:
       # .cargo/config.toml 把编译中间产物放到 ~/.cargo/build/postpane，好让本机各工作目录共用（#691）。

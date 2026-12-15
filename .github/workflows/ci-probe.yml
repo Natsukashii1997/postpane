@@ -1,0 +1,46 @@
+# 一次性对照，只在本分支运行，验证后从分支移除。
+name: ci-probe
+on:
+  push:
+    branches: [codex/746-ci-runners]
+permissions:
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install chromium
+      - name: 用临时浏览器对照定时器
+        run: |
+          node --input-type=module <<'JS'
+          import { chromium } from "@playwright/test";
+          import { resolve } from 'node:path';
+          const ext=resolve('src/apps/chrome-extension');
+          const context=await chromium.launchPersistentContext('',{
+            channel:'chromium',
+            args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--host-resolver-rules=MAP * 127.0.0.1','--no-proxy-server']
+          });
+          const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+          console.log(await worker.evaluate(async()=>{
+            const elapsed=[];
+            for(const ms of [100,500,2000,10000]){
+              const a=Date.now();
+              await new Promise(ok=>setTimeout(ok,ms));
+              elapsed.push([ms,Date.now()-a]);
+            }
+            return elapsed;
+          }));
+          await context.close();
+          JS
+      - name: 核验真实插件的忙页、回读、建页
+        run: node --test --test-name-pattern="too busy to answer|words followed by another|an opening is confirmed" src/apps/chrome-extension/test/chromium.test.mjs
