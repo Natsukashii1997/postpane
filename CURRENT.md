@@ -10,9 +10,9 @@
 - 测试：回归测试先红 `test result: FAILED. 9 passed; 1 failed`，加 `Drop` 后 `test result: ok. 10 passed; 0 failed`。三条全量：`pnpm run check` 退出 0；`pnpm test`「全量测试汇总：6 套，失败 0 套」（Rust 各 `test result` 合计 1533 passed、0 failed，前端 `ℹ pass 636` / `ℹ fail 0`，Chrome 插件 `ℹ pass 353` / `ℹ fail 0`）；`node --test tests/*.test.mjs` `ℹ pass 90` / `ℹ fail 0`。第一次跑 `pnpm run check` 退出 101，是新 worktree 没跑 `scripts/setup-worktree.sh`（`resource path resources doesn't exist`，L-01），补跑后重跑全过。
 - 验证：压力复现。仓库内临时测试（未提交）原测试主体循环 500 轮、旁边 4 个线程不停起 `/usr/bin/true`：修前 `failures=37`、报错与现场一致，修后 `failures=0`。独立复现程序 2 万轮：不起子进程 0；`posix_spawn` 133；走 fork 的起法 638–971；先 `unlock()` 后全部 0。单靠全量连跑复现不出：修前测试程序全量 200 次（6 并发）、600 次（16 并发）这条都没挂。证据 `~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`。
 - 截图：无（无界面改动）。
-- 发布与回读：无需发布（锁放手只发生在测试里同进程重抢；正式运行时锁持有到进程结束）。
+- 发布与回读：无需发布（本次复现的「放手后同进程马上重抢」发生在测试里；正式启动时钩子锁抢不到也会放掉已拿到的数据锁，改后这一步同样立即放锁，行为只会更及时）。
 - 与授权不一致之处、遗留问题、范围外发现：`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs` 三处通道锁同样只靠关文件放锁，未改、未证实出过偶发，记在 #740。修前 600 次全量压力里另挂过 1 次 `handoff::tests::driver::a_refresh_that_waits_for_the_data_thread_does_not_hold_the_reading_thread`（16 并发、高负载），与本改动无关，未查。#716 其余几条不在本轮范围。
-- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）受审 `3dc89509` 出口「通过」，P1 0、P2 0；P3 一条（注释写成各平台都会继承副本，Windows 锁文件不可继承）已在第二个提交改成只说 macOS 和 Linux，对最终提交复审结论见 PR。原文 `evidence/2026-12-15-instance-lock-flaky/codex-review-r1.txt`。
+- 审查：Codex 独立只读审查（`gpt-6.3-astra`、high）受审 `3dc89509` 出口「通过」，P1 0、P2 0；P3 一条（注释写成各平台都会继承副本，Windows 锁文件不可继承）已在第二个提交改成只说 macOS 和 Linux，对最终提交 `7d2e3f64` 复审出口「通过」，P3 两条措辞（「所有打开文件」过于绝对、「锁放手只发生在测试里」范围过宽）已在第三个提交改掉，只改文档和注释。原文 `evidence/2026-12-15-instance-lock-flaky/codex-review-r1.txt`。
 - skill 进化：无。
 - 本轮新坑：L-113。
 

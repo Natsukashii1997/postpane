@@ -264,9 +264,10 @@ mod tests {
 
     #[test]
     fn letting_go_frees_the_lock_while_a_starting_child_still_has_the_file() {
-        // On macOS and Linux a child that another thread is starting keeps a
-        // copy of every open file until it runs its program, and the lock
-        // lasts while any copy is open. The copy here stands in for that child.
+        // On macOS and Linux a child that another thread is starting may
+        // still have a copy of the lock file until it runs its program, and
+        // the lock lasts while any copy is open. The copy here stands in for
+        // that child.
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("data/instance.lock");
         let Claim::Acquired(lock) = claim(&path, None) else {
