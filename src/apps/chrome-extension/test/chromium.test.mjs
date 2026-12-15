@@ -1840,3 +1840,41 @@ for (const [i, change] of [
     },
   );
 }
+
+test("a temporary chat limit is unloaded, even in front or on a fresh read, until the same chat returns", async () => {
+  const { page, id, url } = await cutPage(815);
+  const limited = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
+  served.set(url, limited);
+  await page.reload();
+  await listed(id);
+  await page.evaluate(
+    () =>
+      (document.querySelector("button").onclick = () =>
+        (window.retried = true)),
+  );
+  const before = loads.get(url);
+  const reads = [
+    await reading(id),
+    await worker.evaluate((id) => readAgain(id, true), id),
+  ];
+  for (const read of reads) {
+    assert.deepEqual(
+      [read.outcome, read.heldBy, read.missing, read.reloaded, read.fronted],
+      ["unloaded", "limited", undefined, undefined, false],
+    );
+  }
+  assert.equal(loads.get(url), before);
+  assert.equal(await page.evaluate(() => !!window.retried), false);
+  assert.deepEqual(await heardOf(id, "turn"), []);
+  served.set(url, answer("原来的完整回信"));
+  await page.reload();
+  await listed(id);
+  assert.equal((await reading(id)).outcome, "told");
+  assert.deepEqual(
+    (await heardOf(id, "turn"))
+      .filter((m) => m.phase === "complete")
+      .map((m) => [m.promptId, m.messageId, m.reply]),
+    [["p8", "m9", "原来的完整回信"]],
+  );
+  await page.close();
+});

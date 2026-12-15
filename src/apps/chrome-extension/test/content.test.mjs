@@ -1847,3 +1847,43 @@ test("relay recovery: a stale or broken page during the stability wait never rep
   assert.equal(result.told, false);
   assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
 });
+
+test("a temporary chat limit needs the original alert, retry control and absent conversation", async () => {
+  const page = await open();
+  const alert =
+    '<div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div>';
+  const read = () => ask(page, { op: "reread" });
+  await page.evaluate(
+    (html) =>
+      document.querySelector("main").insertAdjacentHTML("beforeend", html),
+    alert,
+  );
+  assert.equal((await read()).limited, undefined);
+  for (const html of [
+    alert.replace("临时限制", "其他错误"),
+    alert.replace("再试一次", "发送"),
+    '<div data-content-search-turn-key="m">' + alert + "</div>",
+    '<form><div class="ProseMirror" contenteditable="true"></div></form>' +
+      alert,
+  ]) {
+    await page.evaluate(
+      (html) => (document.body.innerHTML = "<main>" + html + "</main>"),
+      html,
+    );
+    const other = await read();
+    assert.equal(other.limited, undefined);
+    assert.ok(other.missing.includes("turns"));
+  }
+  await page.evaluate(
+    (html) => (document.body.innerHTML = "<main>" + html + "</main>"),
+    alert,
+  );
+  assert.equal((await read()).limited, true);
+  assert.equal((await ask(page, { op: "rereadSame" })).ok, false);
+  assert.equal((await ask(page, { op: "snapshot" })).ok, false);
+  assert.equal(
+    (await ask(page, { op: "reread", conversation: "other" })).reason,
+    "other-conversation",
+  );
+  await page.close();
+});

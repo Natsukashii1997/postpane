@@ -565,6 +565,20 @@
         reply({ ok: false, reason: "other-conversation" });
         return false;
       }
+      if (page.chatLimited(document)) {
+        reply(
+          sibling
+            ? { ok: false }
+            : {
+                ok: true,
+                loaded: false,
+                limited: true,
+                told: false,
+                streaming: false,
+              },
+        );
+        return false;
+      }
       const ready = () => !page.streaming(document) && page.answered(document);
       const seen = page.lastReply(document);
       const loaded = page.answered(document) || page.streaming(document);
@@ -769,19 +783,18 @@
     // starts between the two.
     // Not loaded again, it says why (#702).
     if (command.op === "reload") {
-      const why = inUse() ? "in-use" : busyWith(command);
+      const blocked = () =>
+        inUse()
+          ? "in-use"
+          : (busyWith(command) ??
+            (page.chatLimited(document) ? "limited" : null));
+      const why = blocked();
       if (why) {
         reply({ reload: false, why });
         return false;
       }
       reachable().then((there) => {
-        const why = !there
-          ? "offline"
-          : stopped
-            ? "stopped"
-            : inUse()
-              ? "in-use"
-              : busyWith(command);
+        const why = !there ? "offline" : stopped ? "stopped" : blocked();
         reply(why ? { reload: false, why } : true);
         if (!why) location.reload();
       });
@@ -796,6 +809,10 @@
     // The daily self-check (#544-6): what of the page PostPane cannot find,
     // and its structure with every word replaced, for a test fixture.
     if (command.op === "snapshot") {
+      if (page.chatLimited(document)) {
+        reply({ ok: false });
+        return false;
+      }
       reply({
         ok: true,
         conversation: page.conversationId(location.href),

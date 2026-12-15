@@ -62,6 +62,26 @@
     return match ? match[1] : null;
   }
 
+  // This is the conversation's load error, not an error inside an answer.
+  // An unfamiliar alert or a changed page must still get the normal check.
+  function chatLimited(doc) {
+    if (
+      doc.querySelector(
+        [SEL.composer, SEL.turn, SEL.prompt, SEL.assistant].join(", "),
+      )
+    )
+      return false;
+    return [...doc.querySelectorAll(`main ${SEL.broke}`)].some((notice) => {
+      const retry = notice.nextElementSibling;
+      return (
+        notice.textContent.trim() ===
+          "由于受到临时限制，此聊天暂时无法加载。请稍后重试。" &&
+        retry?.matches('button[type="button"]') &&
+        retry.textContent.trim() === "再试一次"
+      );
+    });
+  }
+
   function streaming(doc) {
     return [...doc.querySelectorAll(SEL.stop)].some(
       (button) =>
@@ -1355,6 +1375,7 @@
     SEL,
     WATCHED,
     shape,
+    chatLimited,
     snapshot,
     conversationId,
     streaming,
