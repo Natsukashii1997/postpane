@@ -178,6 +178,51 @@
     return bubble?.textContent.trim() || null;
   }
 
+  // A sent prompt rendered as Markdown can lose its code delimiters.
+  // Put *only paired* marks back on matching DOM code nodes in a detached
+  // copy. Never strip an arbitrary fence line, or compare just a prefix.
+  function matchesPrompt(doc, text) {
+    const words = (value) => (value ?? "").replace(/\s/g, "");
+    if (words(lastPrompt(doc)) === words(text)) return true;
+    const node = newestPrompt(doc)?.node;
+    const bubble = node?.matches(SEL.user)
+      ? node
+      : node?.querySelector(SEL.user);
+    if (!bubble || !text.includes("`")) return false;
+    const copy = bubble.cloneNode(true);
+    const codes = [...copy.querySelectorAll("code")];
+    if (!codes.length) return false;
+    const source = text.replace(/\r\n/g, "\n");
+    const pattern = /^```([\w.+-]*)[ \t]*\n([^`]*?)\n```[ \t]*$|`([^`\n]+)`/gm;
+    let index = 0,
+      end = 0;
+    for (const part of source.matchAll(pattern)) {
+      const code = codes[index++];
+      if (!code || source.slice(end, part.index).includes("`")) return false;
+      const fenced = part[3] === undefined;
+      if (!!code.closest("pre") !== fenced) return false;
+      const language = [...code.classList].find((name) =>
+        name.startsWith("language-"),
+      );
+      if (fenced && language && language !== "language-" + part[1])
+        return false;
+      const shown = code.textContent.replace(/\r\n/g, "\n");
+      if (
+        fenced
+          ? shown !== part[2] && shown !== part[2] + "\n"
+          : shown !== part[3]
+      )
+        return false;
+      code.replaceWith(part[0]);
+      end = part.index + part[0].length;
+    }
+    return (
+      index === codes.length &&
+      !source.slice(end).includes("`") &&
+      words(copy.textContent) === words(source)
+    );
+  }
+
   /** ChatGPT's message id of the newest prompt (#410): the one thing that
    * ties an answer to the words it answers however the page draws them. */
   function lastPromptId(doc) {
@@ -1112,6 +1157,7 @@
     title,
     lastReply,
     lastPrompt,
+    matchesPrompt,
     hasPrompt,
     lastPromptId,
     answered,

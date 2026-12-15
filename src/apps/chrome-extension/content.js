@@ -432,7 +432,6 @@
         const text = command.verify;
         const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(text)?.[1];
         const id = page.lastPromptId(document);
-        const words = (value) => (value ?? "").replace(/\s/g, "");
         const matches = request && page.marked(document, request).marked;
         const found =
           bound &&
@@ -448,7 +447,7 @@
           ((page.streaming(document) && writingFor() === id) ||
             (page.answered(document) &&
               !!page.lastReply(document)?.markdown.trim())) &&
-          words(page.lastPrompt(document)) === words(text);
+          page.matchesPrompt(document, text);
         reply(
           found
             ? { ok: true, promptId: id }
