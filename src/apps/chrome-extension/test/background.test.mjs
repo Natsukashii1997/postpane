@@ -5894,7 +5894,8 @@ test("recovery 734: a later trustworthy finish asks the page for exactly that an
       op: "rereadSame",
       conversation: SHADOWED,
       promptId: P(1),
-      progress: { id: M(1), chars: 1 },
+      progress: { id: M(1), chars: 8 },
+      verifyOnly: true,
     },
   ]);
   assert.ok(!kit.posted.some((x) => x.type === "turn"));
@@ -5951,4 +5952,68 @@ test("recovery 734: repeated checks stop on a refusal and have a finite budget",
   await refused.read();
   assert.equal(refused.reads().length, 2);
   assert.deepEqual(refused.verify, []);
+});
+
+test("recovery 734: pausing during a follow-up cannot swallow a rate limit", async () => {
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734(
+    [
+      { outcome: "read", status: 200, written: false },
+      { outcome: "http", status: 429 },
+    ],
+    {
+      gate: () => (++n === 2 ? block.promise : undefined),
+      parked: [65000],
+    },
+  );
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  await kit.watch(null);
+  block.resolve();
+  await settle();
+  assert.equal(kit.shadows().at(-1).outcome, "paused");
+  assert.deepEqual(kit.verify, []);
+});
+
+test("recovery 734: a resumed wait can check again after its first ordinary read", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.watch(null);
+  await kit.read();
+  await kit.watch(P(1));
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: a cut reply cannot disable the pending web check", async () => {
+  const kit = await delayed734([done734]);
+  kit.complete(2, SHADOWED, { cut: true });
+  await settle();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+});
+
+test("recovery 734: a page still drawing gets another bounded chance with no extra data check", async () => {
+  const kit = await delayed734([done734]);
+  const original = kit.chrome.tabs.sendMessage;
+  let first = true;
+  kit.chrome.tabs.sendMessage = async (id, m) => {
+    const proof = await original(id, m);
+    if (m.op === "rereadSame" && first) {
+      first = false;
+      return { ok: false };
+    }
+    return proof;
+  };
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 2);
+  assert.equal(kit.reads().length, 1);
 });
