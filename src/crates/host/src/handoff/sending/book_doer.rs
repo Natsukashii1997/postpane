@@ -39,9 +39,12 @@ pub fn codex_began(app: &tauri::AppHandle, thread: &str, id: &str, words: &str) 
     let Some(desk) = app.try_state::<crate::handoff::Desk>() else {
         return false;
     };
-    let step = desk
-        .lock()
-        .list
+    let step = delivery_step(&desk.lock(), thread, id);
+    step.is_some_and(|s| began_in(&home, thread, &s))
+}
+
+fn delivery_step(book: &Book, thread: &str, id: &str) -> Option<super::Step> {
+    book.list
         .iter()
         .filter(|h| h.doer.as_deref() == Some("codex") && h.claude_session == thread)
         .flat_map(|h| h.steps.iter().rev())
@@ -49,8 +52,7 @@ pub fn codex_began(app: &tauri::AppHandle, thread: &str, id: &str, words: &str) 
             matches!(s.kind, super::StepKind::Back | super::StepKind::Again)
                 && s.prompt.as_deref() == Some(id)
         })
-        .cloned();
-    step.is_some_and(|s| began_in(&home, thread, &s))
+        .cloned()
 }
 
 impl Book {
@@ -137,4 +139,20 @@ fn recovery_734_confirm_the_whole_queued_letter_not_the_display_excerpt() {
     step.at = 3;
     step.key = None;
     assert!(!began(&full, "queue", &step));
+}
+
+#[test]
+fn recovery_734_a_single_queue_event_cannot_start_two_identical_pending_letters() {
+    let mut book = Book::default();
+    for (thread, tag) in [("t", "one"), ("x", "other"), ("t", "two")] {
+        let id = book
+            .begin(thread, None, tag, None, "ask", book.list.len() as i64 + 1)
+            .id;
+        book.set_doer(&id, "codex");
+        assert!(book.opened(&id, tag, 10));
+        assert!(book.returned(&id, super::StepKind::Back, "same", tag, true, 11));
+        assert_eq!(delivery_step(&book, "t", "one").is_some(), tag != "two");
+    }
+    assert!(delivery_step(&book, "t", "two").is_none());
+    assert!(delivery_step(&book, "x", "other").is_some());
 }
