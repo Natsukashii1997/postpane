@@ -162,14 +162,18 @@
   }
 
   function tellComplete(reply, extra = {}) {
-    const prompt = page.lastPrompt(document);
     reported = reply.messageId;
     reportedChars = reply.markdown.length;
     expecting = false;
     sentWords = null;
     way.at = 0;
     done = page.lastPromptId(document) ?? done;
-    tell({
+    tell(completion(reply, extra));
+  }
+
+  function completion(reply, extra) {
+    const prompt = page.lastPrompt(document);
+    return {
       type: "turn",
       phase: "complete",
       conversation: page.conversationId(location.href),
@@ -188,7 +192,7 @@
       ...(begunAt && begun === page.lastPromptId(document) && { begunAt }),
       at: Date.now(),
       ...extra,
-    });
+    };
   }
 
   /** Nothing written after the newest prompt, the page not writing: no
@@ -641,6 +645,14 @@
           matches(now) &&
           now?.messageId === seen.messageId &&
           now.markdown === seen.markdown;
+        if (sibling && command.verifyOnly) {
+          reply(
+            told
+              ? { verified: completion(now, { reread: true }) }
+              : { ok: false },
+          );
+          return;
+        }
         if (told) tellComplete(now, { reread: true });
         reply({
           ok: true,

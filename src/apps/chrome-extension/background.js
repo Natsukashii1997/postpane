@@ -131,7 +131,7 @@ async function onHost(message) {
       break;
     case "reread":
       await using(message.conversation, () =>
-        reread(message.conversation, message.anew === true),
+        reread(message.conversation, message.anew === true, true),
       );
       break;
     case "snapshot": {
@@ -848,17 +848,31 @@ async function tabShowing(conversation) {
 // reloaded) gets one first; a closed one stays closed (#433). What the
 // read found, and how the tab stood, goes back to PostPane (#457).
 // `anew`: of its page loaded again first, whatever it shows (#669).
-async function reread(conversation, anew = false) {
+async function reread(conversation, anew = false, scheduled = false) {
   if (!watched.has(conversation)) return;
+  const wait = awaiting.get(conversation);
   const found = await readAgain(conversation, anew);
+  if (
+    wait &&
+    wait === awaiting.get(conversation) &&
+    wait.prompt === found.promptId &&
+    ["streaming", "undrawn", "stale", "waiting", "unloaded"].includes(
+      found.outcome,
+    )
+  )
+    followSignal(conversation, wait).catch(() => {});
   post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
-  const expected = awaiting.get(conversation)?.prompt;
+  const expected =
+    wait && wait === awaiting.get(conversation) ? wait.prompt : null;
   const current = expected && (!found.promptId || expected === found.promptId);
   shadowRead(
     conversation,
     "reread",
     { pageOutcome: found.outcome },
-    current ? expected : undefined,
+    current &&
+      (scheduled || !ledger[conversation + ":" + expected]?.includes("reread"))
+      ? expected
+      : undefined,
   );
 }
 
@@ -905,7 +919,21 @@ async function readAgain(conversation, anew = false) {
     }
     return answer;
   };
+  const wait = awaiting.get(conversation);
   let answer = anew && !at.reloaded ? null : await settled();
+  if (
+    wait &&
+    wait === awaiting.get(conversation) &&
+    wait.prompt === answer?.promptId &&
+    answer.progress?.id
+  ) {
+    const before =
+      wait.progress?.id === answer.progress.id ? wait.progress.chars : 0;
+    wait.progress = {
+      id: answer.progress.id,
+      chars: Math.max(before, answer.progress.chars),
+    };
+  }
   // A page gone bad reads the same however often it is asked, and was told
   // as ChatGPT's page having changed (#669, 2026-12-11): loaded again once,
   // it shows what ChatGPT has. Not while it writes or holds Changhao's
@@ -2506,33 +2534,92 @@ function finishedSignal(answer, prompt) {
 // only tab confirms the same turn is stuck, give the DOM one fresh,
 // inactive copy. Never reload it, activate it, or reopen a closed tab.
 async function checkPage(conversation, wait, messageId, current) {
-  const ask = (id) =>
-    by(Date.now() + ASK_BY, () =>
+  const usable = () =>
+    current() && (!wait.progress || wait.progress.id === messageId);
+  const ask = async (id) => {
+    if (!usable()) return null;
+    const proof = await by(Date.now() + ASK_BY, () =>
       chrome.tabs.sendMessage(id, {
         op: "rereadSame",
         conversation,
         promptId: wait.prompt,
-        progress: { id: messageId, chars: 1 },
+        progress: { id: messageId, chars: wait.progress?.chars || 1 },
+        verifyOnly: true,
       }),
     );
+    // The host can withdraw the wait during the content script's 600 ms
+    // stability check. Only a still-current response may be handed on.
+    if (!usable() || pages.get(id)?.conversation !== conversation) return null;
+    // A content script from before verifyOnly already sent its own turn.
+    // Do not ask it twice or fabricate a turn from its acknowledgement.
+    if (proof?.told === true && proof.promptId === wait.prompt) return true;
+    const msg = proof?.verified;
+    if (
+      msg?.type === "turn" &&
+      msg.phase === "complete" &&
+      msg.reread &&
+      !msg.cut &&
+      msg.conversation === conversation &&
+      msg.promptId === wait.prompt &&
+      msg.messageId === messageId &&
+      typeof msg.reply === "string" &&
+      msg.reply.trim() &&
+      msg.reply.length >= (wait.progress?.chars || 1)
+    ) {
+      onPage(msg, { tab: { id } });
+      return true;
+    }
+    if (proof?.stuck && proof.promptId === wait.prompt) return "stuck";
+    return false;
+  };
   let stuck;
   for (const [id, page] of [...pages]) {
     if (page.conversation !== conversation) continue;
-    if (!current()) return;
-    const proof = await ask(id);
-    if (proof?.told && proof.promptId === wait.prompt) return;
-    if (proof?.stuck === true && proof.promptId === wait.prompt) stuck = id;
+    const result = await ask(id);
+    if (result === true) return true;
+    if (result === "stuck") stuck = id;
   }
-  if (stuck === undefined || !current()) return;
-  const allow = (open) =>
-    current() &&
-    open.length === 1 &&
-    open[0].id === stuck &&
-    open[0].active === false &&
-    !open[0].pendingUrl &&
-    pages.get(stuck)?.conversation === conversation;
+  if (stuck === undefined || !usable() || wait.made) return false;
+  const allow = (open) => {
+    if (
+      !usable() ||
+      open.length !== 1 ||
+      open[0].id !== stuck ||
+      open[0].active !== false ||
+      open[0].pendingUrl ||
+      pages.get(stuck)?.conversation !== conversation
+    )
+      return false;
+    wait.made = true;
+    return true;
+  };
   const { tabId } = await makeOnce(conversation, Date.now() + REACH_BY, allow);
-  if (tabId !== undefined && current()) await ask(tabId);
+  if (tabId === undefined) return false;
+  for (let n = 0; n < 3 && usable(); n++) {
+    if (n) await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
+    if ((await ask(tabId)) === true) return true;
+  }
+  return false;
+}
+
+// Only retry the DOM, and only alongside the next ordinary rereads.
+// A fresh page may initially have an address but no visible history.
+async function followSignal(conversation, wait) {
+  if (!wait?.cue || wait.checking || !wait.cue.current() || wait.attempts >= 3)
+    return;
+  wait.checking = true;
+  wait.attempts++;
+  try {
+    const { id, current } = wait.cue;
+    if (
+      await using(conversation, () =>
+        checkPage(conversation, wait, id, current),
+      )
+    )
+      wait.cue = null;
+  } finally {
+    wait.checking = false;
+  }
 }
 
 /** One read, as `readShadow` says; what it found, once told. */
@@ -2570,6 +2657,17 @@ async function readOnce(conversation, why, beside, named, begun) {
     !unread.has(conversation) &&
     !ledger[key]?.includes("complete");
   const repeated = whys.includes(why);
+  if (
+    repeated &&
+    current() &&
+    why === "reread" &&
+    !whys.some((w) => typeof w === "string" && w.startsWith("check@"))
+  ) {
+    // Legacy or paused first read: start a cooldown, without an extra request.
+    ledger[key] = [...whys, "check@" + told.at];
+    await chrome.storage.local.set({ shadowLedger: ledger });
+    return;
+  }
   const reserved = reserveRead(whys, why, current() && !wait?.checked, told.at);
   if (!reserved) return;
   if (why === "reread" && check && !repeated) reserved.push("check@" + told.at);
@@ -2581,13 +2679,13 @@ async function readOnce(conversation, why, beside, named, begun) {
     shadowPrompts: prompts,
   });
   told.asked = promptId;
-  const gone = () =>
-    begun !== generation || !shadow || (repeated && !current());
+  const gone = () => begun !== generation || !shadow;
+  const withdrawn = () => gone() || (repeated && !current());
   const superseded = () => post({ ...told, outcome: "superseded" });
-  if (gone()) return superseded();
+  if (withdrawn()) return superseded();
   if (!promptId) return post({ ...told, outcome: "no-prompt" });
   const tabId = await tabShowing(conversation);
-  if (gone()) return superseded();
+  if (withdrawn()) return superseded();
   if (tabId === null) return post({ ...told, outcome: "no-tab" });
   const ran = await by(Date.now() + READ_BY, () =>
     chrome.scripting.executeScript({
@@ -2625,9 +2723,9 @@ async function readOnce(conversation, why, beside, named, begun) {
   if (refused && pause === pausedAs) await paused(answer.status, tabId);
   if (current() && !wait.checked && finishedSignal(answer, promptId)) {
     wait.checked = true;
-    await using(conversation, () =>
-      checkPage(conversation, wait, answer.final.id, current),
-    );
+    wait.cue = { id: answer.final.id, current };
+    wait.attempts = 0;
+    await followSignal(conversation, wait);
   }
   return answer;
 }
@@ -2735,7 +2833,8 @@ function summary(raw, promptId) {
 
 // --- Content scripts ---------------------------------------------------------
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener(onPage);
+function onPage(message, sender) {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return;
   if (message.type === "page") {
@@ -2751,15 +2850,6 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     // A page back, or moved on: an ended relay's may be closed now (#542).
     closeEnded();
   } else if (message.type === "turn") {
-    const wait = awaiting.get(message.conversation);
-    if (
-      wait &&
-      ((message.phase === "complete" && message.promptId === wait.prompt) ||
-        (message.phase === "start" &&
-          message.promptId &&
-          message.promptId !== wait.prompt))
-    )
-      awaiting.delete(message.conversation);
     // A new chat's first start, before it has an address, says nothing yet.
     if (!message.conversation) return;
     // Cut off, the answer may be only its first half (#669): not told of a
@@ -2770,6 +2860,15 @@ chrome.runtime.onMessage.addListener((message, sender) => {
       again(message.conversation);
       return;
     }
+    const wait = awaiting.get(message.conversation);
+    if (
+      wait &&
+      ((message.phase === "complete" && message.promptId === wait.prompt) ||
+        (message.phase === "start" &&
+          message.promptId &&
+          message.promptId !== wait.prompt))
+    )
+      awaiting.delete(message.conversation);
     // Answered, they are in the conversation: in the box, they would be his.
     if (message.phase === "complete")
       dropWords(message.conversation, message.promptId, !message.reread);
@@ -2793,7 +2892,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     // Words PostPane sent are back in the box: what the page shows is not
     // to be gone by (#669).
     again(message.conversation);
-});
+}
 
 /** Reads `conversation` again, not asked by PostPane to: one read at a
  * time, however many signs the page gives of having been cut off. */

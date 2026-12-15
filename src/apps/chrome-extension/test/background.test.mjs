@@ -6017,3 +6017,34 @@ test("recovery 734: a page still drawing gets another bounded chance with no ext
   assert.equal(kit.verify.length, 2);
   assert.equal(kit.reads().length, 1);
 });
+
+test("recovery 734: a page proof is rechecked after the stability window", async () => {
+  for (const change of ["pause", "resume", "next", "short", "wrong", "ok"]) {
+    const kit = await delayed734([done734]);
+    const original = kit.chrome.tabs.sendMessage;
+    let checked = 0;
+    kit.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op !== "rereadSame") return original(id, m);
+      checked++;
+      if (change === "pause" || change === "resume") await kit.watch(null);
+      if (change === "resume") await kit.watch();
+      if (change === "next") await kit.watch(P(2));
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: change === "wrong" ? M(2) : M(1),
+          reread: true,
+          reply: change === "short" ? "cut" : "the full answer",
+        },
+      };
+    };
+    await kit.read();
+    assert.equal(checked, 1, change);
+    const turns = kit.posted.filter((x) => x.type === "turn");
+    assert.equal(turns.length, change === "ok" ? 1 : 0, change);
+    if (turns.length) assert.equal(turns[0].reply, "the full answer");
+  }
+});
