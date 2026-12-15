@@ -1840,3 +1840,103 @@ for (const [i, change] of [
     },
   );
 }
+
+for (const [n, state] of [
+  "unloaded",
+  "undrawn",
+  "blank",
+  "another prompt",
+  "another answer",
+  "unbound answer",
+  "recent interaction",
+  "active tab",
+].entries()) {
+  test(
+    "missing view 734: verify a finished turn on a fresh page - " + state,
+    async () => {
+      const { page, id, url } = await cutPage(7340 + n);
+      const before = loads.get(url);
+      const recover = n < 3;
+      await page.evaluate((state) => {
+        const question = document.querySelector(
+          '[data-chatgpt-search-message-ids="p8"]',
+        );
+        const reply = document.querySelector(
+          '[data-chatgpt-search-message-ids="m9"]',
+        );
+        document.querySelector(".ProseMirror").textContent = "保留草稿";
+        if (state === "blank") document.querySelector("main").replaceChildren();
+        if (state === "unbound answer")
+          document.querySelector("main").replaceChildren(reply);
+        if (["recent interaction", "active tab", "unloaded"].includes(state))
+          reply.remove();
+        if (state === "undrawn") reply.querySelector("p").textContent = "";
+        if (state === "another prompt") {
+          question.dataset.chatgptSearchMessageIds = "p10";
+          reply.remove();
+        }
+        if (state === "another answer") {
+          reply.dataset.chatgptSearchMessageIds = "m10";
+          reply.querySelector("p").textContent = "";
+        }
+      }, state);
+      if (state === "recent interaction")
+        await page.locator(".ProseMirror").click();
+      const front = await context.newPage();
+      const foreground = state === "active tab" ? page : front;
+      await foreground.bringToFront();
+      try {
+        const result = await worker.evaluate(
+          async ([id, state]) => {
+            const wait = {
+              prompt: "p8",
+              cue: { id: "m9", current: () => true },
+              attempts: 0,
+            };
+            if (state === "undrawn") {
+              // This fixture has no native host. A 5 s reconnect during
+              // the foreground redraw would cancel the simulated wait.
+              const native = chrome.runtime.connectNative;
+              chrome.runtime.connectNative = () => {
+                throw new Error("offline fixture");
+              };
+              awaiting.set(id, wait);
+              try {
+                await reread(id, false, true);
+              } finally {
+                chrome.runtime.connectNative = native;
+                awaiting.delete(id);
+              }
+            } else await followSignal(id, wait);
+            return { done: !wait.cue, made: !!wait.made };
+          },
+          [id, state],
+        );
+        assert.deepEqual(result, { done: recover, made: recover });
+        assert.equal(loads.get(url), before + Number(recover));
+        const completed = (await heardOf(id, "turn")).filter(
+          (m) => m.phase === "complete",
+        );
+        assert.deepEqual(
+          completed.map((m) => [m.messageId, m.promptId, m.reply]),
+          recover ? [["m9", "p8", "写到一半，写完了"]] : [],
+        );
+        assert.equal(
+          await page.locator(".ProseMirror").textContent(),
+          "保留草稿",
+        );
+        assert.equal(
+          await foreground.evaluate(() => document.visibilityState),
+          "visible",
+        );
+      } finally {
+        await Promise.all(
+          context
+            .pages()
+            .filter((p) => p === front || p.url() === url)
+            .map((p) => p.close()),
+        );
+      }
+    },
+  );
+}

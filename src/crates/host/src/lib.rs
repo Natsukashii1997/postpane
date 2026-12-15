@@ -66,7 +66,7 @@ impl Backend {
             system.project(&mut value);
         }
         if let Some(desk) = app.try_state::<handoff::Desk>() {
-            value["handoffs"] = handoff::projection(app, &desk);
+            value["handoffs"] = handoff::projection(app, &desk, &value);
             fly_tosses(app, &desk);
         }
         value["relayLaunches"] = handoff::launch_projection(app);
@@ -150,7 +150,8 @@ impl Backend {
         let Some(desk) = app.try_state::<handoff::Desk>() else {
             return;
         };
-        let handoffs = handoff::projection(app, &desk);
+        let handoffs =
+            handoff::projection(app, &desk, self.snapshot.as_deref().unwrap_or(&Value::Null));
         fly_tosses(app, &desk);
         let launches = handoff::launch_projection(app);
         if let Some(snapshot) = &mut self.snapshot {

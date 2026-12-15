@@ -6201,3 +6201,103 @@ test("recovery 734: a refused copy can be made later, an unconfirmed one cannot"
     assert.equal(kit.reads().length, 1);
   }
 });
+
+test("missing view 734: a blank original cannot strand the verified copy on a later read", async () => {
+  const kit = await delayed734([done734], { parked: [150000] });
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  let ready = false;
+  const checked = [];
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reload") {
+      setImmediate(() =>
+        kit.listeners.message(
+          {
+            type: "page",
+            conversation: SHADOWED,
+            hidden: true,
+            streaming: false,
+          },
+          { tab: { id } },
+        ),
+      );
+      return true;
+    }
+    if (m.op === "reread") return { ok: true, loaded: false };
+    if (m.op === "rereadSame") {
+      checked.push(m);
+      return ready ? send(id, m) : { ok: false };
+    }
+    return send(id, m);
+  };
+  await kit.read();
+  assert.equal(checked.length, 1);
+  ready = true;
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(checked.length, 2);
+  assert.ok(
+    checked.every(
+      (m) => m.verifyOnly && m.promptId === P(1) && m.progress.id === M(1),
+    ),
+  );
+  assert.equal(kit.reads().length, 1);
+});
+
+test("missing view 734: second undrawn must not pause the host before verification", async () => {
+  // This clock otherwise expires the 150 s guard in one event loop tick,
+  // even before WebCrypto has returned the page proof.
+  const kit = await delayed734(
+    [{ outcome: "read", status: 200, written: false }, done734],
+    { parked: [150000] },
+  );
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reread")
+      return { ok: true, loaded: true, undrawn: true, promptId: P(1) };
+    if (m.op === "rereadSame" && m.verifyOnly)
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          reread: true,
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: M(1),
+          reply: "verified reply",
+        },
+      };
+    return send(id, m);
+  };
+  await kit.read();
+  await kit.read();
+  const events = kit.posted
+    .filter((m) => m.type === "reread" || m.type === "turn")
+    .map((m) => m.outcome || m.phase);
+  assert.deepEqual(events, ["undrawn", "complete"]);
+});
+
+test("missing view 734: a stalled ledger cannot swallow the page report", async () => {
+  const kit = await delayed734([done734]);
+  const send = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = (id, m) =>
+    m.op === "reread"
+      ? Promise.resolve({
+          ok: true,
+          loaded: true,
+          undrawn: true,
+          promptId: P(1),
+        })
+      : send(id, m);
+  const set = kit.chrome.storage.local.set;
+  kit.chrome.storage.local.set = (items) =>
+    "shadowLedger" in items ? new Promise(() => {}) : set(items);
+  await kit.read();
+  assert.deepEqual(
+    kit.posted.filter((m) => m.type === "reread").map((m) => m.outcome),
+    ["undrawn"],
+  );
+  assert.equal(kit.verify.length, 0);
+  assert.equal(kit.reads().length, 0);
+});

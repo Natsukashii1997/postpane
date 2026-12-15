@@ -599,6 +599,31 @@
           !seen?.markdown.trim() ||
           shape.some((x) => x !== "composer"))
       ) {
+        // A hidden document may have only the question, a blank answer
+        // shell, or no history. This can ask for a read-only copy, never
+        // attest to an answer. The last reply may predate the question.
+        const prompt = page.lastPromptId(document);
+        const answered = page.answered(document);
+        if (
+          command.verifyOnly &&
+          command.progress?.id &&
+          command.promptId &&
+          (prompt ? prompt === command.promptId : !seen) &&
+          (!answered ||
+            !seen?.messageId ||
+            seen.messageId === command.progress.id) &&
+          (!answered || !seen?.markdown.trim()) &&
+          !page.broke(document) &&
+          !page.streaming(document) &&
+          !way.leaving &&
+          !stopped &&
+          !way.going &&
+          (!way.touchedAt || Date.now() - way.touchedAt >= IN_USE) &&
+          !inUse()
+        ) {
+          reply({ ok: false, missingView: true, promptId: prompt });
+          return false;
+        }
         // Distinguish a stuck copy of the exact turn from a different
         // prompt or regeneration. This is never a receipt.
         if (

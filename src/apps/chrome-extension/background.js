@@ -903,20 +903,25 @@ async function reread(conversation, anew = false, scheduled = false) {
   if (!watched.has(conversation)) return;
   const wait = awaiting.get(conversation);
   const found = await readAgain(conversation, anew);
-  if (
-    wait &&
-    wait === awaiting.get(conversation) &&
-    wait.prompt === found.promptId &&
-    ["streaming", "undrawn", "stale", "waiting", "unloaded"].includes(
-      found.outcome,
-    )
-  )
-    followSignal(conversation, wait).catch(() => {});
-  post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
   const expected =
     wait && wait === awaiting.get(conversation) ? wait.prompt : null;
+  if (wait && !expected) return;
   const current = expected && (!found.promptId || expected === found.promptId);
-  shadowRead(
+  const missing = current && ["unloaded", "undrawn"].includes(found.outcome);
+  const verify =
+    current &&
+    !found.heldBy &&
+    (missing ||
+      (found.promptId &&
+        ["streaming", "stale", "waiting"].includes(found.outcome)));
+  const report = () =>
+    post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
+  // Two consecutive undrawn reports can pause the host. Give this
+  // scheduled verification its chance first, never post a stale failure
+  // over the verified turn. Other reads still report immediately.
+  if (!missing) report();
+  const follow = verify && wait.cue ? followSignal(conversation, wait) : null;
+  const reading = shadowRead(
     conversation,
     "reread",
     { pageOutcome: found.outcome },
@@ -925,6 +930,14 @@ async function reread(conversation, anew = false, scheduled = false) {
       ? expected
       : undefined,
   );
+  if (missing) {
+    // A storage write can hang even when the page and network have
+    // their own timeouts. Never make reporting depend on it forever.
+    await by(Date.now() + READ_BY + REACH_BY + 4 * ASK_BY, () =>
+      Promise.allSettled([follow, reading]),
+    );
+    if (awaiting.get(conversation) === wait) report();
+  } else follow?.catch(() => {});
 }
 
 /** What reading `conversation` again found (`outcome`) and how its tab
@@ -2623,7 +2636,12 @@ async function checkPage(conversation, wait, messageId, current) {
       onPage(msg, { tab: { id } });
       return true;
     }
-    if (proof?.stuck && proof.promptId === wait.prompt) return "stuck";
+    if (
+      (proof?.missingView === true &&
+        (!proof.promptId || proof.promptId === wait.prompt)) ||
+      (proof?.stuck && proof.promptId === wait.prompt)
+    )
+      return "stuck";
     return false;
   };
   let stuck;
@@ -2665,20 +2683,17 @@ async function checkPage(conversation, wait, messageId, current) {
 // Only retry the DOM, and only alongside the next ordinary rereads.
 // A fresh page may initially have an address but no visible history.
 async function followSignal(conversation, wait) {
-  if (!wait?.cue || wait.checking || !wait.cue.current() || wait.attempts >= 3)
-    return;
-  wait.checking = true;
+  if (wait?.checking) return wait.checking;
+  if (!wait?.cue || !wait.cue.current() || wait.attempts >= 3) return;
   wait.attempts++;
+  const { id, current } = wait.cue;
+  wait.checking = using(conversation, () =>
+    checkPage(conversation, wait, id, current),
+  );
   try {
-    const { id, current } = wait.cue;
-    if (
-      await using(conversation, () =>
-        checkPage(conversation, wait, id, current),
-      )
-    )
-      wait.cue = null;
+    if (await wait.checking) wait.cue = null;
   } finally {
-    wait.checking = false;
+    wait.checking = null;
   }
 }
 
