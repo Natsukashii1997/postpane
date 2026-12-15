@@ -96,9 +96,21 @@ const macJob = {
 test("only a recorded capacity failure with no Mac and no steps qualifies", async () => {
   const { unassigned } = await import("../scripts/ci-capacity.mjs");
   assert.equal(unassigned(macJob, capacity), true);
+  const arm = { ...macJob, labels: ["macos-latest"] };
+  const armNotice = [
+    capacity[0],
+    { ...capacity[1], message: capacity[1].message.replace("Intel", "arm64") },
+  ];
+  assert.equal(unassigned(arm, armNotice), true);
+  assert.equal(unassigned(arm, capacity), false);
+  assert.equal(unassigned(macJob, armNotice), false);
+  assert.equal(unassigned(arm, [...armNotice, capacity[1]]), false);
   assert.equal(
-    unassigned({ ...macJob, labels: ["macos-latest"] }, capacity),
-    true,
+    unassigned(arm, [
+      capacity[0],
+      { ...armNotice[1], message: armNotice[1].message + " unknown" },
+    ]),
+    false,
   );
   for (const change of [
     { runner_id: 71 },
@@ -127,12 +139,12 @@ const pr = {
   ...run,
   event: "pull_request",
   head_branch: "topic",
-  pull_requests: [{ number: 53 }],
+  pull_requests: [{ number: 53, base: { sha: "b".repeat(40) } }],
 };
 const current = {
   state: "open",
   head: { ref: "topic", sha: run.head_sha, repo: run.head_repository },
-  base: { ref: "main", repo: run.head_repository },
+  base: { ref: "main", sha: "b".repeat(40), repo: run.head_repository },
 };
 const jobList = { total_count: 2, jobs: [linux, macJob] };
 
@@ -199,6 +211,56 @@ test("one capacity retry is eligible for the latest main commit and the current 
     );
 });
 
+test("a PR needs the same known base SHA as the failed run", async () => {
+  const { mayRetry } = await import("../scripts/ci-capacity.mjs");
+  for (const sha of ["c".repeat(40), undefined, ""]) {
+    const pull = { ...current, base: { ...current.base, sha } };
+    assert.equal(await mayRetry(run.id, api({ first: pr, pull })), false);
+    const first = { ...pr, pull_requests: [{ number: 53, base: { sha } }] };
+    assert.equal(await mayRetry(run.id, api({ first })), false);
+  }
+});
+
+test("recheck the live ref after the last run lookup, no write if the target moved", async () => {
+  const { recover } = await import("../scripts/ci-capacity.mjs");
+  for (const [first, ref, changed] of [
+    [run, "git/ref/heads/main", { object: { sha: "d".repeat(40) } }],
+    [
+      pr,
+      "pulls/53",
+      { ...current, base: { ...current.base, sha: "d".repeat(40) } },
+    ],
+    [
+      pr,
+      "pulls/53",
+      { ...current, head: { ...current.head, sha: "e".repeat(40) } },
+    ],
+    [pr, "pulls/53", { ...current, state: "closed" }],
+  ]) {
+    const source = api({ first });
+    const refs = [];
+    let writes = 0;
+    const read = async (path) => {
+      if (path === "actions/runs/23" || path === ref) refs.push(path);
+      if (path === ref && refs.length > 2) return changed;
+      return source(path);
+    };
+    assert.equal(
+      await recover(
+        23,
+        read,
+        async () => {
+          writes++;
+        },
+        async () => {},
+      ),
+      false,
+    );
+    assert.equal(writes, 0);
+    assert.deepEqual(refs, ["actions/runs/23", ref, "actions/runs/23", ref]);
+  }
+});
+
 test("no retry on real failures, stale evidence, partial results or another retry in flight", async () => {
   const { mayRetry } = await import("../scripts/ci-capacity.mjs");
   for (const input of [
@@ -215,6 +277,14 @@ test("no retry on real failures, stale evidence, partial results or another retr
       },
     },
     { jobs: { ...jobList, jobs: [linux, { ...macJob, run_attempt: 2 }] } },
+    { first: pr, final: { ...pr, pull_requests: [] } },
+    {
+      first: pr,
+      final: {
+        ...pr,
+        pull_requests: [{ number: 53, base: { sha: "f".repeat(40) } }],
+      },
+    },
     { final: { ...run, run_attempt: 2 } },
     { final: { ...run, status: "queued" } },
   ])

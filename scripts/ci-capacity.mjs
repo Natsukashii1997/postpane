@@ -1,30 +1,41 @@
 // GitHub 有时把整次运行记为 failure，没分到机器的 job 却记为 cancelled。
 // 两条官方说明缺一则保留原结果。这里不从测试输出或 PR 正文判定原因。
 export function unassigned(job, annotations) {
+  if (!Array.isArray(annotations)) return false;
+  const notices = annotations.filter(
+    (a) =>
+      a?.annotation_level === "notice" &&
+      a.message?.startsWith(
+        "Due to capacity constraints, jobs targeting macOS ",
+      ),
+  );
+  const label = job.labels?.[0];
+  const arch =
+    label === "macos-latest"
+      ? "arm64"
+      : label === "macos-15-intel"
+        ? "Intel"
+        : null;
   return (
     job.name === "check" &&
     job.status === "completed" &&
     job.conclusion === "cancelled" &&
-    job.labels?.length === 1 &&
-    ["macos-latest", "macos-15-intel"].includes(job.labels[0]) &&
+    Array.isArray(job.labels) &&
+    job.labels.length === 1 &&
+    arch !== null &&
     job.runner_id === 0 &&
     job.runner_name === "" &&
     Array.isArray(job.steps) &&
     job.steps.length === 0 &&
-    Array.isArray(annotations) &&
     annotations.some(
       (a) =>
-        a.annotation_level === "failure" &&
+        a?.annotation_level === "failure" &&
         a.message ===
           "The job was not acquired by Runner of type hosted even after multiple attempts",
     ) &&
-    annotations.some(
-      (a) =>
-        a.annotation_level === "notice" &&
-        a.message.startsWith(
-          "Due to capacity constraints, jobs targeting macOS ",
-        ),
-    )
+    notices.length === 1 &&
+    notices[0].message ===
+      `Due to capacity constraints, jobs targeting macOS ${arch} runners may experience longer queue times.`
   );
 }
 
@@ -49,13 +60,19 @@ async function isCurrent(run, read) {
   }
   if (run.event !== "pull_request" || run.pull_requests?.length !== 1)
     return false;
-  const number = run.pull_requests[0].number;
-  if (!Number.isSafeInteger(number) || number < 1) return false;
+  const { number, base } = run.pull_requests[0];
+  if (
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    !/^[a-f0-9]{40}$/.test(base?.sha)
+  )
+    return false;
   const pr = await read(`pulls/${number}`);
   return (
     pr.state === "open" &&
     pr.base?.repo?.full_name === repository &&
     pr.base.ref === "main" &&
+    pr.base.sha === base.sha &&
     pr.head?.repo?.full_name === repository &&
     pr.head.ref === run.head_branch &&
     pr.head.sha === run.head_sha
@@ -98,7 +115,19 @@ export async function mayRetry(id, read) {
     return false;
   if (!(await isCurrent(run, read))) return false;
   const latest = await read(path);
-  return initialFailure(latest, id) && latest.head_sha === run.head_sha;
+  // Compare with the original target (including the original PR base)
+  // again as the last read before requesting a rerun.
+  return (
+    initialFailure(latest, id) &&
+    latest.head_sha === run.head_sha &&
+    latest.event === run.event &&
+    latest.head_branch === run.head_branch &&
+    (run.event !== "pull_request" ||
+      (latest.pull_requests?.length === 1 &&
+        latest.pull_requests[0]?.number === run.pull_requests[0].number &&
+        latest.pull_requests[0].base?.sha === run.pull_requests[0].base.sha)) &&
+    (await isCurrent(run, read))
+  );
 }
 
 // 整次重跑，Linux 和 Mac 都从头执行。写请求超时也只回读，不再发第二次。
