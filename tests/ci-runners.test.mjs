@@ -21,7 +21,10 @@ test("Linux checks early, check still requires the complete macOS suite", () => 
   ]) {
     assert.ok(early.includes(`- run: ${command}\n`), command);
   }
-  assert.match(mac, /needs: preflight\s+if: \$\{\{ always\(\) \}\}/);
+  assert.match(
+    mac,
+    /needs: preflight\s+if: \$\{\{ !cancelled\(\) \|\| needs\.preflight\.result == 'cancelled' \}\}/,
+  );
   assert.match(mac, /needs\.preflight\.result != 'success' && 'ubuntu-latest'/);
   assert.match(
     mac,

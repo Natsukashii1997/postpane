@@ -36,8 +36,9 @@ jobs:
       - run: pnpm run test:host
 
   check:
+    # 预检被取消也要留下明确失败。预检通过后，旧版本跑着的 Mac 则应响应取消。
     needs: preflight
-    if: ${{ always() }}
+    if: ${{ !cancelled() || needs.preflight.result == 'cancelled' }}
     # 预检没过也要明确报错，不能让必需的 check 被跳过。ARM 容量紧张，先选 Intel。
     runs-on: ${{ needs.preflight.result != 'success' && 'ubuntu-latest' || (github.run_attempt == '1' && 'macos-15-intel' || 'macos-latest') }}
     timeout-minutes: 90

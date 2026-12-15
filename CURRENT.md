@@ -6,7 +6,7 @@
 
 - 时间：开工 `2026-12-16 01:31`。主干运行 49592772587 连续三次没分到 Mac，三次均无步骤执行。
 - 主线：✅ Linux 预检和 Mac 选型、✅ 容量判定与有界恢复，▶ 全量检查与审查，⏳ 合并后主干实跑。
-- 改了哪些文件：`.github/workflows/ci.yml` 增加预检，保留原 Mac 检查，首次用标准 Intel Mac，重跑用标准 ARM Mac。`ci-recovery.yml` 只运行主干的 `scripts/ci-capacity.mjs`，仅对仍有效的首次容量失败请求重跑一次。`tests/ci-runners.test.mjs` 覆盖失败边界与回读。
+- 改了哪些文件：`.github/workflows/ci.yml` 增加预检，保留原 Mac 检查，允许新提交取消过期的 Mac 作业，首次用标准 Intel Mac，重跑用标准 ARM Mac。`ci-recovery.yml` 只运行主干的 `scripts/ci-capacity.mjs`，仅对仍有效的首次容量失败请求重跑一次。`tests/ci-runners.test.mjs` 覆盖失败边界与回读。
 - 测试：`node --test tests/ci-runners.test.mjs` 原样结果 `ℹ pass 9` / `ℹ fail 0`。隔离 Chromium 的故障与相邻场景 `ℹ pass 5` / `ℹ fail 0`。全量与远端检查以本次 PR 的最终记录为准。
 - 首次 PR 检查 49605898367 分到 Intel Mac 后暴露插件测试问题。补测复现上一用例的标签页残留，`chromium.test.mjs` 每例结束收起临时浏览器中本例的标签，忙页测试看到忙碌信号再发送。`package.json` 调用 `scripts/test-extension.mjs`，先独占执行 Chromium 真插件测试，其余文件再并行，文件范围、原断言、600 秒总上限均保留。对照：完全串行 534 秒通过，直接两路 297 秒有 1 项失败，分组 158 + 178 秒通过（56 + 346 项，0 跳过）。
 - 验证：本机逐项跑过预检命令，回放三次真实未分配记录，三次都命中容量判据。重跑写入与回读用替身，未对历史运行发请求。
