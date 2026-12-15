@@ -6128,3 +6128,59 @@ test("recovery 734: a provisional reply cancels in-flight work and never resets 
   assert.deepEqual(kit.verify, []);
   assert.equal(kit.reads().length, 20); // first + 18 follow-ups + one complete
 });
+
+test("recovery 734: a worker never retries a legacy receipt without a turn", async () => {
+  const submits = [];
+  const result = await sending([], {
+    rig(chrome) {
+      const original = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = async (id, m) => {
+        if (m.op !== "submit") return original(id, m);
+        submits.push(m);
+        return unsent("no-composer", false);
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(submits.length, 1);
+});
+
+test("recovery 734: a refused copy can be made later, an unconfirmed one cannot", async () => {
+  for (const mode of ["refused", "unconfirmed"]) {
+    const kit = await delayed734([done734]);
+    kit.tabs[0].active = false;
+    const api = kit.chrome.tabs;
+    const send = api.sendMessage,
+      create = api.create;
+    let made = 0;
+    api.sendMessage = async (id, m) => {
+      if (m.op === "rereadSame" && id === 2)
+        return { stuck: true, promptId: P(1) };
+      return send(id, m);
+    };
+    api.create = async (options) => {
+      if (++made === 1) {
+        if (mode === "unconfirmed") return new Promise(() => {});
+        throw new Error("tab creation refused");
+      }
+      const tab = await create(options);
+      kit.listeners.message(
+        {
+          type: "page",
+          conversation: SHADOWED,
+          hidden: true,
+          streaming: false,
+        },
+        { tab },
+      );
+      return tab;
+    };
+    await kit.read();
+    assert.equal(made, 1);
+    await kit.read();
+    await kit.read();
+    assert.equal(made, mode === "refused" ? 2 : 1);
+    assert.equal(kit.verify.length, mode === "refused" ? 1 : 0);
+    assert.equal(kit.reads().length, 1);
+  }
+});

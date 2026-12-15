@@ -1668,3 +1668,149 @@ for (const project of [undefined, "https://chatgpt.com/g/g-p-check/project"]) {
     },
   );
 }
+
+// The remote changes are not local trusted input. Hold the reply from
+// the real content script across the gap, without faking its first result.
+for (const [i, change] of [
+  "waiting",
+  "prompt",
+  "answer",
+  "pulse",
+  "unknown",
+  "unchanged",
+].entries()) {
+  test(
+    "recovery 734: preserve the first turn across retries - " + change,
+    async () => {
+      const { page, tabId, id } = await open(810 + i);
+      try {
+        await page.evaluate((change) => {
+          const prompt = document.querySelector(
+            '[data-chatgpt-search-unit-key$=":2:user"]',
+          );
+          if (change !== "unknown")
+            prompt.dataset.chatgptSearchMessageIds = "p2";
+          const box = document.querySelector(".ProseMirror");
+          window.clicks = 0;
+          document
+            .querySelector("#slot")
+            .addEventListener("click", () => window.clicks++, true);
+          if (change === "waiting") {
+            box.remove();
+            window.restore = () => {
+              prompt.dataset.chatgptSearchMessageIds = "remote";
+              document.querySelector("form").prepend(box);
+            };
+          } else {
+            box.addEventListener(
+              "focus",
+              () => {
+                const next = box.cloneNode(true);
+                box.replaceWith(next);
+                next.addEventListener("paste", (e) => {
+                  e.preventDefault();
+                  next.textContent = e.clipboardData.getData("text/plain");
+                  document.getElementById("slot").disabled = false;
+                });
+              },
+              { once: true },
+            );
+          }
+        }, change);
+        if (change === "waiting") {
+          await worker.evaluate(
+            async ({ tabId, id }) => {
+              globalThis.pending734 = submit(
+                tabId,
+                "pending",
+                Date.now() + 9000,
+                id,
+              );
+              // A second message to this document lands after the first handler
+              // has started and before the composer exists.
+              await chrome.tabs.sendMessage(tabId, { op: "alive" });
+            },
+            { tabId, id },
+          );
+          await page.evaluate(() => window.restore());
+        } else {
+          await worker.evaluate(
+            async ({ tabId, id }) => {
+              const post = chrome.tabs.sendMessage;
+              let release, ready;
+              const seen = new Promise((r) => (ready = r)),
+                gate = new Promise((r) => (release = r));
+              const calls = [];
+              chrome.tabs.sendMessage = async (...args) => {
+                const res = await post.apply(chrome.tabs, args);
+                if (args[1].op === "submit") {
+                  calls.push({
+                    pressed: res.pressed,
+                    base: res.retryTurn,
+                    received: args[1].retryTurn,
+                  });
+                  if (calls.length === 1) {
+                    ready();
+                    await gate;
+                  }
+                }
+                return res;
+              };
+              const pending = submit(tabId, "pending", Date.now() + 9000, id);
+              globalThis.finish734 = async () => {
+                release();
+                try {
+                  return { result: await pending, calls };
+                } finally {
+                  chrome.tabs.sendMessage = post;
+                }
+              };
+              await seen;
+            },
+            { tabId, id },
+          );
+          await page.evaluate((change) => {
+            if (change === "prompt")
+              document.querySelector(
+                '[data-chatgpt-search-unit-key$=":2:user"]',
+              ).dataset.chatgptSearchMessageIds = "remote";
+            if (change === "answer")
+              document.querySelector(
+                '[data-chatgpt-search-unit-key$=":3:assistant"]',
+              ).dataset.chatgptSearchMessageIds = "other";
+            if (change === "pulse") {
+              const button = document.getElementById("slot");
+              button.type = "button";
+              button.setAttribute("aria-label", "停止");
+              button.setAttribute("aria-label", "发送");
+              button.type = "submit";
+            }
+          }, change);
+        }
+        const { result, calls } = await worker.evaluate(
+          async (wait) => (wait ? { result: await pending734 } : finish734()),
+          change === "waiting",
+        );
+        const sent = change === "unchanged";
+        assert.equal(await page.evaluate(() => window.clicks), sent ? 1 : 0);
+        assert.equal(result.ok, sent);
+        if (!sent)
+          assert.equal(await page.locator(".ProseMirror").textContent(), "");
+        if (change === "unknown") assert.equal(calls.length, 1);
+        if (sent) {
+          assert.equal(calls.length, 2);
+          assert.equal(calls[0].pressed, false);
+          assert.equal(calls[0].base.prompt, "p2");
+          assert.equal(calls[0].base.answer, "m2");
+          assert.deepEqual(calls[1].received, calls[0].base);
+        }
+      } finally {
+        await worker.evaluate(() => {
+          delete globalThis.pending734;
+          delete globalThis.finish734;
+        });
+        await page.close();
+      }
+    },
+  );
+}
