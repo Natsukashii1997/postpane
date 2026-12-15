@@ -1333,3 +1333,54 @@ test("relay recovery: a trusted press before the first message owns the composer
     await page.close();
   }
 });
+
+test("recovery 734: a hidden tab still writing can recover the whole answer without touching its draft", async () => {
+  const { page, id, url, tabId } = await cutPage(734);
+  const before = loads.get(url);
+  await page.evaluate(() => {
+    document.querySelector(".ProseMirror").textContent = "保留这一段";
+    const button = document.getElementById("slot");
+    button.type = "button";
+    button.setAttribute("aria-label", "停止");
+  });
+  const front = await context.newPage();
+  await front.bringToFront();
+  const activeTab = () =>
+    worker.evaluate(async () =>
+      (await chrome.tabs.query({ active: true })).map((t) => t.id),
+    );
+  const previous = await activeTab();
+  assert.ok(!previous.includes(tabId));
+  const verify = (messageId) =>
+    worker.evaluate(
+      async ([id, mid]) => {
+        await checkPage(id, { prompt: "p8" }, mid, () => true);
+      },
+      [id, messageId],
+    );
+  try {
+    await verify("another-turn");
+    assert.equal(loads.get(url), before);
+    await verify("m9");
+    assert.equal(loads.get(url), before + 1);
+    const completed = (await heardOf(id, "turn")).filter(
+      (m) => m.phase === "complete",
+    );
+    assert.deepEqual(
+      completed.map((m) => [m.messageId, m.reply, m.promptId]),
+      [["m9", "写到一半，写完了", "p8"]],
+    );
+    assert.equal(
+      await page.locator(".ProseMirror").textContent(),
+      "保留这一段",
+    );
+    assert.deepEqual(await activeTab(), previous);
+  } finally {
+    await Promise.all(
+      context
+        .pages()
+        .filter((p) => p === front || p.url() === url)
+        .map((p) => p.close()),
+    );
+  }
+});
