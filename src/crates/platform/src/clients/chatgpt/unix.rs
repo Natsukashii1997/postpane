@@ -33,7 +33,7 @@ pub(super) struct Server {
     owned: (u64, u64),
     running: Arc<AtomicBool>,
     wake: UnixStream,
-    _lock: File,
+    _lock: crate::os::HeldLock,
 }
 impl Server {
     pub(super) fn start(data: &Path, shared: Arc<Shared>) -> Result<Self, String> {
@@ -48,7 +48,7 @@ impl Server {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path.with_extension("lock"))
             .map_err(|_| "ChatGPT channel lock unavailable")?;
-        lock.try_lock()
+        let lock = crate::os::HeldLock::take(lock)
             .map_err(|_| "Another application owns the ChatGPT channel")?;
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if !metadata.file_type().is_socket() {
