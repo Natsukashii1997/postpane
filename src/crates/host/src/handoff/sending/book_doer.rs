@@ -2,7 +2,82 @@
 //! says Codex. Texts name the doer as Claude; `by_doer` gives a Codex
 //! one's as Codex. Moved out of book.rs (then handoffs.rs) for the 300-line ratchet.
 
-use super::Book;
+use super::{Book, Handoff, StepKind};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Origin {
+    turn: String,
+    ask: usize,
+    tag: Option<String>,
+}
+
+impl Book {
+    /// Recorded before the send, but usable only for the corresponding booked
+    /// Ask. A repeat never takes ownership. Format repairs keep the same Ask.
+    pub fn bind_origin(&mut self, id: &str, turn: Option<&str>, request: Option<&str>) {
+        let Some(h) = self.get_mut(id) else { return };
+        h.gate.origin = turn
+            .filter(|_| h.doer.as_deref() == Some("codex") && !h.thinking())
+            .map(|turn| Origin {
+                turn: turn.into(),
+                ask: h.steps.iter().filter(|s| s.kind == StepKind::Ask).count() + 1,
+                tag: request.map(|r| super::tagged(r, "")),
+            });
+    }
+}
+impl Handoff {
+    pub fn receive_ask(&self, thread: &str, turn: &str) -> Option<usize> {
+        let origin = self.gate.origin.as_ref()?;
+        (self.live()
+            && !self.back_unknown()
+            && self.doer.as_deref() == Some("codex")
+            && self.claude_session == thread
+            && origin.turn == turn
+            && matches!(
+                self.phase,
+                super::Phase::Sending
+                    | super::Phase::Delivered
+                    | super::Phase::Working
+                    | super::Phase::Replied
+            ))
+        .then_some(origin.ask)
+    }
+    pub fn reply_origin(&self, thread: &str, prompt: &str) -> Option<&str> {
+        let origin = self.gate.origin.as_ref()?;
+        if self.doer.as_deref() != Some("codex")
+            || self.claude_session != thread
+            || !self.live()
+            || self.unsure()
+            || self.back_unknown()
+            || self.prompt_for(StepKind::Back) != prompt
+        {
+            return None;
+        }
+        let mut asks = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == StepKind::Ask);
+        let (at, ask) = asks.next_back()?;
+        if asks.count() + 1 != origin.ask
+            || origin.tag.as_deref().is_some_and(|tag| {
+                !ask.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with(tag))
+            })
+        {
+            return None;
+        }
+        let last = self.steps[at + 1..].iter().rev().find(|s| {
+            matches!(
+                s.kind,
+                StepKind::Format | StepKind::Reply | StepKind::Back | StepKind::Again
+            )
+        })?;
+        (last.kind == StepKind::Reply).then_some(origin.turn.as_str())
+    }
+}
+
 use agent_hud_runtime::claude_plugin::Opener;
 use agent_hud_runtime::codex::{data_directory, turns};
 

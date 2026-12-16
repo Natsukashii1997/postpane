@@ -28,6 +28,7 @@ pub(super) fn deliver(
     request: &SendRequest,
     timeout: Duration,
     queue: Option<&QueueRoute>,
+    current: &dyn Fn() -> bool,
 ) -> Result<Receipt> {
     let thread = target
         .thread_id
@@ -37,15 +38,35 @@ pub(super) fn deliver(
         return Err(Failure::InvalidInput("Codex thread identity".into()));
     }
     if request.operation == Operation::Enqueue {
-        return enqueue(data, target, request, thread, timeout, queue);
+        return enqueue(data, target, request, thread, timeout, queue, current);
     }
     // Only a proven absence before mutation permits another route. A timeout,
     // malformed owner reply, or uncertain acceptance must never fall through.
     if let Some(receipt) = desktop(data, target, request, thread, timeout)? {
         return Ok(receipt);
     }
-    tui::cli(data, target, request, thread, timeout)
+    tui::cli(data, target, request, thread, timeout, None)
 }
+
+/// Desktop v1 only checks a snapshot before sending. The native TUI's
+/// turn/steer is conditional on expectedTurnId at the receiver itself.
+pub(super) fn steer_reply(
+    data: &Path,
+    target: &SessionTarget,
+    request: &SendRequest,
+    timeout: Duration,
+    current: &dyn Fn() -> bool,
+) -> Result<Receipt> {
+    let thread = target.thread_id.as_deref().unwrap_or_default();
+    if !valid_uuid(thread)
+        || request.operation != Operation::Steer
+        || !request.expected_turn_id.as_deref().is_some_and(valid_name)
+    {
+        return Err(Failure::InvalidInput("Codex review target".into()));
+    }
+    tui::cli(data, target, request, thread, timeout, Some(current))
+}
+
 /// Codex's queue takes the input without loading the thread: whichever app
 /// has the thread open sends it as a new turn once the thread is idle, after
 /// a turn in progress. It goes through the shared daemon when one runs, else
@@ -58,6 +79,7 @@ fn enqueue(
     thread: &str,
     timeout: Duration,
     queue: Option<&QueueRoute>,
+    current: &dyn Fn() -> bool,
 ) -> Result<Receipt> {
     let params = json!({"threadId":thread,"clientUserMessageId":format!("agent-hud:{}", request.request_id),"input":[{"type":"text","text":request.text,"text_elements":[]}]});
     let accepted = |value: Value| {
@@ -72,6 +94,7 @@ fn enqueue(
         timeout,
     ) {
         Ok(mut daemon) => {
+            require_current(current)?;
             let value = daemon.request("thread/queue/add", params, true)?;
             accepted(value)?;
         }
@@ -79,6 +102,7 @@ fn enqueue(
             let route = queue.unwrap();
             let mut server =
                 process::StdioServer::open(&route.executable, data, &route.environment, timeout)?;
+            require_current(current)?;
             let value = server.mutation("thread/queue/add", params)?;
             server.end();
             accepted(value)?;
@@ -185,7 +209,7 @@ pub(crate) fn queue_created(
 ) -> Result<()> {
     match enqueue_created(data, thread, text, message_id, timeout) {
         Err(Failure::Unavailable(_)) => {
-            super::enqueue_stdio(route, data, thread, text, message_id, timeout)
+            super::enqueue_stdio(route, data, thread, text, message_id, timeout, &|| true)
         }
         result => result,
     }

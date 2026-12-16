@@ -43,6 +43,17 @@ impl LocalClients {
         Ok(())
     }
     pub fn send_at(&self, request: SendRequest, now: SystemTime) -> Result<Receipt> {
+        self.submit(request, now, None, || None, None)
+    }
+
+    pub(super) fn submit(
+        &self,
+        request: SendRequest,
+        now: SystemTime,
+        origin: Option<&str>,
+        offer: impl FnOnce() -> Option<bool>,
+        guard: Option<&dyn Fn() -> bool>,
+    ) -> Result<Receipt> {
         validate(&request)?;
         let gate = self.gate(request.provider, &request.session_id);
         let _guard = gate
@@ -69,6 +80,9 @@ impl LocalClients {
             }
         }
         let target = self.target_of(&request)?;
+        if guard.is_some() && target.thread_id.as_ref() != Some(&request.session_id) {
+            return Err(Failure::InvalidInput("Codex review thread".into()));
+        }
         self.check_client(&request, now)?;
         let mut receipt = Receipt {
             provider: request.provider,
@@ -88,6 +102,8 @@ impl LocalClients {
             fingerprint,
             receipt: receipt.clone(),
         };
+        let current = guard.unwrap_or(&|| true);
+        codex::require_current(current)?;
         write_attempt(&file, &attempt, true)?;
         {
             let mut stop = self
@@ -109,10 +125,37 @@ impl LocalClients {
                     receipt.reason = None;
                     receipt.clone()
                 }),
-            Provider::Codex => {
-                self.codex
-                    .deliver(&self.paths.codex_data, &target, &request, self.timeout)
-            }
+            Provider::Codex => codex::require_current(current).and_then(|()| match origin {
+                Some(turn) => match offer() {
+                    Some(true) => {
+                        receipt.turn_id = Some(turn.to_owned());
+                        receipt.owner_client_id = Some("relay_receive".into());
+                        receipt.state = DeliveryState::Steered;
+                        receipt.reason = None;
+                        Ok(receipt.clone())
+                    }
+                    Some(false) => Err(Failure::AcceptanceUncertain),
+                    None => codex::deliver_reply(
+                        self.codex.as_ref(),
+                        &self.paths.codex_data,
+                        &target,
+                        &request,
+                        turn,
+                        self.timeout,
+                        current,
+                    ),
+                },
+                None if guard.is_some() => self.codex.send_current_reply(
+                    &self.paths.codex_data,
+                    &target,
+                    &request,
+                    self.timeout,
+                    current,
+                ),
+                None => self
+                    .codex
+                    .deliver(&self.paths.codex_data, &target, &request, self.timeout),
+            }),
             Provider::Antigravity => self.antigravity.deliver(&target, &request, self.timeout),
             Provider::DeepSeek => self
                 .deepseek()

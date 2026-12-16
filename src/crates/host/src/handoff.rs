@@ -21,6 +21,8 @@ pub(crate) struct Rule {
     pub(crate) extra: Option<String>,
     /// The client doing the work when it is not Claude Code: `codex` (#280).
     pub(crate) doer: Option<String>,
+    /// Codex's own call metadata, never a tool argument or a later active turn.
+    pub(crate) origin: Option<String>,
     /// The review chain it goes on with, when named (#347).
     pub(crate) chain: Option<String>,
     /// The commit under review, when named; else the brief's (#347).
@@ -55,7 +57,16 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+#[path = "handoff/back/desk_post.rs"]
+mod post;
+use post::{Posted, Route};
+#[path = "handoff/back/desk_receive.rs"]
+mod receive;
+#[path = "handoff/back/desk_tracking.rs"]
+mod tracking;
 pub(crate) use gate::read_ref;
+#[path = "handoff/sending/desk_codex.rs"]
+mod codex_out;
 #[path = "handoff/gate/desk_guard.rs"]
 mod guard;
 #[path = "handoff/back/desk_held.rs"]
@@ -97,7 +108,8 @@ const CODEX: &str = "codex";
 pub(crate) const RELAY_METHOD: &str = "relay_to_chatgpt";
 /// The handoff tools on the local tools channel: handing work over, and
 /// listing and ending handoffs (#439).
-pub(crate) const RELAY_METHODS: [&str; 3] = [RELAY_METHOD, "relay_list", "relay_end"];
+pub(crate) const RELAY_METHODS: [&str; 4] =
+    [RELAY_METHOD, "relay_list", "relay_end", "relay_receive"];
 /// The longest text sent either way: Chrome refuses a message to an
 /// extension above 1 MB, and a refused one drops its connection.
 const TEXT_LIMIT: usize = 768 * 1024;
@@ -163,6 +175,15 @@ pub(crate) trait Lines {
     /// Leaves words for a Claude Code session running now, under `id` (#257):
     /// words left under it before are `Unsent::Again`.
     fn reply(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent>;
+    /// Only a formal answer can follow its original caller into a running turn.
+    fn formal(&self, h: &Handoff, id: &str, text: &str, route: Route) -> Result<Posted, Unsent> {
+        if route == Route::Queue {
+            self.queue(CODEX, &h.claude_session, id, text)?;
+        } else {
+            self.reply(CODEX, &h.claude_session, id, text)?;
+        }
+        Ok(Posted::Confirmed(Delivery::Waiting))
+    }
     /// Leaves words for a Claude Code session and says which, to follow
     /// them (`left`).
     fn leave(&self, session: &str, text: &str) -> Result<String, String>;
@@ -323,6 +344,8 @@ pub(crate) struct Desk {
     /// How long the machine had slept, and whether the extension was
     /// connected, as `reread` last looked (#669); None: not since the start.
     passed: Mutex<Option<(i64, bool)>>,
+    inbox: receive::Inbox,
+    older_receipts_at: Mutex<Option<i64>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
@@ -407,6 +430,8 @@ impl Desk {
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
             passed: Mutex::new(None),
+            inbox: Default::default(),
+            older_receipts_at: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -874,6 +899,7 @@ impl Desk {
             // Which round it is, and the chain's newest problem ledger (#347).
             let carry = self.carry(book, &handoff.id);
             book.extend_brief(&handoff.id, &carry);
+            book.bind_origin(&handoff.id, rule.origin.as_deref(), None);
             book.get(&handoff.id).cloned().unwrap_or(handoff)
         });
         Ok(Started::Opening {
@@ -983,7 +1009,7 @@ impl Desk {
         // cannot let an answer pass (L3 P1-10): not kept, not sent; nor
         // when the handoff ended meanwhile (round 5 P1-18).
         let kept = self.change_kept(|book| {
-            book.ask_pending(
+            let kept = book.ask_pending(
                 &handoff.id,
                 book::Pending {
                     request: request.clone(),
@@ -993,7 +1019,11 @@ impl Desk {
                     words: Some(sent.to_owned()),
                     ..Default::default()
                 },
-            )
+            );
+            if kept {
+                book.bind_origin(&handoff.id, rule.origin.as_deref(), Some(&request));
+            }
+            kept
         })?;
         if !kept {
             return Err(guard::moved_meanwhile());
@@ -1259,71 +1289,6 @@ impl Desk {
             .any(|h| h.next().is_some() || h.held_answer());
         waiting && self.drive(lines, now)
     }
-    /// Follows the newest words back to Claude in each handoff shown, as its
-    /// session's plugin has them (#257): taken and started are kept on their
-    /// step; words it gave up — refused, expired, cancelled — leave the
-    /// handoff to the person at once, saying why. Whether anything changed.
-    pub(crate) fn track(&self, lines: &dyn Lines, now: i64) -> bool {
-        let pending = self
-            .lock()
-            .list
-            .iter()
-            .filter(|h| h.live() || now - h.updated_at < FAILED_SHOWN_MS)
-            .filter_map(|h| {
-                let step = h
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|step| matches!(step.kind, StepKind::Back | StepKind::Again))?;
-                let delivery = step
-                    .delivery
-                    .filter(|d| matches!(d, Delivery::Waiting | Delivery::Taken))?;
-                Some((
-                    h.id.clone(),
-                    (
-                        h.doer.clone().unwrap_or_else(|| CLAUDE.into()),
-                        h.claude_session.clone(),
-                    ),
-                    (step.prompt.clone()?, step.text.clone().unwrap_or_default()),
-                    delivery,
-                ))
-            })
-            .collect::<Vec<_>>();
-        let mut changed = false;
-        for (id, (doer, session), (prompt, words), was) in pending {
-            let Some((state, reason)) = lines.left(&doer, &session, &prompt, &words) else {
-                continue;
-            };
-            let delivery = match state.as_str() {
-                "taken" => Delivery::Taken,
-                "started" => Delivery::Started,
-                "refused" => Delivery::Refused,
-                "expired" => Delivery::Expired,
-                "cancelled" => Delivery::Cancelled,
-                _ => continue,
-            };
-            if delivery == was {
-                continue;
-            }
-            // Given up after the handoff ended (an end's answer queued,
-            // #316): the card says the session never had it.
-            let ended = !self.lock().get(&id).is_some_and(Handoff::live);
-            let reason = if ended {
-                end_undelivered(&state)
-            } else {
-                undelivered(&state, reason.as_deref())
-            };
-            let reason = by_doer(&reason, Some(&doer));
-            changed |= self.change(|book| {
-                if delivery.gave_up() {
-                    book.undelivered(&id, &prompt, delivery, &reason, now)
-                } else {
-                    book.delivery(&id, &prompt, delivery, now)
-                }
-            });
-        }
-        changed
-    }
     /// Sends the answer back to Claude for `next`, then ends or stops the
     /// handoff as `next` says — only once it reached Claude or its queue,
     /// or, for an end, once it could not (#316): the card says which.
@@ -1398,6 +1363,20 @@ impl Desk {
             }
             _ => book.stop(id, &named(back_failed()), true, now),
         };
+        if doer == CODEX {
+            return match self.post_codex(lines, &handoff, &text, true, true) {
+                Ok(result) => self
+                    .finish_codex(&handoff, &text, true, now, result, then)
+                    .unwrap_or(false),
+                Err(error) => self.change(|book| {
+                    if !book.get(id).is_some_and(|h| h.same_back(&handoff)) {
+                        return false;
+                    }
+                    book.trouble(id, &retry_failed(&error), now);
+                    give_up(book)
+                }),
+            };
+        }
         // The step's own id (#257): tried again, or triggered again, it
         // leaves no second copy; words left under it before went already.
         let prompt = handoff.prompt_for(StepKind::Back);
@@ -1825,6 +1804,10 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
     let rule = Rule {
         risk: params["risk"].as_str().map(str::to_owned),
         extra: params["extra"].as_str().map(str::to_owned),
+        origin: caller["turnId"]
+            .as_str()
+            .filter(|turn| doer.as_deref() == Some(CODEX) && uuid::Uuid::parse_str(turn).is_ok())
+            .map(str::to_owned),
         doer,
         chain: params["chain"].as_str().map(str::to_owned),
         head: params["head"].as_str().map(str::to_owned),
@@ -1883,7 +1866,15 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         )
     });
     let message = super::chatgpt::noted(answer["message"].as_str().unwrap_or(""), note);
-    answer["message"] = json!(message);
+    let receive = answer["handoffId"]
+        .as_str()
+        .and_then(|id| app.try_state::<Desk>()?.receive_args(id, caller));
+    if let Some(args) = receive {
+        answer["receive"] = args;
+        answer["message"]=json!(format!("{message} 等回信时请在当前轮立刻用 receive 里的 handoffId 和 ask 调用 relay_receive。返回 waiting 就继续收信，不要重发。"));
+    } else {
+        answer["message"] = json!(message);
+    }
     Ok(answer)
 }
 
@@ -1896,7 +1887,12 @@ pub(crate) fn relay_tool(
     match method {
         "relay_list" => end::relay_list(app),
         "relay_end" => end::relay_end(app, params),
-        _ => relay(app, params),
+        "relay_receive" => Ok(app
+            .try_state::<Desk>()
+            .ok_or_else(demo)?
+            .receive(params, std::time::Duration::from_secs(24))),
+        RELAY_METHOD => relay(app, params),
+        _ => Err("Unknown handoff tool".into()),
     }
 }
 

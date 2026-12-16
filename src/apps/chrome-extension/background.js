@@ -1219,12 +1219,29 @@ async function find(conversation, request, after) {
  * conversation, by `until`. A page that would not, or says nothing (gone
  * as it loads, or hung), is waited for as one loading. */
 async function loadIdle(tabId, conversation, until, held = {}) {
+  const own = await ownWords(conversation);
+  // resync restores the tab list, not the identity of its current document.
+  // Ask Chrome, then address that precise document even across navigation.
+  const frames = await by(Math.min(until, Date.now() + ALIVE_BY), () =>
+    chrome.scripting.executeScript({
+      target: { tabId },
+      func: function identifyDocument() {},
+    }),
+  );
+  const documentId = frames?.[0]?.documentId;
+  if (!documentId) {
+    held.why = "silent";
+    return false;
+  }
   const listed = pages.get(tabId);
   const previous = reports.get(tabId);
   pages.delete(tabId);
-  const own = await ownWords(conversation);
   const said = await by(until, () =>
-    chrome.tabs.sendMessage(tabId, { op: "reload", conversation, own }),
+    chrome.tabs.sendMessage(
+      tabId,
+      { op: "reload", conversation, own },
+      { documentId },
+    ),
   );
   // Not loaded again, and why (#702); a page from before that says only no.
   if (said === false || said?.reload === false) {
@@ -1233,7 +1250,13 @@ async function loadIdle(tabId, conversation, until, held = {}) {
     if (listed && !pages.has(tabId)) pages.set(tabId, listed);
     return false;
   }
-  const page = await afterReload(tabId, conversation, until, previous);
+  const page = await afterReload(
+    tabId,
+    conversation,
+    until,
+    previous,
+    documentId,
+  );
   const back = !!page && Date.now() < until;
   // `by` gives null for no word in time (#703 review P2-01).
   if (!back) held.why = said === null ? "silent" : "not-back";
@@ -1242,9 +1265,10 @@ async function loadIdle(tabId, conversation, until, held = {}) {
 
 // A fresh report can arrive before the reload call resolves. Keep it even
 // across a resync, but never accept the old document changing visibility.
-function afterReload(tabId, conversation, until, previous) {
+function afterReload(tabId, conversation, until, previous, current) {
   const fresh = (page) =>
     page !== previous &&
+    (!current || (!!page.documentId && page.documentId !== current)) &&
     page.conversation === conversation &&
     (!previous?.documentId ||
       (!!page.documentId && page.documentId !== previous.documentId));

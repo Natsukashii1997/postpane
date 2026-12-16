@@ -67,9 +67,14 @@ impl Book {
             &format!("这封回信先收到的只是前半截（{had} 字，ChatGPT 页面中途断过线），已换成完整的（{has} 字），仍算一轮"),
             &format!("This answer first came as its first half only ({had} characters, its ChatGPT page cut off midway); it is whole now ({has}), still one review"),
         );
-        handoff
-            .steps
-            .push(Step::new(now, StepKind::Work, Some(&note)).by_auto());
+        let mut correction = Step::new(now, StepKind::Work, Some(&note)).by_auto();
+        if handoff.doer.as_deref() == Some("codex") {
+            // The Work step already persists with this correction. Bind the
+            // new identity to the answer and its position, never to wall time.
+            let version = super::key(&format!("{:?}\n{}", step.key, reply.trim()));
+            correction = correction.keyed(&format!("revision:{}_{version}", handoff.steps.len()));
+        }
+        handoff.steps.push(correction);
         handoff.enter(Phase::Replied, now);
         Some(true)
     }

@@ -10,11 +10,13 @@ pub(super) fn cli(
     request: &SendRequest,
     thread: &str,
     timeout: Duration,
+    current: Option<&dyn Fn() -> bool>,
 ) -> Result<Receipt> {
     let mut connection = Cli::connect(
         &data.join("app-server-control/app-server-control.sock"),
         timeout,
     )?;
+    connection.formal_reply = current.is_some();
     let input = json!([{"type":"text","text":request.text,"text_elements":[]}]);
     let message_id = format!("agent-hud:{}", request.request_id);
     let mut cursor: Option<String> = None;
@@ -133,6 +135,9 @@ pub(super) fn cli(
         Operation::Steer => {
             let expected =
                 expected.ok_or_else(|| Failure::InvalidInput("expectedTurnId".into()))?;
+            if let Some(current) = current {
+                require_current(current)?;
+            }
             connection.mutation("turn/steer",json!({"threadId":thread,"expectedTurnId":expected,"clientUserMessageId":message_id,"input":input}),|value|{
                 let turn=nonempty(&value["turnId"])?;if turn!=expected{return Err(Failure::Protocol("Steer turn changed".into()));}Ok((DeliveryState::Steered,Some(turn)))})
         }

@@ -578,15 +578,19 @@
         shown.away = true;
       // The newest prompt, when the page is at the conversation's end: an
       // earlier one of PostPane's says its last words are not there (#669).
-      const newest = page.behind(document) ? null : page.lastPromptId(document);
+      // A virtualized view can identify a reason to check another tab.
+      // Never use its visible prompt to certify the newest reply.
+      const behind = page.behind(document);
+      const visiblePrompt = page.lastPromptId(document);
+      const newest = behind ? null : visiblePrompt;
       if (newest) shown.promptId = newest;
       // A reply to the immediately preceding question can remain on
       // screen long after an acknowledged follow-up has finished.
       const previous = command.previous;
       const prior =
         previous?.prompt &&
-        previous.prompt === newest &&
-        previous.current !== newest &&
+        previous.prompt === visiblePrompt &&
+        previous.current !== visiblePrompt &&
         previous.answer &&
         previous.answer === seen?.messageId &&
         ready() &&
@@ -627,15 +631,19 @@
           reply({
             ok: false,
             previousReply: previous.answer,
-            promptId: newest,
+            promptId: visiblePrompt,
           });
           return false;
         }
         // A hidden document may have only the question, a blank answer
         // shell, or no history. This can ask for a read-only copy, never
         // attest to an answer. The last reply may predate the question.
-        const prompt = page.lastPromptId(document);
+        const prompt = visiblePrompt;
         const answered = page.answered(document);
+        const partialView =
+          behind &&
+          prompt === command.promptId &&
+          seen?.messageId === command.progress?.id;
         if (
           command.verifyOnly &&
           command.progress?.id &&
@@ -644,7 +652,7 @@
           (!answered ||
             !seen?.messageId ||
             seen.messageId === command.progress.id) &&
-          (!answered || !seen?.markdown.trim()) &&
+          (!answered || !seen?.markdown.trim() || partialView) &&
           !page.broke(document) &&
           !page.streaming(document) &&
           !way.leaving &&
