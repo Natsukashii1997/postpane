@@ -6457,3 +6457,100 @@ for (const source of [
     assert.equal(posted.find((m) => m.type === "found").outcome, "there");
   });
 }
+
+// The first permitted read can be the last one before the host timeout.
+const resume752 = {
+  shadow: true,
+  shadowPrompts: { [SHADOWED]: P(1) },
+  shadowStops: {
+    paused: { status: 429, at: 1_000_000, until: 1_000_000 + HOUR },
+    unread: [],
+    salt: null,
+  },
+};
+test("restore 752: one successful probe after a global 429 must verify the missing turn before reporting failure", async () => {
+  const kit = await delayed734([{ ...done734, more: true }], {
+    stored: structuredClone(resume752),
+    parked: [150000],
+  });
+  const send = kit.chrome.tabs.sendMessage;
+  const calls = [];
+  kit.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "reread")
+      return { ok: true, loaded: true, undrawn: true, promptId: P(1) };
+    if (m.op === "rereadSame" && m.verifyOnly) {
+      calls.push([m.promptId, m.progress.id]);
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          reread: true,
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: M(1),
+          reply: "complete page answer",
+        },
+      };
+    }
+    return send(id, m);
+  };
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 0);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 1);
+  assert.equal(kit.stored.shadowStops.paused, null);
+  assert.deepEqual(calls, [[P(1), M(1)]]);
+  assert.deepEqual(
+    kit.posted
+      .filter((m) => m.type === "reread" || m.type === "turn")
+      .map((m) => m.reply || m.outcome),
+    ["undrawn", "complete page answer"],
+  );
+});
+
+test("restore 752: a rate-limited reread of the same prompt may try again only when due", async () => {
+  const kit = await delayed734([
+    { outcome: "http", status: 429 },
+    { outcome: "http", status: 403 },
+    done734,
+  ]);
+  await kit.read();
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 1);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.stored.shadowStops.paused.status, 403);
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.verify.length, 0);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 3);
+  assert.equal(kit.verify.length, 1);
+  assert.deepEqual(
+    kit
+      .shadows()
+      .filter((m) => m.why === "pause")
+      .map((m) => m.outcome),
+    ["paused", "paused", "resumed"],
+  );
+});
+
+test("restore 752: refreshing the watch during a rejected probe cannot annul the next hour", async () => {
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734([{ outcome: "http", status: 429 }, done734], {
+    stored: structuredClone(resume752),
+    parked: [65000],
+    gate: () => (++n === 1 ? block.promise : undefined),
+  });
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 1);
+  await kit.watch();
+  block.resolve();
+  await settle();
+  assert.equal(kit.shadows().at(-1).outcome, "paused");
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 1);
+  await kit.read(1);
+  assert.equal(kit.verify.length, 1);
+});
