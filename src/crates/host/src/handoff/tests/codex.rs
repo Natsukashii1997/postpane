@@ -282,3 +282,114 @@ fn only_a_formal_answer_can_follow_its_own_calling_turn_748() {
         None
     );
 }
+
+#[test]
+fn receive_748_scopes_waits_and_claims_to_the_original_call_and_question() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        doer: Some(CODEX.into()),
+        origin: Some("turn-A".into()),
+        ..Default::default()
+    };
+    let Started::Opening { handoff, .. } = desk
+        .start_ruled(&lines, "t1", None, "fixture", None, "one", false, &rule, 1)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = &handoff.id;
+    let mut params = json!({"handoffId":id,"ask":1,"caller":{"sessionId":"t1","client":"codex","turnId":"turn-A"}});
+    let wait = std::time::Duration::ZERO;
+    assert_eq!(desk.receive(&params, wait)["status"], "waiting");
+    for (key, name) in [
+        ("client", "claude"),
+        ("sessionId", "other"),
+        ("turnId", "turn-B"),
+        ("turnId", ""),
+    ] {
+        let mut other = params.clone();
+        other["caller"][key] = json!(name);
+        assert_eq!(desk.receive(&other, wait)["status"], "closed");
+    }
+    params["ask"] = json!(2);
+    assert_eq!(desk.receive(&params, wait)["status"], "closed");
+    params["ask"] = json!(1);
+    desk.open(&lines, id, "one", None, || 2).unwrap();
+    desk.observe(&turn("complete", "第一项\n审查出口：返修\n结论：需修改"), 3);
+    let first = desk.lock().get(id).unwrap().clone();
+    let back = first.prompt_for(StepKind::Back);
+    let max = std::time::Duration::from_secs(2);
+    std::thread::scope(|scope| {
+        let send = scope.spawn(|| desk.offer_reply("t1", "turn-A", &back, "full answer", max));
+        let notice = desk.receive(&params, max);
+        assert_eq!(notice["status"], "offered");
+        assert_eq!(notice["delivery"], back);
+        assert!(notice.get("reply").is_none());
+        let mut claim = params.clone();
+        claim["claim"] = json!("other");
+        assert!(desk.receive(&claim, wait).get("reply").is_none());
+        claim["claim"] = json!(back);
+        claim["caller"]["turnId"] = json!("turn-B");
+        assert!(desk.receive(&claim, wait).get("reply").is_none());
+        claim["caller"]["turnId"] = json!("turn-A");
+        assert_eq!(desk.receive(&claim, wait)["reply"], "full answer");
+        assert!(desk.receive(&claim, wait).get("reply").is_none());
+        let mut ack = params.clone();
+        ack["ack"] = json!(back);
+        assert_eq!(desk.receive(&ack, wait)["status"], "acknowledged");
+        assert_eq!(send.join().unwrap(), Some(true));
+    });
+    assert!(desk.drive(&lines, 4));
+    assert_eq!(desk.receive(&params, wait)["status"], "closed");
+    desk.start_ruled(&lines, "t1", None, "fixture", None, "two", false, &rule, 5)
+        .unwrap();
+    assert_eq!(desk.receive(&params, wait)["status"], "closed");
+    params["ask"] = json!(2);
+    assert_eq!(desk.receive(&params, wait)["status"], "waiting");
+    assert_eq!(desk.offer_reply("t1", "turn-A", &back, "late", wait), None);
+}
+
+#[test]
+fn receive_748_unclaimed_can_queue_but_claimed_without_ack_cannot() {
+    use std::time::Duration;
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let rule = Rule {
+        doer: Some(CODEX.into()),
+        origin: Some("origin".into()),
+        ..Default::default()
+    };
+    let Started::Opening { handoff, .. } = desk
+        .start_ruled(
+            &lines, "t1", None, "fixture", None, "question", false, &rule, 1,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = &handoff.id;
+    desk.open(&lines, id, "question", None, || 2).unwrap();
+    desk.observe(&turn("complete", "问题\n审查出口：返修\n结论：需修改"), 3);
+    let prompt = desk.lock().get(id).unwrap().prompt_for(StepKind::Back);
+    let mut params = json!({"handoffId":id,"ask":1,"caller":{"sessionId":"t1","client":"codex","turnId":"origin"}});
+    let send = |wait| desk.offer_reply("t1", "origin", &prompt, "answer", wait);
+    assert_eq!(send(Duration::ZERO), None);
+    assert_eq!(desk.receive(&params, Duration::ZERO)["status"], "waiting");
+    assert_eq!(send(Duration::from_millis(5)), None);
+    params["claim"] = json!(prompt);
+    assert!(desk.receive(&params, Duration::ZERO).get("reply").is_none());
+    params.as_object_mut().unwrap().remove("claim");
+    assert_eq!(desk.receive(&params, Duration::ZERO)["status"], "waiting");
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| send(Duration::from_millis(400)));
+        assert_eq!(
+            desk.receive(&params, Duration::from_secs(2))["status"],
+            "offered"
+        );
+        params["claim"] = json!(prompt);
+        assert_eq!(desk.receive(&params, Duration::ZERO)["reply"], "answer");
+        assert_eq!(sent.join().unwrap(), Some(false));
+        assert!(desk.receive(&params, Duration::ZERO).get("reply").is_none());
+    });
+}
