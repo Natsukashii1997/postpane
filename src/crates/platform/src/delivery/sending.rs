@@ -43,12 +43,22 @@ impl LocalClients {
         Ok(())
     }
     pub fn send_at(&self, request: SendRequest, now: SystemTime) -> Result<Receipt> {
-        self.submit(request, now, None)
+        self.submit(request, now, None, || None)
     }
 
     /// A formal reply retains the queue request as its durable identity.
     /// The calling turn is a transient routing hint, never a second attempt.
     pub fn send_codex_reply(&self, request: SendRequest, turn: &str) -> Result<Receipt> {
+        self.offer_codex_reply(request, turn, || None)
+    }
+    /// The receiver runs only after the durable attempt has been recorded.
+    /// None: no text left. Some(false): claimed, acknowledgement unknown.
+    pub fn offer_codex_reply(
+        &self,
+        request: SendRequest,
+        turn: &str,
+        offer: impl FnOnce() -> Option<bool>,
+    ) -> Result<Receipt> {
         if request.provider != Provider::Codex
             || request.operation != Operation::Enqueue
             || request.expected_turn_id.is_some()
@@ -56,13 +66,14 @@ impl LocalClients {
         {
             return Err(Failure::InvalidInput("Codex review origin".into()));
         }
-        self.submit(request, SystemTime::now(), Some(turn))
+        self.submit(request, SystemTime::now(), Some(turn), offer)
     }
     fn submit(
         &self,
         request: SendRequest,
         now: SystemTime,
         origin: Option<&str>,
+        offer: impl FnOnce() -> Option<bool>,
     ) -> Result<Receipt> {
         validate(&request)?;
         let gate = self.gate(request.provider, &request.session_id);
@@ -133,18 +144,29 @@ impl LocalClients {
                     receipt.reason = None;
                     receipt.clone()
                 }),
-            Provider::Codex if origin.is_some() => codex::deliver_reply(
-                self.codex.as_ref(),
-                &self.paths.codex_data,
-                &target,
-                &request,
-                origin.expect("matched above"),
-                self.timeout,
-            ),
-            Provider::Codex => {
-                self.codex
-                    .deliver(&self.paths.codex_data, &target, &request, self.timeout)
-            }
+            Provider::Codex => match origin {
+                Some(turn) => match offer() {
+                    Some(true) => {
+                        receipt.turn_id = Some(turn.to_owned());
+                        receipt.owner_client_id = Some("relay_receive".into());
+                        receipt.state = DeliveryState::Steered;
+                        receipt.reason = None;
+                        Ok(receipt.clone())
+                    }
+                    Some(false) => Err(Failure::AcceptanceUncertain),
+                    None => codex::deliver_reply(
+                        self.codex.as_ref(),
+                        &self.paths.codex_data,
+                        &target,
+                        &request,
+                        turn,
+                        self.timeout,
+                    ),
+                },
+                None => self
+                    .codex
+                    .deliver(&self.paths.codex_data, &target, &request, self.timeout),
+            },
             Provider::Antigravity => self.antigravity.deliver(&target, &request, self.timeout),
             Provider::DeepSeek => self
                 .deepseek()

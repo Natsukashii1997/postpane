@@ -46,7 +46,15 @@ pub(super) fn codex_send(
         expected_turn_id: None,
     };
     let receipt = match origin {
-        Some(turn) => clients.send_codex_reply(request, turn),
+        Some(turn) => clients.offer_codex_reply(request, turn, || {
+            app.try_state::<super::Desk>()?.offer_reply(
+                thread,
+                turn,
+                id,
+                text,
+                std::time::Duration::from_secs(2),
+            )
+        }),
         None => clients.send(request),
     }
     .map_err(|error| Unsent::Failed(error.to_string()))?;

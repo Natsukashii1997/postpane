@@ -26,6 +26,21 @@ impl Book {
     }
 }
 impl Handoff {
+    pub fn receive_ask(&self, thread: &str, turn: &str) -> Option<usize> {
+        let origin = self.gate.origin.as_ref()?;
+        (self.live()
+            && self.doer.as_deref() == Some("codex")
+            && self.claude_session == thread
+            && origin.turn == turn
+            && matches!(
+                self.phase,
+                super::Phase::Sending
+                    | super::Phase::Delivered
+                    | super::Phase::Working
+                    | super::Phase::Replied
+            ))
+        .then_some(origin.ask)
+    }
     pub fn reply_origin(&self, thread: &str, prompt: &str) -> Option<&str> {
         let origin = self.gate.origin.as_ref()?;
         if self.doer.as_deref() != Some("codex")

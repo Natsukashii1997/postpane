@@ -8,6 +8,7 @@ import * as z from "zod/v4";
 
 const relayDescription = [
   "把这次的工作交给 ChatGPT 审核：驿窗经 Chrome 插件把 brief 送进 chatgpt.com。同一个 Claude Code 或 Codex 会话第一次调用默认新开一个 ChatGPT 审核会话（放进驿窗设置里的项目）；常浩明确要求送进他已有的某个 ChatGPT 对话时，填 conversation（链接、编号或对话名称），第一段就送进那个对话。之后再调用就接着发进同一个对话。调用后立即返回；回信出现在驿窗侧栏，并由驿窗自动转回这个会话：返修转回让你改完再送；通过也转回（写明是终局、不用再送审），驿窗结束接力；PR 送审后又有新提交时，转回请你用当前提交重送；到顶、决策升级、认不出末尾几行时转回并写明交常浩决定；新会话打不开或 ChatGPT 30 分钟没回信，也会通知这个会话一次。同样的 brief 刚送到、还没回信时不会再送一次。",
+  "送审后立即返回。若结果含 receive，等待回信时把其中的 handoffId 和 ask 原样传给 relay_receive。返回 waiting 时继续收信，不要重送。",
   "审几轮由 ChatGPT 按问题台账判断，驿窗只执行硬规则：本次授权周期默认最多 5 轮（常浩可在驿窗设置「智能体插件」的「跨AI审核轮数上限」里调成 3、5、7、10 轮或不限），常浩插话或授权后从第 1 轮重计；审查链总轮数和台账按验收目标累计，换会话、换 PR、拆单都不清零；ChatGPT 实质回过一次就算一轮（证据不足暂停也算），驿窗请它补写末尾格式那一次不算；到上限仍不通过就停下请常浩介入。驿窗把上一轮回信里的「问题台账」原样附在下一轮 brief 后面。L0 只做机械检查，不送审。",
   "ChatGPT 读不到本机文件，brief 要自己写全：",
   "1. 第一行写任务名和风险级，然后写任务目标；第 2 轮起写本轮目的（这轮修了什么、要验证什么），并逐条写上一轮台账的处理（已修并附证据 / 提议判定不成立并附反证 / 提议转单并附已建好的 issue）；",
@@ -185,6 +186,76 @@ export function registerRelayTools(
         // Continuing a review waits for the extension to send (≤ 30 s).
         { timeoutMs: 55_000 },
       ),
+  );
+  server.registerTool(
+    "relay_receive",
+    {
+      description:
+        "在发起送审的同一 Codex 轮次收取正式回信。用 relay_to_chatgpt 返回的 receive 字段，每次最多等 24 秒。waiting 时继续调用本工具，不要重新送审。收到 received 后按 reply 全文处理。",
+      inputSchema: z
+        .object({
+          handoffId: z.string().trim().min(1),
+          ask: z.number().int().positive(),
+        })
+        .strict(),
+      annotations: { ...readOnly, readOnlyHint: false, idempotentHint: false },
+    },
+    async ({ handoffId, ask: number }, context) => {
+      const caller = callerOf(context);
+      const { signal } = context.mcpReq;
+      const error = (text: string) => ({
+        isError: true,
+        content: [{ type: "text" as const, text }],
+      });
+      if (
+        caller?.client !== "codex" ||
+        !caller.sessionId.trim() ||
+        !caller.turnId?.trim()
+      )
+        return error("只能在发起送审的 Codex 会话和轮次收信。");
+      const params = { handoffId, ask: number, caller };
+      const cancelled = () => error("本次收信已取消。");
+      const invalid = () => error("驿窗收信凭据不匹配，未确认收件。");
+      const idle = (value: Record<string, unknown>) =>
+        !("reply" in value) &&
+        (value.status === "waiting" ||
+          value.status === "busy" ||
+          value.status === "closed");
+      if (signal.aborted) return cancelled();
+      const offer = await ask("relay_receive", params, { timeoutMs: 26_000 });
+      if ("isError" in offer || idle(offer.structuredContent)) return offer;
+      const { status, delivery } = offer.structuredContent;
+      if (
+        status !== "offered" ||
+        typeof delivery !== "string" ||
+        !delivery.trim() ||
+        "reply" in offer.structuredContent
+      )
+        return invalid();
+      if (signal.aborted) return cancelled();
+      const claim = await ask(
+        "relay_receive",
+        { ...params, claim: delivery },
+        { timeoutMs: 2_000 },
+      );
+      if ("isError" in claim || idle(claim.structuredContent)) return claim;
+      const letter = claim.structuredContent;
+      if (
+        letter.status !== "received" ||
+        letter.delivery !== delivery ||
+        typeof letter.reply !== "string" ||
+        !letter.reply.trim()
+      )
+        return invalid();
+      if (signal.aborted) return cancelled();
+      // A missing acknowledgement is not a second opportunity to claim.
+      await ask(
+        "relay_receive",
+        { ...params, ack: delivery },
+        { timeoutMs: 2_000 },
+      );
+      return claim;
+    },
   );
   server.registerTool(
     "relay_list",

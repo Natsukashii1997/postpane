@@ -7,6 +7,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { EngineClient } from "@agent-hud/engine-client";
 import { caller, launchedBy } from "./caller.ts";
+import { relayRequest } from "./relay-request.ts";
 import { registerRelayTools } from "./relay.ts";
 import type { Snapshot } from "@agent-hud/protocol";
 
@@ -467,8 +468,7 @@ serveStdio(() => {
     ({ key, value }) => guarded("set_setting", { key, value }),
   );
   registerRelayTools(server, {
-    request: (method, params, options) =>
-      engine.request(method, params, options),
+    request: relayRequest(engine),
     result,
     caller,
     launchedBy,

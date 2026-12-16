@@ -48,7 +48,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     : request.method === 'relay_end'
       ? { error: { message: '认不出是哪个会话在调用' } }
     : { error: { message: 'not here' } };
-  process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\\n');
+  const respond = () => process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\\n');
+  if (request.method === 'relay_receive' && request.params.handoffId === 'cancel') {
+    const gate = setInterval(() => {
+      if (readFileSync(${JSON.stringify(state)}, 'utf8') === '[]') return;
+      clearInterval(gate);
+      respond();
+    }, 10);
+  } else respond();
 });
 `,
   );
@@ -517,7 +524,20 @@ function receiveReply({ handoffId, ask, caller, claim, ack }) {
     ask !== 3
   )
     return { result: { status: "closed", message: "另一轮" } };
+  if (["waiting", "busy"].includes(handoffId))
+    return { result: { status: handoffId, message: "等待" } };
   const delivery = "letter-3";
+  if (handoffId === "early-body")
+    return { result: { status: "received", delivery, reply: "未认领" } };
+  if (handoffId === "missing-id") return { result: { status: "offered" } };
+  if (claim && handoffId === "moved")
+    return { result: { status: "closed", message: "下一轮" } };
+  if (claim && handoffId === "lost")
+    return { error: { message: "领取结果未知" } };
+  if (claim && handoffId === "blank")
+    return { result: { status: "received", delivery, reply: " " } };
+  if (claim && handoffId === "wrong")
+    return { result: { status: "received", delivery: "other", reply: "错信" } };
   if (ack)
     return handoffId === "ack-lost"
       ? { error: { message: "确认回执丢失" } }
@@ -584,6 +604,120 @@ test("relay_receive claims one offer then returns the full answer even if acknow
         ],
       );
     }
+  } finally {
+    await client.close();
+  }
+});
+
+test("relay_receive binds the caller and refuses forged claims before contacting the host", async () => {
+  const fake = engine("receive-identity", []);
+  const client = await connect(fake.file, { CLAUDE_CODE_SESSION_ID: "other" });
+  try {
+    for (const _meta of [
+      {},
+      { threadId: "thread-1" },
+      { "x-codex-turn-metadata": { thread_id: "thread-1", turn_id: " " } },
+      { ...receive("normal")._meta, threadId: "thread-2" },
+    ]) {
+      const answer = await client.callTool({ ...receive("normal"), _meta });
+      assert.equal(answer.isError, true);
+    }
+    for (const extra of [
+      { ask: 0 },
+      { ask: 1.5 },
+      { handoffId: "" },
+      { claim: "letter-3" },
+      { ack: "letter-3" },
+      { caller: { client: "codex", sessionId: "thread-1", turnId: "turn-9" } },
+    ]) {
+      const request = receive("normal");
+      Object.assign(request.arguments, extra);
+      const answer = await client.callTool(request);
+      assert.equal(answer.isError, true);
+    }
+    assert.deepEqual(receipts(fake), []);
+    const other = receive("normal");
+    other._meta.threadId = other._meta["x-codex-turn-metadata"].thread_id =
+      "thread-2";
+    assert.deepEqual((await client.callTool(other)).structuredContent, {
+      status: "closed",
+      message: "另一轮",
+    });
+    assert.deepEqual(receipts(fake), [
+      {
+        handoffId: "normal",
+        ask: 3,
+        caller: { client: "codex", sessionId: "thread-2", turnId: "turn-9" },
+      },
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("relay_receive returns the host state, never acknowledges invalid text or retries a lost claim", async () => {
+  const fake = engine("receive-state", []);
+  const client = await connect(fake.file);
+  try {
+    for (const handoffId of [
+      "waiting",
+      "busy",
+      "moved",
+      "early-body",
+      "missing-id",
+      "lost",
+      "wrong",
+      "blank",
+    ]) {
+      const answer = await client.callTool(receive(handoffId));
+      if (handoffId === "moved") {
+        assert.deepEqual(answer.structuredContent, {
+          status: "closed",
+          message: "下一轮",
+        });
+      } else if (["waiting", "busy"].includes(handoffId)) {
+        assert.deepEqual(answer.structuredContent, {
+          status: handoffId,
+          message: "等待",
+        });
+      } else {
+        assert.equal(answer.isError, true);
+        assert.doesNotMatch(JSON.stringify(answer), /错信|未认领/);
+      }
+      const calls = receipts(fake).filter((r) => r.handoffId === handoffId);
+      const claiming = ["moved", "lost", "wrong", "blank"].includes(handoffId);
+      assert.deepEqual(
+        calls.map((r) => r.claim),
+        claiming ? [undefined, "letter-3"] : [undefined],
+      );
+      assert.ok(calls.every((r) => !r.ack));
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test("relay_receive cancelled during the wait never claims the body", async () => {
+  const gate = join(folder, "receive-gate.json");
+  writeFileSync(gate, "[]");
+  const fake = engine("receive-cancel", [], gate);
+  const client = await connect(fake.file);
+  try {
+    const controller = new AbortController();
+    const pending = client.callTool(receive("cancel"), {
+      signal: controller.signal,
+    });
+    const until = Date.now() + 5000;
+    while (!receipts(fake).length && Date.now() < until)
+      await new Promise((done) => setTimeout(done, 10));
+    assert.equal(receipts(fake).length, 1);
+    controller.abort();
+    await assert.rejects(pending);
+    const list = await client.callTool({ name: "relay_list", arguments: {} });
+    assert.ok(list.structuredContent.relays.length);
+    writeFileSync(gate, "[{}]");
+    await new Promise((done) => setTimeout(done, 300));
+    assert.equal(receipts(fake).length, 1);
   } finally {
     await client.close();
   }

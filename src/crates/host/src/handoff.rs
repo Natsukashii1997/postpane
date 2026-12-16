@@ -57,6 +57,8 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+#[path = "handoff/back/desk_receive.rs"]
+mod receive;
 #[path = "handoff/back/desk_tracking.rs"]
 mod tracking;
 pub(crate) use gate::read_ref;
@@ -103,7 +105,8 @@ const CODEX: &str = "codex";
 pub(crate) const RELAY_METHOD: &str = "relay_to_chatgpt";
 /// The handoff tools on the local tools channel: handing work over, and
 /// listing and ending handoffs (#439).
-pub(crate) const RELAY_METHODS: [&str; 3] = [RELAY_METHOD, "relay_list", "relay_end"];
+pub(crate) const RELAY_METHODS: [&str; 4] =
+    [RELAY_METHOD, "relay_list", "relay_end", "relay_receive"];
 /// The longest text sent either way: Chrome refuses a message to an
 /// extension above 1 MB, and a refused one drops its connection.
 const TEXT_LIMIT: usize = 768 * 1024;
@@ -338,6 +341,7 @@ pub(crate) struct Desk {
     /// How long the machine had slept, and whether the extension was
     /// connected, as `reread` last looked (#669); None: not since the start.
     passed: Mutex<Option<(i64, bool)>>,
+    inbox: receive::Inbox,
     older_receipts_at: Mutex<Option<i64>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
@@ -423,6 +427,7 @@ impl Desk {
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
             passed: Mutex::new(None),
+            inbox: Default::default(),
             older_receipts_at: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
@@ -1844,7 +1849,15 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         )
     });
     let message = super::chatgpt::noted(answer["message"].as_str().unwrap_or(""), note);
-    answer["message"] = json!(message);
+    let receive = answer["handoffId"]
+        .as_str()
+        .and_then(|id| app.try_state::<Desk>()?.receive_args(id, caller));
+    if let Some(args) = receive {
+        answer["receive"] = args;
+        answer["message"]=json!(format!("{message} 等回信时请在当前轮立刻用 receive 里的 handoffId 和 ask 调用 relay_receive。返回 waiting 就继续收信，不要重发。"));
+    } else {
+        answer["message"] = json!(message);
+    }
     Ok(answer)
 }
 
@@ -1857,7 +1870,12 @@ pub(crate) fn relay_tool(
     match method {
         "relay_list" => end::relay_list(app),
         "relay_end" => end::relay_end(app, params),
-        _ => relay(app, params),
+        "relay_receive" => Ok(app
+            .try_state::<Desk>()
+            .ok_or_else(demo)?
+            .receive(params, std::time::Duration::from_secs(24))),
+        RELAY_METHOD => relay(app, params),
+        _ => Err("Unknown handoff tool".into()),
     }
 }
 
