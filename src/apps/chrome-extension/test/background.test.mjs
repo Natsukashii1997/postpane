@@ -259,6 +259,8 @@ function load(
             : documentId !== `doc-${target.tabId}`
               ? TOKEN
               : null;
+        if (func?.name === "identifyDocument")
+          return faults.noDocumentId ? [{}] : [{ documentId }];
         if (func?.name === "loadedWithData") {
           called.push([
             target.tabId,
@@ -642,7 +644,8 @@ test("reading again loads a tab again that Chrome unloaded", async () => {
     watched: [conversation],
     answers: [{ ok: true, told: true, loaded: true }],
     now: true,
-    onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+    onReload: (tabId) =>
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
   });
   await new Promise((resolve) => setImmediate(resolve));
   await listeners.port({ type: "reread", conversation });
@@ -738,7 +741,8 @@ test("reading again loads and asks the tab that did not answer, not another show
       watched: [conversation],
       answers: [{ ok: true, told: true, loaded: true }],
       now: true,
-      onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+      onReload: (tabId) =>
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     });
     await new Promise((resolve) => setImmediate(resolve));
     listeners.message(page, { tab: { id: 2 } });
@@ -876,7 +880,8 @@ const finding = async (
     hung: new Set(hung ? [2] : []),
     now: true,
     onReload: (tabId) =>
-      loads && listeners.message(page, { tab: { id: tabId } }),
+      loads &&
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     onCreate: (tab) =>
       makes && setImmediate(() => listeners.message(page, { tab })),
   });
@@ -1448,7 +1453,8 @@ test("a read again says whether it was told, in front or not, still written, or 
       watched: [conversation],
       answers: [...answers],
       now: true,
-      onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+      onReload: (tabId) =>
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     });
     await new Promise((resolve) => setImmediate(resolve));
     await listeners.port({ type: "reread", conversation });
@@ -1554,7 +1560,8 @@ const sending = async (
       now: true,
       reloaded,
       onReload: (tabId) =>
-        reloads && listeners.message(page, { tab: { id: tabId } }),
+        reloads &&
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
       onCreate: (tab) => {
         made.push(tab.url);
         if (makes) setImmediate(() => listeners.message(page, { tab }));
@@ -5119,7 +5126,8 @@ const read669 = async (
     watched: watched ? [conversation] : [],
     now: true,
     onReload: (tabId) =>
-      loads && listeners.message(page, { tab: { id: tabId } }),
+      loads &&
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     ...more,
   });
   await new Promise((resolve) => setImmediate(resolve));
@@ -6374,7 +6382,12 @@ test("previous turn 734: a stale page triggers the current check only with both 
   }
 });
 
-for (const source of ["state sync", "report from the old document"]) {
+for (const source of [
+  "state sync",
+  "report from the old document",
+  "worker with only state sync",
+  "missing document identity",
+]) {
   test(`a ${source} cannot finish a reload (#746)`, async () => {
     const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
     const tab = { id: 2, url: `https://chatgpt.com/c/${conversation}` };
@@ -6383,7 +6396,9 @@ for (const source of ["state sync", "report from the old document"]) {
       watched: [conversation],
       posted,
       now: true,
-      parked: [45000],
+      docs: { 2: "old" },
+      faults: { noDocumentId: source === "missing document identity" },
+      parked: source === "missing document identity" ? [] : [45000],
     });
     await tick();
     const report = (documentId) =>
@@ -6391,7 +6406,8 @@ for (const source of ["state sync", "report from the old document"]) {
         { type: "page", conversation, hidden: false },
         { tab, documentId },
       );
-    report("old");
+    if (!source.startsWith("worker") && !source.startsWith("missing"))
+      report("old");
     const send = chrome.tabs.sendMessage;
     const events = [];
     chrome.tabs.sendMessage = async (id, message) => {
@@ -6417,8 +6433,18 @@ for (const source of ["state sync", "report from the old document"]) {
       }
       return send(id, message);
     };
+    if (source.startsWith("worker") || source.startsWith("missing")) {
+      await listeners.installed({ reason: "update" });
+      await tick();
+      assert.deepEqual(events.splice(0), ["state"]);
+    }
     await listeners.port({ type: "find", conversation, request: "h1~send5" });
     await tick();
+    if (source.startsWith("missing")) {
+      assert.deepEqual(events, []);
+      assert.equal(posted.find((m) => m.type === "found").outcome, "unread");
+      return;
+    }
     assert.deepEqual(
       events,
       source === "state sync"
