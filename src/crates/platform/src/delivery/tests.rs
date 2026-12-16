@@ -878,16 +878,97 @@ mod native {
         assert_eq!(receipt.state, DeliveryState::Failed);
     }
     fn review_daemon(listener: &UnixListener) -> tungstenite::WebSocket<UnixStream> {
-        let (socket, _) = listener.accept().unwrap();
+        review_daemon_init(listener, || {})
+    }
+
+    fn review_daemon_init(
+        listener: &UnixListener,
+        during_init: impl FnOnce(),
+    ) -> tungstenite::WebSocket<UnixStream> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        listener.set_nonblocking(true).unwrap();
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "no daemon connection");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("daemon accept failed: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         let mut ws = tungstenite::accept(socket).unwrap();
         let init = ws_read(&mut ws);
         assert_eq!(init["method"], "initialize");
+        during_init();
         ws_reply(&mut ws, &init, json!({}));
         assert_eq!(ws_read(&mut ws)["method"], "initialized");
         ws
+    }
+
+    #[test]
+    fn cli_reply_748_replaced_during_turn_lookup_does_not_write() {
+        changed_before_write(Some("original"));
+    }
+
+    #[test]
+    fn cli_reply_748_replaced_during_queue_connection_does_not_write() {
+        changed_before_write(None);
+    }
+
+    fn changed_before_write(origin: Option<&str>) {
+        use std::sync::atomic::AtomicBool;
+        let fixture = Fixture::new();
+        let path = fixture
+            .paths()
+            .codex_data
+            .join("app-server-control/app-server-control.sock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        let listener = UnixListener::bind(path).unwrap();
+        let current = AtomicBool::new(true);
+        thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let mut ws = review_daemon_init(&listener, || {
+                    if origin.is_none() {
+                        current.store(false, Ordering::SeqCst);
+                    }
+                });
+                let tui = TcpListener::bind("127.0.0.1:0").unwrap();
+                if origin.is_some() {
+                    let loaded = ws_read(&mut ws);
+                    assert_eq!(loaded["method"], "thread/loaded/list");
+                    ws_reply(&mut ws, &loaded, json!({"data":[THREAD], "nextCursor":null}));
+                    let inventory = ws_read(&mut ws);
+                    assert_eq!(inventory["method"], "mcpServerStatus/list");
+                    let port = tui.local_addr().unwrap().port();
+                    current.store(false, Ordering::SeqCst);
+                    ws_reply(&mut ws, &inventory,
+                        json!({"data":[{"name":"codex_tui","httpOrigin":format!("http://127.0.0.1:{port}")}]}));
+                }
+                if let Ok(frame) = ws.read() {
+                    assert!(frame.is_close(), "wrote a superseded reply");
+                }
+            });
+            let receipt = review_client(&fixture)
+                .offer_current_codex_reply(
+                    review_request(),
+                    origin,
+                    || None,
+                    || current.load(Ordering::SeqCst),
+                )
+                .unwrap();
+            peer.join().unwrap();
+            assert_eq!(receipt.state, DeliveryState::Failed);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        });
     }
 
     #[test]

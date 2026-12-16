@@ -4,6 +4,15 @@ use super::*;
 use std::path::Path;
 
 mod desktop;
+mod reply;
+
+pub(super) fn require_current(current: &dyn Fn() -> bool) -> Result<()> {
+    if current() {
+        Ok(())
+    } else {
+        Err(Failure::Rejected("Codex review superseded".into()))
+    }
+}
 // How a send reaches Codex: the desktop app's socket and the shared CLI
 // daemon on macOS and Linux; the desktop app's pipe and the queue on Windows.
 #[cfg(unix)]
@@ -35,6 +44,24 @@ pub trait CodexTransport: Send + Sync {
     ) -> Result<Receipt> {
         Err(Failure::Unavailable("No turn-bound Codex receiver".into()))
     }
+
+    /// A transport that performs a handshake must check again immediately
+    /// before sending the words. Simple transports dispatch synchronously.
+    fn send_current_reply(
+        &self,
+        data: &Path,
+        target: &SessionTarget,
+        request: &SendRequest,
+        timeout: Duration,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Receipt> {
+        require_current(current)?;
+        match request.operation {
+            Operation::Steer => self.steer_reply(data, target, request, timeout),
+            Operation::Enqueue => self.deliver(data, target, request, timeout),
+            _ => Err(Failure::InvalidInput("Codex review operation".into())),
+        }
+    }
 }
 /// The installed clients. With `queue` set, an `enqueue` that finds no
 /// shared daemon goes into Codex's queue through a short-lived app-server.
@@ -58,7 +85,9 @@ impl CodexTransport for NativeCodexTransport {
         request: &SendRequest,
         timeout: Duration,
     ) -> Result<Receipt> {
-        transport::deliver(data, target, request, timeout, self.queue.as_ref())
+        transport::deliver(data, target, request, timeout, self.queue.as_ref(), &|| {
+            true
+        })
     }
 
     fn steer_reply(
@@ -68,7 +97,23 @@ impl CodexTransport for NativeCodexTransport {
         request: &SendRequest,
         timeout: Duration,
     ) -> Result<Receipt> {
-        transport::steer_reply(data, target, request, timeout)
+        transport::steer_reply(data, target, request, timeout, &|| true)
+    }
+    fn send_current_reply(
+        &self,
+        data: &Path,
+        target: &SessionTarget,
+        request: &SendRequest,
+        timeout: Duration,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Receipt> {
+        match request.operation {
+            Operation::Steer => transport::steer_reply(data, target, request, timeout, current),
+            Operation::Enqueue => {
+                transport::deliver(data, target, request, timeout, self.queue.as_ref(), current)
+            }
+            _ => Err(Failure::InvalidInput("Codex review operation".into())),
+        }
     }
 }
 
@@ -80,9 +125,11 @@ fn enqueue_stdio(
     text: &str,
     message_id: &str,
     timeout: Duration,
+    current: &dyn Fn() -> bool,
 ) -> Result<()> {
     let mut server =
         process::StdioServer::open(&route.executable, data, &route.environment, timeout)?;
+    require_current(current)?;
     let value = server.mutation(
         "thread/queue/add",
         serde_json::json!({"threadId":thread,"clientUserMessageId":message_id,
@@ -207,13 +254,15 @@ pub(super) fn deliver_reply(
     request: &SendRequest,
     origin: &str,
     timeout: Duration,
+    current: &dyn Fn() -> bool,
 ) -> Result<Receipt> {
     let steer = SendRequest {
         operation: Operation::Steer,
         expected_turn_id: Some(origin.into()),
         ..request.clone()
     };
-    match channel.steer_reply(data, target, &steer, timeout) {
+    require_current(current)?;
+    match channel.send_current_reply(data, target, &steer, timeout, current) {
         Ok(receipt)
             if receipt.state == DeliveryState::Steered
                 && receipt.turn_id.as_deref() == Some(origin)
@@ -232,7 +281,10 @@ pub(super) fn deliver_reply(
             | Failure::TimedOut
             | Failure::Protocol(_)
             | Failure::Io(_),
-        ) => channel.deliver(data, target, request, timeout),
+        ) => {
+            require_current(current)?;
+            channel.send_current_reply(data, target, request, timeout, current)
+        }
         Err(other) => Err(other),
     }
 }

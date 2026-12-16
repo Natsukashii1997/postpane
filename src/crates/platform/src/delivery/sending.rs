@@ -43,37 +43,16 @@ impl LocalClients {
         Ok(())
     }
     pub fn send_at(&self, request: SendRequest, now: SystemTime) -> Result<Receipt> {
-        self.submit(request, now, None, || None)
+        self.submit(request, now, None, || None, None)
     }
 
-    /// A formal reply retains the queue request as its durable identity.
-    /// The calling turn is a transient routing hint, never a second attempt.
-    pub fn send_codex_reply(&self, request: SendRequest, turn: &str) -> Result<Receipt> {
-        self.offer_codex_reply(request, turn, || None)
-    }
-    /// The receiver runs only after the durable attempt has been recorded.
-    /// None: no text left. Some(false): claimed, acknowledgement unknown.
-    pub fn offer_codex_reply(
-        &self,
-        request: SendRequest,
-        turn: &str,
-        offer: impl FnOnce() -> Option<bool>,
-    ) -> Result<Receipt> {
-        if request.provider != Provider::Codex
-            || request.operation != Operation::Enqueue
-            || request.expected_turn_id.is_some()
-            || !valid_name(turn)
-        {
-            return Err(Failure::InvalidInput("Codex review origin".into()));
-        }
-        self.submit(request, SystemTime::now(), Some(turn), offer)
-    }
-    fn submit(
+    pub(super) fn submit(
         &self,
         request: SendRequest,
         now: SystemTime,
         origin: Option<&str>,
         offer: impl FnOnce() -> Option<bool>,
+        guard: Option<&dyn Fn() -> bool>,
     ) -> Result<Receipt> {
         validate(&request)?;
         let gate = self.gate(request.provider, &request.session_id);
@@ -101,7 +80,7 @@ impl LocalClients {
             }
         }
         let target = self.target_of(&request)?;
-        if origin.is_some() && target.thread_id.as_ref() != Some(&request.session_id) {
+        if guard.is_some() && target.thread_id.as_ref() != Some(&request.session_id) {
             return Err(Failure::InvalidInput("Codex review thread".into()));
         }
         self.check_client(&request, now)?;
@@ -123,6 +102,8 @@ impl LocalClients {
             fingerprint,
             receipt: receipt.clone(),
         };
+        let current = guard.unwrap_or(&|| true);
+        codex::require_current(current)?;
         write_attempt(&file, &attempt, true)?;
         {
             let mut stop = self
@@ -144,7 +125,7 @@ impl LocalClients {
                     receipt.reason = None;
                     receipt.clone()
                 }),
-            Provider::Codex => match origin {
+            Provider::Codex => codex::require_current(current).and_then(|()| match origin {
                 Some(turn) => match offer() {
                     Some(true) => {
                         receipt.turn_id = Some(turn.to_owned());
@@ -161,12 +142,20 @@ impl LocalClients {
                         &request,
                         turn,
                         self.timeout,
+                        current,
                     ),
                 },
+                None if guard.is_some() => self.codex.send_current_reply(
+                    &self.paths.codex_data,
+                    &target,
+                    &request,
+                    self.timeout,
+                    current,
+                ),
                 None => self
                     .codex
                     .deliver(&self.paths.codex_data, &target, &request, self.timeout),
-            },
+            }),
             Provider::Antigravity => self.antigravity.deliver(&target, &request, self.timeout),
             Provider::DeepSeek => self
                 .deepseek()

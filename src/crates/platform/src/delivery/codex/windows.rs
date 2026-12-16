@@ -21,6 +21,7 @@ pub(super) fn deliver(
     request: &SendRequest,
     timeout: Duration,
     queue: Option<&QueueRoute>,
+    current: &dyn Fn() -> bool,
 ) -> Result<Receipt> {
     let thread = target
         .thread_id
@@ -36,7 +37,15 @@ pub(super) fn deliver(
     }
     let route = queue.ok_or_else(|| Failure::Unavailable("Codex executable".into()))?;
     let message_id = format!("agent-hud:{}", request.request_id);
-    enqueue_stdio(route, data, thread, &request.text, &message_id, timeout)?;
+    enqueue_stdio(
+        route,
+        data,
+        thread,
+        &request.text,
+        &message_id,
+        timeout,
+        current,
+    )?;
     Ok(Receipt {
         provider: Provider::Codex,
         session_id: target.session_id.clone(),
@@ -57,6 +66,7 @@ pub(super) fn steer_reply(
     _target: &SessionTarget,
     _request: &SendRequest,
     _timeout: Duration,
+    _current: &dyn Fn() -> bool,
 ) -> Result<Receipt> {
     Err(Failure::Unavailable("No turn-bound Codex receiver".into()))
 }
@@ -82,5 +92,5 @@ pub(crate) fn queue_created(
     message_id: &str,
     timeout: Duration,
 ) -> Result<()> {
-    enqueue_stdio(route, data, thread, text, message_id, timeout)
+    enqueue_stdio(route, data, thread, text, message_id, timeout, &|| true)
 }
