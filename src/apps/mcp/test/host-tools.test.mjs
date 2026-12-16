@@ -478,3 +478,32 @@ test("relay_list and relay_end are listed without any host group; ending names t
     await client.close();
   }
 });
+
+test("relay 748: only the calling Codex thread can name its active review turn", async () => {
+  const fake = engine("review-origin", [tool]);
+  const client = await connect(fake.file);
+  try {
+    for (const thread_id of ["a", "b"]) {
+      await client.callTool({
+        name: "relay_to_chatgpt",
+        arguments: { title: "fixture", brief: "review" },
+        _meta: {
+          threadId: "a",
+          "x-codex-turn-metadata": { thread_id, turn_id: "original" },
+        },
+      });
+    }
+    const calls = fake
+      .requests()
+      .filter(({ method }) => method === "relay_to_chatgpt");
+    assert.deepEqual(
+      calls.map(({ params }) => params.caller),
+      [
+        { client: "codex", sessionId: "a", turnId: "original" },
+        { client: "codex", sessionId: "a", turnId: null },
+      ],
+    );
+  } finally {
+    await client.close();
+  }
+});

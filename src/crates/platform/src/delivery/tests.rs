@@ -817,6 +817,63 @@ mod native {
         );
     }
     #[test]
+    fn desktop_reply_748_checks_the_owner_before_writing_and_never_requeues_an_ambiguous_write() {
+        for (active, result, expected) in [
+            ("other", None, DeliveryState::Failed),
+            ("original", None, DeliveryState::Uncertain),
+            ("original", Some("changed"), DeliveryState::Uncertain),
+            ("original", Some("original"), DeliveryState::Steered),
+        ] {
+            let fixture = Fixture::new();
+            let path = fixture.paths().codex_data.join("ipc/ipc.sock");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let listener = UnixListener::bind(path).unwrap();
+            let worker = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let init = frame_read(&mut socket);
+                desktop_response(&mut socket, &init, json!({"clientId":"fixture-client"}));
+                let owner = frame_read(&mut socket);
+                desktop_response(&mut socket, &owner, json!({}));
+                assert_eq!(frame_read(&mut socket)["params"]["following"], true);
+                frame_send(
+                    &mut socket,
+                    json!({"type":"broadcast","method":"thread-stream-state-changed","sourceClientId":"owner","version":11,"params":{"hostId":"local","conversationId":THREAD,"change":{"type":"snapshot","conversationState":{"turns":[{"turnId":active,"status":"inProgress"}]}}}}),
+                );
+                assert_eq!(frame_read(&mut socket)["params"]["following"], false);
+                if active != "original" {
+                    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                    return;
+                }
+                let mutation = frame_read(&mut socket);
+                assert_eq!(mutation["method"], "thread-follower-steer-turn");
+                assert_eq!(mutation["targetClientId"], "owner");
+                assert_eq!(mutation["params"]["expectedTurnId"], "original");
+                if let Some(turn) = result {
+                    desktop_response(&mut socket, &mutation, json!({"result":{"turnId":turn}}));
+                }
+            });
+            let mut req = request(Provider::Codex);
+            req.operation = Operation::Enqueue;
+            req.session_id = THREAD.into();
+            let client = LocalClients::new(
+                fixture.paths(),
+                vec![SessionTarget {
+                    session_id: THREAD.into(),
+                    ..target(Provider::Codex)
+                }],
+            )
+            .unwrap();
+            let receipt = client.send_codex_reply(req.clone(), "original").unwrap();
+            worker.join().unwrap();
+            // No queue server in this fixture. Only a pre-write mismatch reaches it.
+            assert_eq!(receipt.state, expected);
+            assert_eq!(client.send(req).unwrap().state, expected);
+        }
+    }
+    #[test]
     fn desktop_start_and_steer_preserve_owner_and_request_identity() {
         for active in [false, true] {
             let fixture = Fixture::new();
@@ -1306,4 +1363,105 @@ fn session_gates_go_once_no_one_holds_them_and_still_keep_one_session_in_order()
     drop((held, again));
     drop(service.gate(Provider::Codex, "one-more"));
     assert!(size(&service) <= 1, "{} gates kept", size(&service));
+}
+
+#[test]
+fn codex_reply_748_one_journal_identity_even_if_the_caller_disappears() {
+    struct Route {
+        fail: Option<Failure>,
+        calls: AtomicUsize,
+    }
+    impl CodexTransport for Route {
+        fn deliver(
+            &self,
+            _: &Path,
+            target: &SessionTarget,
+            req: &SendRequest,
+            _: Duration,
+        ) -> Result<Receipt> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.text, "fixture prompt only");
+            assert_eq!(req.request_id, REQUEST);
+            if n == 0 {
+                assert_eq!(req.operation, Operation::Steer);
+                assert_eq!(req.expected_turn_id.as_deref(), Some("turn-a"));
+                if let Some(err) = self.fail.clone() {
+                    return Err(err);
+                }
+            } else {
+                assert_eq!(n, 1);
+                assert_eq!(req.operation, Operation::Enqueue);
+                assert!(req.expected_turn_id.is_none());
+            }
+            let mut receipt = FakeCodex {
+                calls: Arc::new(AtomicUsize::default()),
+                uncertain: false,
+            }
+            .deliver(Path::new(""), target, req, Duration::ZERO)?;
+            receipt.state = if n == 0 {
+                DeliveryState::Steered
+            } else {
+                DeliveryState::Queued
+            };
+            receipt.turn_id = req.expected_turn_id.clone();
+            Ok(receipt)
+        }
+    }
+    for (error, expected, count) in [
+        (None, DeliveryState::Steered, 1),
+        (
+            Some(Failure::Rejected("no longer active".into())),
+            DeliveryState::Queued,
+            2,
+        ),
+        (
+            Some(Failure::Unavailable("no owner".into())),
+            DeliveryState::Queued,
+            2,
+        ),
+        (
+            Some(Failure::AcceptanceUncertain),
+            DeliveryState::Uncertain,
+            1,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut send = request(Provider::Codex);
+        send.operation = Operation::Enqueue;
+        send.session_id = THREAD.into();
+        let route = Arc::new(Route {
+            fail: error,
+            calls: AtomicUsize::default(),
+        });
+        let load = || {
+            LocalClients::with_transport(
+                fixture.paths(),
+                vec![SessionTarget {
+                    session_id: THREAD.into(),
+                    ..target(Provider::Codex)
+                }],
+                route.clone(),
+                Duration::from_secs(1),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            load()
+                .send_codex_reply(send.clone(), "turn-a")
+                .unwrap()
+                .state,
+            expected
+        );
+        assert_eq!(load().send(send.clone()).unwrap().state, expected);
+        assert_eq!(
+            load()
+                .send_codex_reply(send.clone(), "turn-b")
+                .unwrap()
+                .state,
+            expected
+        );
+        send.text.push('!');
+        assert_eq!(load().send(send).unwrap_err(), Failure::IdentityConflict);
+        assert_eq!(route.calls.load(Ordering::SeqCst), count);
+    }
 }

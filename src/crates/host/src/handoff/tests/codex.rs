@@ -209,3 +209,75 @@ fn earlier_codex_reply_consumed_after_close_updates_only_its_own_receipt_748() {
     assert_eq!((h.phase, h.updated_at), (Phase::Ended, 8));
     assert!(lines.sent.borrow().iter().all(|(k, ..)| k != CODEX));
 }
+
+#[test]
+fn only_a_formal_answer_can_follow_its_own_calling_turn_748() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let start = |brief: &str, origin: Option<&str>, now| {
+        desk.start_ruled(
+            &lines,
+            "t1",
+            None,
+            "fixture",
+            None,
+            brief,
+            false,
+            &Rule {
+                doer: Some(CODEX.into()),
+                origin: origin.map(str::to_owned),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap()
+    };
+    let Started::Opening { handoff, project } = start("one", Some("turn-a"), 1) else {
+        panic!()
+    };
+    let id = &handoff.id;
+    desk.open(&lines, id, "one", project.as_deref(), || 2)
+        .unwrap();
+    let get = || desk.lock().get(id).unwrap().clone();
+    assert!(get()
+        .reply_origin("t1", &get().prompt_for(StepKind::Back))
+        .is_none());
+    desk.observe(&turn("complete", "第一项\n审查出口：返修\n结论：需修改"), 3);
+    let first = get();
+    let prompt = first.prompt_for(StepKind::Back);
+    assert_eq!(first.reply_origin("t1", &prompt), Some("turn-a"));
+    assert_eq!(first.reply_origin("other", &prompt), None);
+    assert_eq!(
+        first.reply_origin("t1", &first.prompt_for(StepKind::Again)),
+        None
+    );
+    assert_eq!(first.reply_origin("t1", &format!("{id}-n1")), None);
+    let wire = serde_json::to_string(&first).unwrap();
+    assert!(!wire.contains("turn-a"));
+    let restarted: Handoff = serde_json::from_str(&wire).unwrap();
+    assert_eq!(restarted.reply_origin("t1", &prompt), None);
+    assert!(desk.drive(&lines, 4));
+    start("two", Some("turn-b"), 5);
+    assert!(matches!(
+        start("two", Some("wrong"), 6),
+        Started::Sent { repeated: true, .. }
+    ));
+    assert_eq!(get().reply_origin("t1", &prompt), None);
+    desk.observe(&turn("complete", "第二项\n审查出口：返修\n结论：需修改"), 7);
+    let second = get();
+    let second_id = second.prompt_for(StepKind::Back);
+    assert_ne!(second_id, prompt);
+    assert_eq!(second.reply_origin("t1", &prompt), None);
+    assert_eq!(second.reply_origin("t1", &second_id), Some("turn-b"));
+    assert!(desk.drive(&lines, 8));
+    start("three", None, 9);
+    desk.observe(
+        &turn("complete", "第三项\n审查出口：返修\n结论：需修改"),
+        10,
+    );
+    let third = get();
+    assert_eq!(
+        third.reply_origin("t1", &third.prompt_for(StepKind::Back)),
+        None
+    );
+}
