@@ -44,8 +44,27 @@ pub(super) fn deliver(
     if let Some(receipt) = desktop(data, target, request, thread, timeout)? {
         return Ok(receipt);
     }
-    tui::cli(data, target, request, thread, timeout)
+    tui::cli(data, target, request, thread, timeout, false)
 }
+
+/// Desktop v1 only checks a snapshot before sending. The native TUI's
+/// turn/steer is conditional on expectedTurnId at the receiver itself.
+pub(super) fn steer_reply(
+    data: &Path,
+    target: &SessionTarget,
+    request: &SendRequest,
+    timeout: Duration,
+) -> Result<Receipt> {
+    let thread = target.thread_id.as_deref().unwrap_or_default();
+    if !valid_uuid(thread)
+        || request.operation != Operation::Steer
+        || !request.expected_turn_id.as_deref().is_some_and(valid_name)
+    {
+        return Err(Failure::InvalidInput("Codex review target".into()));
+    }
+    tui::cli(data, target, request, thread, timeout, true)
+}
+
 /// Codex's queue takes the input without loading the thread: whichever app
 /// has the thread open sends it as a new turn once the thread is idle, after
 /// a turn in progress. It goes through the shared daemon when one runs, else

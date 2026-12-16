@@ -31,6 +31,7 @@ impl Write for TrackedSocket {
 pub(super) struct Cli {
     pub(super) socket: WebSocket<TrackedSocket>,
     next_id: u64,
+    pub(super) formal_reply: bool,
 }
 impl Cli {
     pub(super) fn connect(path: &Path, timeout: Duration) -> Result<Self> {
@@ -45,7 +46,11 @@ impl Cli {
         let (socket, _) =
             tungstenite::client::client_with_config("ws://localhost/", stream, Some(config))
                 .map_err(|e| Failure::Protocol(format!("CLI websocket handshake: {e}")))?;
-        let mut connection = Self { socket, next_id: 1 };
+        let mut connection = Self {
+            socket,
+            next_id: 1,
+            formal_reply: false,
+        };
         connection.request("initialize",json!({"clientInfo":{"name":"agent_hud","title":"Agent HUD","version":"0.1.0"},"capabilities":{"experimentalApi":true}}),false)?;
         connection
             .socket
@@ -83,6 +88,19 @@ impl Cli {
                     continue;
                 }
                 if let Some(error) = value.get("error") {
+                    // A review may fall back to the queue on a definite refusal.
+                    // Only invalid request, method or params establish that the
+                    // mutation did not run. Never replay an ambiguous answer.
+                    if self.formal_reply
+                        && mutation
+                        && (value.get("result").is_some()
+                            || !matches!(error["code"].as_i64(), Some(-32602..=-32600))
+                            || !error["message"]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty()))
+                    {
+                        return Err(Failure::AcceptanceUncertain);
+                    }
                     return Err(Failure::Rejected(format!(
                         "{}: {}",
                         error["code"],

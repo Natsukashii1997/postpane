@@ -23,6 +23,18 @@ pub trait CodexTransport: Send + Sync {
         request: &SendRequest,
         timeout: Duration,
     ) -> Result<Receipt>;
+
+    /// Only opt in when the receiving endpoint rejects a different active
+    /// turn before accepting any words. A post-send check is too late.
+    fn steer_reply(
+        &self,
+        _data: &Path,
+        _target: &SessionTarget,
+        _request: &SendRequest,
+        _timeout: Duration,
+    ) -> Result<Receipt> {
+        Err(Failure::Unavailable("No turn-bound Codex receiver".into()))
+    }
 }
 /// The installed clients. With `queue` set, an `enqueue` that finds no
 /// shared daemon goes into Codex's queue through a short-lived app-server.
@@ -47,6 +59,16 @@ impl CodexTransport for NativeCodexTransport {
         timeout: Duration,
     ) -> Result<Receipt> {
         transport::deliver(data, target, request, timeout, self.queue.as_ref())
+    }
+
+    fn steer_reply(
+        &self,
+        data: &Path,
+        target: &SessionTarget,
+        request: &SendRequest,
+        timeout: Duration,
+    ) -> Result<Receipt> {
+        transport::steer_reply(data, target, request, timeout)
     }
 }
 
@@ -176,8 +198,8 @@ pub fn current_desktop_turn(state: &serde_json::Value) -> Result<Option<(String,
     )
 }
 
-/// The native adapters check the exact turn before mutation and report
-/// AcceptanceUncertain after an ambiguous write. Never auto-start a turn.
+/// Only a turn-bound receiver may append a review to a running turn.
+/// In particular, never try Desktop v1 or automatically start a turn.
 pub(super) fn deliver_reply(
     channel: &dyn CodexTransport,
     data: &Path,
@@ -191,7 +213,7 @@ pub(super) fn deliver_reply(
         expected_turn_id: Some(origin.into()),
         ..request.clone()
     };
-    match channel.deliver(data, target, &steer, timeout) {
+    match channel.steer_reply(data, target, &steer, timeout) {
         Ok(receipt)
             if receipt.state == DeliveryState::Steered
                 && receipt.turn_id.as_deref() == Some(origin)
@@ -203,8 +225,7 @@ pub(super) fn deliver_reply(
         }
         Ok(_) | Err(Failure::AcceptanceUncertain) => Err(Failure::AcceptanceUncertain),
         // No owner, no matching active turn, or a failed read before sending.
-        // Both native adapters convert ambiguous transport errors after the
-        // first byte of a mutation into AcceptanceUncertain.
+        // Ambiguous writes return AcceptanceUncertain above.
         Err(
             Failure::Rejected(_)
             | Failure::Unavailable(_)

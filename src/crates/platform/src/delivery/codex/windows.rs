@@ -51,6 +51,16 @@ pub(super) fn deliver(
     })
 }
 
+/// With Desktop v1 alone, a formal reply must take the queue.
+pub(super) fn steer_reply(
+    _data: &Path,
+    _target: &SessionTarget,
+    _request: &SendRequest,
+    _timeout: Duration,
+) -> Result<Receipt> {
+    Err(Failure::Unavailable("No turn-bound Codex receiver".into()))
+}
+
 /// Windows has no shared CLI daemon to start a thread in: the caller starts
 /// it through a short-lived app-server, with or without the desktop app.
 pub(crate) fn start_in_daemon(

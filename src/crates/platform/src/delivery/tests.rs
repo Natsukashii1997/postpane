@@ -868,10 +868,12 @@ mod native {
         let receipt = review_client(&fixture)
             .send_codex_reply(review_request(), "original")
             .unwrap();
-        if let Ok(mut done) = UnixStream::connect(&path) {
-            frame_send(&mut done, json!({"done": true}));
+        let mut done = UnixStream::connect(&path).ok();
+        if let Some(socket) = done.as_mut() {
+            frame_send(socket, json!({"done": true}));
         }
         worker.join().unwrap();
+        drop(done);
         // No CLI or queue server is available here.
         assert_eq!(receipt.state, DeliveryState::Failed);
     }
@@ -896,6 +898,8 @@ mod native {
             ("refused", DeliveryState::Queued),
             ("disconnect", DeliveryState::Uncertain),
             ("changed", DeliveryState::Uncertain),
+            ("mixed", DeliveryState::Uncertain),
+            ("server-error", DeliveryState::Uncertain),
         ] {
             let fixture = Fixture::new();
             let path = fixture
@@ -938,6 +942,12 @@ mod native {
                         "accepted" => ws_reply(&mut ws, &steer, json!({"turnId":"original"})),
                         "changed" => ws_reply(&mut ws, &steer, json!({"turnId":"different"})),
                         "disconnect" => (),
+                        "mixed" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"result":{"turnId":"original"},"error":null}).to_string().into()
+                        )).unwrap(),
+                        "server-error" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"error":{"code":-32603,"message":"internal error"}}).to_string().into()
+                        )).unwrap(),
                         "refused" => ws.send(tungstenite::Message::Text(
                             json!({"id":steer["id"],"error":{"code":-32602,"message":"turn no longer active"}}).to_string().into()
                         )).unwrap(),
@@ -1470,6 +1480,17 @@ fn codex_reply_748_one_journal_identity_even_if_the_caller_disappears() {
         calls: AtomicUsize,
     }
     impl CodexTransport for Route {
+        fn steer_reply(
+            &self,
+            data: &Path,
+            target: &SessionTarget,
+            req: &SendRequest,
+            timeout: Duration,
+        ) -> Result<Receipt> {
+            assert_eq!(req.operation, Operation::Steer);
+            self.deliver(data, target, req, timeout)
+        }
+
         fn deliver(
             &self,
             _: &Path,

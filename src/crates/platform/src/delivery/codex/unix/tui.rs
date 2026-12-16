@@ -10,11 +10,13 @@ pub(super) fn cli(
     request: &SendRequest,
     thread: &str,
     timeout: Duration,
+    formal_reply: bool,
 ) -> Result<Receipt> {
     let mut connection = Cli::connect(
         &data.join("app-server-control/app-server-control.sock"),
         timeout,
     )?;
+    connection.formal_reply = formal_reply;
     let input = json!([{"type":"text","text":request.text,"text_elements":[]}]);
     let message_id = format!("agent-hud:{}", request.request_id);
     let mut cursor: Option<String> = None;
