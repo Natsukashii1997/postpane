@@ -6386,6 +6386,7 @@ for (const source of [
   "state sync",
   "report from the old document",
   "worker with only state sync",
+  "report predating the current document",
   "missing document identity",
 ]) {
   test(`a ${source} cannot finish a reload (#746)`, async () => {
@@ -6407,7 +6408,7 @@ for (const source of [
         { tab, documentId },
       );
     if (!source.startsWith("worker") && !source.startsWith("missing"))
-      report("old");
+      report(source.startsWith("report predating") ? "earlier" : "old");
     const send = chrome.tabs.sendMessage;
     const events = [];
     chrome.tabs.sendMessage = async (id, message) => {
@@ -6420,7 +6421,8 @@ for (const source of [
           // Reconnecting reads the old document before the new one reports.
           await listeners.installed({ reason: "update" });
           await tick();
-        } else report("old");
+        } else if (source.startsWith("report predating")) report("earlier");
+        else report("old");
         setImmediate(() => {
           events.push("new page");
           report("new");
