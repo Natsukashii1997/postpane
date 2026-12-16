@@ -94,6 +94,7 @@ pub(super) fn codex_formal(
     match result {
         Ok(receipt) => posted(
             receipt.state,
+            receipt.at_ms,
             receipt.owner_client_id.as_deref(),
             receipt.reason,
         ),
@@ -104,6 +105,7 @@ pub(super) fn codex_formal(
 
 pub(super) fn posted(
     state: DeliveryState,
+    at_ms: u64,
     owner: Option<&str>,
     reason: Option<String>,
 ) -> Result<Posted, Unsent> {
@@ -113,7 +115,8 @@ pub(super) fn posted(
         Steered if owner == Some("relay_receive") => Posted::Confirmed(Delivery::Taken),
         Taken => Posted::Confirmed(Delivery::Taken),
         Started | Steered => Posted::Confirmed(Delivery::Started),
-        Waiting | Queued => Posted::Confirmed(Delivery::Waiting),
+        Queued => Posted::Queued(i64::try_from(at_ms).unwrap_or_else(|_| super::now_ms())),
+        Waiting => Posted::Confirmed(Delivery::Waiting),
         _ => {
             return Err(Unsent::Failed(reason.unwrap_or_else(|| {
                 l10n::text("Codex 没收下", "Codex did not take the words")
