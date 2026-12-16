@@ -6215,6 +6215,7 @@ test("missing view 734: a blank original cannot strand the verified copy on a la
   const api = kit.chrome.tabs;
   const send = api.sendMessage;
   let ready = false;
+  let documentNumber = 0;
   const checked = [];
   api.sendMessage = async (id, m) => {
     if (m.op === "reload") {
@@ -6226,7 +6227,7 @@ test("missing view 734: a blank original cannot strand the verified copy on a la
             hidden: true,
             streaming: false,
           },
-          { tab: { id }, documentId: "fresh" },
+          { tab: { id }, documentId: `fresh-${++documentNumber}` },
         ),
       );
       return true;

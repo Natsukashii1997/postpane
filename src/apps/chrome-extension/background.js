@@ -1234,6 +1234,7 @@ async function loadIdle(tabId, conversation, until, held = {}) {
     return false;
   }
   const listed = pages.get(tabId);
+  const previous = reports.get(tabId);
   pages.delete(tabId);
   const said = await by(until, () =>
     chrome.tabs.sendMessage(
@@ -1249,7 +1250,13 @@ async function loadIdle(tabId, conversation, until, held = {}) {
     if (listed && !pages.has(tabId)) pages.set(tabId, listed);
     return false;
   }
-  const page = await afterReload(tabId, conversation, until, { documentId });
+  const page = await afterReload(
+    tabId,
+    conversation,
+    until,
+    previous,
+    documentId,
+  );
   const back = !!page && Date.now() < until;
   // `by` gives null for no word in time (#703 review P2-01).
   if (!back) held.why = said === null ? "silent" : "not-back";
@@ -1258,9 +1265,10 @@ async function loadIdle(tabId, conversation, until, held = {}) {
 
 // A fresh report can arrive before the reload call resolves. Keep it even
 // across a resync, but never accept the old document changing visibility.
-function afterReload(tabId, conversation, until, previous) {
+function afterReload(tabId, conversation, until, previous, current) {
   const fresh = (page) =>
     page !== previous &&
+    (!current || (!!page.documentId && page.documentId !== current)) &&
     page.conversation === conversation &&
     (!previous?.documentId ||
       (!!page.documentId && page.documentId !== previous.documentId));
