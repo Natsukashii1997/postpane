@@ -2041,6 +2041,11 @@ for (const [n, mode] of [
   "withdrawn",
   "paused",
   "used",
+  "behind prior",
+  "behind current",
+  "behind unrelated",
+  "behind wrong answer",
+  "behind used",
 ].entries()) {
   test(
     "previous turn 734: short answer while the original shows a long prior answer - " +
@@ -2058,15 +2063,34 @@ for (const [n, mode] of [
       served.set(
         url,
         html(
-          mode === "unrelated" ? other : p1,
-          mode === "another reply" ? other : m1,
+          mode.endsWith("unrelated")
+            ? other
+            : mode === "behind current"
+              ? p2
+              : p1,
+          mode === "another reply" || mode === "behind wrong answer"
+            ? other
+            : mode === "behind current"
+              ? m2
+              : m1,
           "旧".repeat(3652),
         ),
       );
       const { page, id } = await open(n2);
       served.set(url, html(p2, m2, "新".repeat(77)));
       const before = loads.get(url);
-      if (mode === "used") await page.locator(".ProseMirror").click();
+      if (mode.startsWith("behind")) {
+        await page.evaluate(() => {
+          const box = document.querySelector("main");
+          box.style.cssText = "height:120px;overflow-y:auto";
+          box.insertAdjacentHTML(
+            "beforeend",
+            '<div style="height:1400px"></div><button class="scroll-to-bottom">down</button>',
+          );
+          box.scrollTop = 0;
+        });
+      }
+      if (mode.endsWith("used")) await page.locator(".ProseMirror").click();
       const front = await context.newPage();
       await front.bringToFront();
       try {
@@ -2127,7 +2151,12 @@ for (const [n, mode] of [
           },
           { id, p1, m1, p2, m2, mode },
         );
-        const recover = mode === "early" || mode === "scheduled";
+        const recover = [
+          "early",
+          "scheduled",
+          "behind prior",
+          "behind current",
+        ].includes(mode);
         assert.deepEqual(result, {
           made: recover,
           turns: recover ? [[m2, 77, true]] : [],
