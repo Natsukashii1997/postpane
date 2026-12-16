@@ -6226,7 +6226,7 @@ test("missing view 734: a blank original cannot strand the verified copy on a la
             hidden: true,
             streaming: false,
           },
-          { tab: { id } },
+          { tab: { id }, documentId: "fresh" },
         ),
       );
       return true;

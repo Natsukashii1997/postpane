@@ -2149,3 +2149,48 @@ for (const [n, mode] of [
     },
   );
 }
+
+test("reload 748: state alone after worker restart, with a live old document reporting late", async () => {
+  const { tabId, id } = await open(7480);
+  const request = "h748~send1795233002405";
+  asked.set(address(id), "【驿窗送审 " + request + "】下一轮");
+  const result = await worker.evaluate(
+    async ({ tabId, id, request }) => {
+      reports.clear();
+      pages.clear();
+      await resync();
+      if (pages.get(tabId)?.conversation !== id || reports.has(tabId))
+        throw Error("expected state only");
+      const send = chrome.tabs.sendMessage;
+      const order = [];
+      chrome.tabs.sendMessage = async (...args) => {
+        if (args[0] === tabId && args[1].op === "reload") {
+          const [before] = await chrome.scripting.executeScript({
+            target: { tabId },
+            func: () => document.dispatchEvent(new Event("visibilitychange")),
+          });
+          if (!before.documentId || before.documentId !== args[2]?.documentId)
+            throw Error("reload was not bound to the old document");
+          for (let n = 0; n < 50 && !reports.get(tabId); n++)
+            await new Promise((r) => setTimeout(r, 20));
+          if (reports.get(tabId)?.documentId !== before.documentId)
+            throw Error("missing late report");
+          order.push(before.documentId);
+        }
+        if (args[0] === tabId && args[1].op === "asked")
+          order.push(reports.get(tabId)?.documentId);
+        return send.apply(chrome.tabs, args);
+      };
+      try {
+        return { found: await find(id, request, "p8"), order };
+      } finally {
+        chrome.tabs.sendMessage = send;
+      }
+    },
+    { tabId, id, request },
+  );
+  assert.deepEqual(result.found, { outcome: "there", promptId: "p8" });
+  assert.equal(result.order.length, 2);
+  assert.ok(result.order[1]);
+  assert.notEqual(result.order[0], result.order[1]);
+});
