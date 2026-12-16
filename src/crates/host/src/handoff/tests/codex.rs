@@ -184,3 +184,28 @@ fn a_codex_doer_is_never_run_as_a_claude_session() {
     assert!(sent_as(&lines, "withdraw").is_empty());
     assert!(sent_as(&lines, "wake").is_empty());
 }
+
+#[test]
+fn earlier_codex_reply_consumed_after_close_updates_only_its_own_receipt_748() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let id = codex_opened(&desk, &lines, None).id;
+    {
+        let mut book = desk.lock();
+        assert!(book.replied("c-new", "first", Some("m1"), 3));
+        assert!(book.returned(&id, StepKind::Back, "first", "p1", true, 4));
+        assert!(book.asked(&id, None, "next", 5));
+        assert!(book.replied("c-new", "second", Some("m2"), 6));
+        assert!(book.returned(&id, StepKind::Back, "second", "p2", true, 7));
+        assert!(book.passed(&id, "done", 8));
+    }
+    left_by(&lines, "p1", "started", None);
+    left_by(&lines, "p2", "waiting", None);
+    assert!(desk.track(&lines, 9));
+    let book = desk.lock();
+    let h = book.get(&id).unwrap();
+    let states: Vec<_> = h.steps.iter().filter_map(|s| s.delivery).collect();
+    assert_eq!(states, [Delivery::Started, Delivery::Waiting]);
+    assert_eq!((h.phase, h.updated_at), (Phase::Ended, 8));
+    assert!(lines.sent.borrow().iter().all(|(k, ..)| k != CODEX));
+}
