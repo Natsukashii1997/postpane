@@ -214,6 +214,7 @@ fn earlier_codex_reply_consumed_after_close_updates_only_its_own_receipt_748() {
 fn only_a_formal_answer_can_follow_its_own_calling_turn_748() {
     let (_temp, desk) = desk();
     let lines = Fake::default();
+    desk.set_review_limit(5).unwrap();
     let start = |brief: &str, origin: Option<&str>, now| {
         desk.start_ruled(
             &lines,

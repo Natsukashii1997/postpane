@@ -6,6 +6,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { EngineClient } from "@agent-hud/engine-client";
+import { caller, launchedBy } from "./caller.ts";
 import { registerRelayTools } from "./relay.ts";
 import type { Snapshot } from "@agent-hud/protocol";
 
@@ -119,35 +120,6 @@ const hostSchema = (
     jsonSchema: { input: () => schema, output: () => schema },
   },
 });
-/** The agent session that called, as its client names it and never as an argument the
- * agent writes: Codex and Antigravity in each call's `_meta`, Claude Code in the
- * environment it starts this relay with. DeepSeek Harness names neither: it runs one
- * relay per host for all its sessions. For a call no client names, the relay says which
- * process started it (`parent`), and the app finds the session from what Agent HUD's
- * plugin in that Harness host noted. On Windows the app's `--mcp` launcher stays as
- * this relay's parent, so it names the client in AGENTHUD_MCP_PARENT. */
-const launchedBy = (() => {
-  const named = Number(process.env.AGENTHUD_MCP_PARENT);
-  return Number.isSafeInteger(named) && named > 0 ? named : process.ppid;
-})();
-const caller = (meta: Record<string, unknown> | undefined) => {
-  const turn = meta?.["x-codex-turn-metadata"] as
-    Record<string, unknown> | undefined;
-  const thread = meta?.threadId ?? turn?.thread_id;
-  if (typeof thread === "string" && thread)
-    return {
-      client: "codex",
-      sessionId: thread,
-      turnId: typeof turn?.turn_id === "string" ? turn.turn_id : null,
-    };
-  const cascade = meta?.["antigravity.google/conversation_id"];
-  if (typeof cascade === "string" && cascade)
-    return { client: "antigravity", sessionId: cascade, turnId: null };
-  const session = process.env.CLAUDE_CODE_SESSION_ID;
-  return session
-    ? { client: "claude", sessionId: session, turnId: null }
-    : null;
-};
 const keys = z.array(z.string().min(1));
 const period = z.enum(["day", "week", "month"]);
 const measures = z.array(

@@ -21,6 +21,8 @@ pub(crate) struct Rule {
     pub(crate) extra: Option<String>,
     /// The client doing the work when it is not Claude Code: `codex` (#280).
     pub(crate) doer: Option<String>,
+    /// Codex's own call metadata, never a tool argument or a later active turn.
+    pub(crate) origin: Option<String>,
     /// The review chain it goes on with, when named (#347).
     pub(crate) chain: Option<String>,
     /// The commit under review, when named; else the brief's (#347).
@@ -55,7 +57,11 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+#[path = "handoff/back/desk_tracking.rs"]
+mod tracking;
 pub(crate) use gate::read_ref;
+#[path = "handoff/sending/desk_codex.rs"]
+mod codex_out;
 #[path = "handoff/gate/desk_guard.rs"]
 mod guard;
 #[path = "handoff/back/desk_held.rs"]
@@ -163,6 +169,15 @@ pub(crate) trait Lines {
     /// Leaves words for a Claude Code session running now, under `id` (#257):
     /// words left under it before are `Unsent::Again`.
     fn reply(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent>;
+    /// Only a formal answer can follow its original caller into a running turn.
+    fn formal(&self, handoff: &Handoff, id: &str, text: &str) -> Result<(), Unsent> {
+        self.reply(
+            handoff.doer.as_deref().unwrap_or(CLAUDE),
+            &handoff.claude_session,
+            id,
+            text,
+        )
+    }
     /// Leaves words for a Claude Code session and says which, to follow
     /// them (`left`).
     fn leave(&self, session: &str, text: &str) -> Result<String, String>;
@@ -876,6 +891,7 @@ impl Desk {
             // Which round it is, and the chain's newest problem ledger (#347).
             let carry = self.carry(book, &handoff.id);
             book.extend_brief(&handoff.id, &carry);
+            book.bind_origin(&handoff.id, rule.origin.as_deref(), None);
             book.get(&handoff.id).cloned().unwrap_or(handoff)
         });
         Ok(Started::Opening {
@@ -985,7 +1001,7 @@ impl Desk {
         // cannot let an answer pass (L3 P1-10): not kept, not sent; nor
         // when the handoff ended meanwhile (round 5 P1-18).
         let kept = self.change_kept(|book| {
-            book.ask_pending(
+            let kept = book.ask_pending(
                 &handoff.id,
                 book::Pending {
                     request: request.clone(),
@@ -995,7 +1011,11 @@ impl Desk {
                     words: Some(sent.to_owned()),
                     ..Default::default()
                 },
-            )
+            );
+            if kept {
+                book.bind_origin(&handoff.id, rule.origin.as_deref(), Some(&request));
+            }
+            kept
         })?;
         if !kept {
             return Err(guard::moved_meanwhile());
@@ -1261,84 +1281,6 @@ impl Desk {
             .any(|h| h.next().is_some() || h.held_answer());
         waiting && self.drive(lines, now)
     }
-    /// Follow the newest letter every time. Codex may start older queued
-    /// letters after the review ends. Reconcile those too, without reading
-    /// every older transcript on each sidebar refresh.
-    pub(crate) fn track(&self, lines: &dyn Lines, now: i64) -> bool {
-        let older = {
-            let mut last = self
-                .older_receipts_at
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let due = last.is_none_or(|at| now < at || now.saturating_sub(at) >= 30_000);
-            if due {
-                *last = Some(now);
-            }
-            due
-        };
-        let pending = self
-            .lock()
-            .list
-            .iter()
-            .filter(|h| h.live() || now - h.updated_at < FAILED_SHOWN_MS)
-            .flat_map(|h| {
-                let all = older && h.doer.as_deref() == Some(CODEX);
-                h.steps
-                    .iter()
-                    .rev()
-                    .filter(|s| matches!(s.kind, StepKind::Back | StepKind::Again))
-                    .take(if all { usize::MAX } else { 1 })
-                    .filter_map(move |step| {
-                        let delivery = step
-                            .delivery
-                            .filter(|d| matches!(d, Delivery::Waiting | Delivery::Taken))?;
-                        Some((
-                            h.id.clone(),
-                            (
-                                h.doer.clone().unwrap_or_else(|| CLAUDE.into()),
-                                h.claude_session.clone(),
-                            ),
-                            (step.prompt.clone()?, step.text.clone().unwrap_or_default()),
-                            delivery,
-                        ))
-                    })
-            })
-            .collect::<Vec<_>>();
-        let mut changed = false;
-        for (id, (doer, session), (prompt, words), was) in pending {
-            let Some((state, reason)) = lines.left(&doer, &session, &prompt, &words) else {
-                continue;
-            };
-            let delivery = match state.as_str() {
-                "taken" => Delivery::Taken,
-                "started" => Delivery::Started,
-                "refused" => Delivery::Refused,
-                "expired" => Delivery::Expired,
-                "cancelled" => Delivery::Cancelled,
-                _ => continue,
-            };
-            if delivery == was {
-                continue;
-            }
-            // Given up after the handoff ended (an end's answer queued,
-            // #316): the card says the session never had it.
-            let ended = !self.lock().get(&id).is_some_and(Handoff::live);
-            let reason = if ended {
-                end_undelivered(&state)
-            } else {
-                undelivered(&state, reason.as_deref())
-            };
-            let reason = by_doer(&reason, Some(&doer));
-            changed |= self.change(|book| {
-                if delivery.gave_up() {
-                    book.undelivered(&id, &prompt, delivery, &reason, now)
-                } else {
-                    book.delivery(&id, &prompt, delivery, now)
-                }
-            });
-        }
-        changed
-    }
     /// Sends the answer back to Claude for `next`, then ends or stops the
     /// handoff as `next` says — only once it reached Claude or its queue,
     /// or, for an end, once it could not (#316): the card says which.
@@ -1420,7 +1362,7 @@ impl Desk {
             lines
                 .reaches(doer, session)
                 .map_err(Unsent::Failed)
-                .and_then(|()| lines.reply(doer, session, &prompt, &text))
+                .and_then(|()| lines.formal(&handoff, &prompt, &text))
         };
         if let Err(Unsent::Failed(first)) = send() {
             // Its process stopped: nothing runs in it to take the words, so
@@ -1840,6 +1782,10 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
     let rule = Rule {
         risk: params["risk"].as_str().map(str::to_owned),
         extra: params["extra"].as_str().map(str::to_owned),
+        origin: caller["turnId"]
+            .as_str()
+            .filter(|turn| doer.as_deref() == Some(CODEX) && uuid::Uuid::parse_str(turn).is_ok())
+            .map(str::to_owned),
         doer,
         chain: params["chain"].as_str().map(str::to_owned),
         head: params["head"].as_str().map(str::to_owned),

@@ -43,6 +43,27 @@ impl LocalClients {
         Ok(())
     }
     pub fn send_at(&self, request: SendRequest, now: SystemTime) -> Result<Receipt> {
+        self.submit(request, now, None)
+    }
+
+    /// A formal reply retains the queue request as its durable identity.
+    /// The calling turn is a transient routing hint, never a second attempt.
+    pub fn send_codex_reply(&self, request: SendRequest, turn: &str) -> Result<Receipt> {
+        if request.provider != Provider::Codex
+            || request.operation != Operation::Enqueue
+            || request.expected_turn_id.is_some()
+            || !valid_name(turn)
+        {
+            return Err(Failure::InvalidInput("Codex review origin".into()));
+        }
+        self.submit(request, SystemTime::now(), Some(turn))
+    }
+    fn submit(
+        &self,
+        request: SendRequest,
+        now: SystemTime,
+        origin: Option<&str>,
+    ) -> Result<Receipt> {
         validate(&request)?;
         let gate = self.gate(request.provider, &request.session_id);
         let _guard = gate
@@ -69,6 +90,9 @@ impl LocalClients {
             }
         }
         let target = self.target_of(&request)?;
+        if origin.is_some() && target.thread_id.as_ref() != Some(&request.session_id) {
+            return Err(Failure::InvalidInput("Codex review thread".into()));
+        }
         self.check_client(&request, now)?;
         let mut receipt = Receipt {
             provider: request.provider,
@@ -109,6 +133,14 @@ impl LocalClients {
                     receipt.reason = None;
                     receipt.clone()
                 }),
+            Provider::Codex if origin.is_some() => codex::deliver_reply(
+                self.codex.as_ref(),
+                &self.paths.codex_data,
+                &target,
+                &request,
+                origin.expect("matched above"),
+                self.timeout,
+            ),
             Provider::Codex => {
                 self.codex
                     .deliver(&self.paths.codex_data, &target, &request, self.timeout)

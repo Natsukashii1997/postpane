@@ -38,7 +38,13 @@ impl Desk {
         if let Err(Unsent::Failed(error)) = lines
             .reaches(doer, session)
             .map_err(Unsent::Failed)
-            .and_then(|()| lines.reply(doer, session, &prompt, text))
+            .and_then(|()| {
+                if auto && kind == StepKind::Back {
+                    lines.formal(handoff, &prompt, text)
+                } else {
+                    lines.reply(doer, session, &prompt, text)
+                }
+            })
         {
             if let Err(Unsent::Failed(_)) = lines.queue(doer, session, &prompt, text) {
                 return Err(error);

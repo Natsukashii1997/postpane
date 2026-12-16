@@ -107,7 +107,7 @@ pub(super) fn deliver(
     connection.renew(timeout);
     let message_id = format!("agent-hud:{}", request.request_id);
     let input = json!([{"type":"text","text":request.text,"text_elements":[]}]);
-    let (method, version, params) = match selected {
+    let (method, version, mut params) = match selected {
         Operation::Start => (
             "thread-follower-start-turn",
             2,
@@ -120,6 +120,9 @@ pub(super) fn deliver(
         ),
         _ => return Err(Failure::Unsupported("Desktop operation".into())),
     };
+    if request.operation == Operation::Steer {
+        params["expectedTurnId"] = json!(request.expected_turn_id);
+    }
     let mut wrote = false;
     let response = connection
         .request(
@@ -131,6 +134,9 @@ pub(super) fn deliver(
             Some(&mut || wrote = true),
         )
         .map_err(|error| match &error {
+            // The owner may have processed the steer before an IPC error.
+            // Only an explicit pre-write refusal is safe to fall back from.
+            _ if wrote && request.operation == Operation::Steer => Failure::AcceptanceUncertain,
             IpcError::Rejected(reason)
                 if !matches!(
                     reason.as_str(),

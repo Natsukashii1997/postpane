@@ -826,7 +826,7 @@ mod native {
         ] {
             let fixture = Fixture::new();
             let path = fixture.paths().codex_data.join("ipc/ipc.sock");
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
             let listener = UnixListener::bind(path).unwrap();
             let worker = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();

@@ -175,3 +175,43 @@ pub fn current_desktop_turn(state: &serde_json::Value) -> Result<Option<(String,
             .collect(),
     )
 }
+
+/// The native adapters check the exact turn before mutation and report
+/// AcceptanceUncertain after an ambiguous write. Never auto-start a turn.
+pub(super) fn deliver_reply(
+    channel: &dyn CodexTransport,
+    data: &Path,
+    target: &SessionTarget,
+    request: &SendRequest,
+    origin: &str,
+    timeout: Duration,
+) -> Result<Receipt> {
+    let steer = SendRequest {
+        operation: Operation::Steer,
+        expected_turn_id: Some(origin.into()),
+        ..request.clone()
+    };
+    match channel.deliver(data, target, &steer, timeout) {
+        Ok(receipt)
+            if receipt.state == DeliveryState::Steered
+                && receipt.turn_id.as_deref() == Some(origin)
+                && receipt.session_id == request.session_id
+                && receipt.thread_id == target.thread_id
+                && receipt.request_id == request.request_id =>
+        {
+            Ok(receipt)
+        }
+        Ok(_) | Err(Failure::AcceptanceUncertain) => Err(Failure::AcceptanceUncertain),
+        // No owner, no matching active turn, or a failed read before sending.
+        // Both native adapters convert ambiguous transport errors after the
+        // first byte of a mutation into AcceptanceUncertain.
+        Err(
+            Failure::Rejected(_)
+            | Failure::Unavailable(_)
+            | Failure::TimedOut
+            | Failure::Protocol(_)
+            | Failure::Io(_),
+        ) => channel.deliver(data, target, request, timeout),
+        Err(other) => Err(other),
+    }
+}
