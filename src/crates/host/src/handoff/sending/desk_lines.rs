@@ -13,6 +13,9 @@ use tauri::Manager;
 /// and for a Codex doer (#280) the senders agent messages keep (#278).
 pub(super) struct AppLines<'a>(pub(super) &'a tauri::AppHandle);
 impl Lines for AppLines<'_> {
+    fn delivery_host(&self) -> Option<tauri::AppHandle> {
+        Some(self.0.clone())
+    }
     fn connected(&self) -> bool {
         self.0
             .try_state::<crate::chatgpt::ChatGpt>()

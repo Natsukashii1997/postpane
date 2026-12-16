@@ -60,6 +60,10 @@ mod gate;
 #[path = "handoff/back/desk_post.rs"]
 mod post;
 use post::{Posted, Route};
+#[path = "handoff/back/desk_background.rs"]
+mod background;
+#[path = "handoff/back/desk_compat.rs"]
+pub(crate) mod compat;
 #[path = "handoff/back/desk_receive.rs"]
 mod receive;
 #[path = "handoff/back/desk_tracking.rs"]
@@ -118,6 +122,9 @@ const FAILED_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The ways words travel, as the app has them; tests pass their own.
 pub(crate) trait Lines {
+    fn delivery_host(&self) -> Option<tauri::AppHandle> {
+        None
+    }
     /// Whether the ChatGPT extension is connected.
     fn connected(&self) -> bool;
     /// Opens a conversation (in `project`) with `text`, listed under
@@ -345,6 +352,7 @@ pub(crate) struct Desk {
     /// connected, as `reread` last looked (#669); None: not since the start.
     passed: Mutex<Option<(i64, bool)>>,
     inbox: receive::Inbox,
+    returning: background::Jobs,
     older_receipts_at: Mutex<Option<i64>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
@@ -431,6 +439,7 @@ impl Desk {
             undrawn: Mutex::new(HashMap::new()),
             passed: Mutex::new(None),
             inbox: Default::default(),
+            returning: Default::default(),
             older_receipts_at: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
@@ -1256,7 +1265,7 @@ impl Desk {
             changed |= if next == Next::Format {
                 self.ask_format(lines, &id, now)
             } else {
-                self.auto_back(lines, &id, next, now)
+                self.run_back(lines, &id, Some(next), now)
             };
         }
         let held = self
@@ -1273,7 +1282,7 @@ impl Desk {
         for (id, conversation) in held {
             // The half of one is not handed back either (#669).
             let half = conversation.is_some_and(|c| self.unfinished(lines, &id, &c, now));
-            changed |= !half && self.hand_held(lines, &id, now);
+            changed |= !half && self.run_back(lines, &id, None, now);
         }
         changed
     }
@@ -1870,8 +1879,11 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         .as_str()
         .and_then(|id| app.try_state::<Desk>()?.receive_args(id, caller));
     if let Some(args) = receive {
-        answer["receive"] = args;
-        answer["message"]=json!(format!("{message} 等回信时请在当前轮立刻用 receive 里的 handoffId 和 ask 调用 relay_receive。返回 waiting 就继续收信，不要重发。"));
+        compat::instructions(&mut answer, &message, args);
+    } else if caller["client"] == CODEX {
+        answer["message"] = json!(format!(
+            "{message} 未能绑定本轮收信，回信可能排队。入队不能证明本轮已收到。"
+        ));
     } else {
         answer["message"] = json!(message);
     }
@@ -1885,12 +1897,18 @@ pub(crate) fn relay_tool(
     params: &Value,
 ) -> Result<Value, String> {
     match method {
+        "host_tool" if params["name"] == "relay_receive" => {
+            compat::hosted(&*app.try_state::<Desk>().ok_or_else(demo)?, params)
+        }
         "relay_list" => end::relay_list(app),
         "relay_end" => end::relay_end(app, params),
         "relay_receive" => Ok(app
             .try_state::<Desk>()
             .ok_or_else(demo)?
             .receive(params, std::time::Duration::from_secs(24))),
+        RELAY_METHOD if compat::reserved(params) => {
+            compat::local(&*app.try_state::<Desk>().ok_or_else(demo)?, params)
+        }
         RELAY_METHOD => relay(app, params),
         _ => Err("Unknown handoff tool".into()),
     }

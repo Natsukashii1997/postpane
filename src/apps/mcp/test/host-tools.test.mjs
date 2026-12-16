@@ -853,3 +853,40 @@ test("relay_receive ignores even a late waiting result after cancellation", asyn
   assert.match(answer.content[0].text, /取消/);
   assert.doesNotMatch(JSON.stringify(answer), /继续等/);
 });
+
+test("750: the native receiver stays unique when the host refreshes legacy clients", async () => {
+  const fake = engine("compat-750", [
+    { ...tool, name: "relay_receive" },
+    reader,
+  ]);
+  const client = await connect(fake.file);
+  try {
+    const { tools } = await client.listTools();
+    assert.equal(tools.filter((t) => t.name === "relay_receive").length, 1);
+    assert.ok(tools.some((t) => t.name === reader.name));
+    const received = await client.callTool(receive("normal"));
+    assert.equal(received.structuredContent.reply, "正式回信全文");
+    assert.equal(receipts(fake).length, 3);
+    assert.ok(!fake.requests().some((r) => r.method === "host_tool"));
+    const packet = {
+      title: 'postpane:relay_receive:v1:{"ask":3,"handoffId":"normal"}',
+      brief: " ",
+      risk: "L0",
+    };
+    await client.callTool({
+      name: "relay_to_chatgpt",
+      arguments: packet,
+      _meta: receive("normal")._meta,
+    });
+    const call = fake.requests().find((r) => r.method === "relay_to_chatgpt");
+    assert.deepEqual(call.params.caller, {
+      client: "codex",
+      sessionId: "thread-1",
+      turnId: "turn-9",
+    });
+    for (const [key, value] of Object.entries(packet))
+      assert.equal(call.params[key], value);
+  } finally {
+    await client.close();
+  }
+});
