@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Posted {
     Confirmed(Delivery),
+    Queued(i64),
     Uncertain,
     Changed,
 }
@@ -28,7 +29,7 @@ impl Desk {
         text: &str,
         auto: bool,
         twice: bool,
-    ) -> Result<(Posted, bool), String> {
+    ) -> Result<Posted, String> {
         let id = h.prompt_for(StepKind::Back);
         let normal = if auto { Route::Original } else { Route::Manual };
         let routes = if twice {
@@ -41,18 +42,18 @@ impl Desk {
                 continue;
             }
             if !self.current_back(h) {
-                return Ok((Posted::Changed, false));
+                return Ok(Posted::Changed);
             }
             let result = lines.formal(h, &id, text, route);
             if matches!(result, Ok(Posted::Uncertain)) {
-                return Ok((Posted::Uncertain, false));
+                return Ok(Posted::Uncertain);
             }
             if !self.current_back(h) {
-                return Ok((Posted::Changed, false));
+                return Ok(Posted::Changed);
             }
             match result {
-                Ok(proof) => return Ok((proof, route == Route::Queue)),
-                Err(Unsent::Again) => return Ok((Posted::Uncertain, false)),
+                Ok(proof) => return Ok(proof),
+                Err(Unsent::Again) => return Ok(Posted::Uncertain),
                 Err(Unsent::Failed(e)) if route == Route::Queue => return Err(e),
                 Err(Unsent::Failed(_)) => (),
             }
@@ -65,20 +66,21 @@ impl Desk {
         text: &str,
         auto: bool,
         now: i64,
-        result: (Posted, bool),
+        proof: Posted,
         then: impl FnOnce(&mut Book, Sent) -> bool,
     ) -> Result<bool, String> {
-        let (proof, queued) = result;
-        if proof == Posted::Changed {
-            return Ok(false);
-        }
         let prompt = h.prompt_for(StepKind::Back);
         let save = |book: &mut Book| {
-            let Posted::Confirmed(state) = proof else {
-                return book.uncertain_back(&h.id, &prompt, now);
+            // Even Original may enqueue internally. Keep the start of the
+            // attempt for matching a turn that began before the receipt.
+            let (state, since) = match proof {
+                Posted::Queued(at) => (Delivery::Waiting, at),
+                Posted::Confirmed(state) => (state, now),
+                Posted::Uncertain => return book.uncertain_back(&h.id, &prompt, now),
+                Posted::Changed => return false,
             };
             book.recorded_back(h, text, &prompt, auto, state, now)
-                && (!queued || book.queued(&h.id, now))
+                && (state != Delivery::Waiting || book.queued(&h.id, since))
                 && then(
                     book,
                     match state {

@@ -201,10 +201,11 @@ fn revision_748_receipts_prove_different_things() {
             Posted::Confirmed(Delivery::Taken),
         ),
         (Steered, None, Posted::Confirmed(Delivery::Started)),
-        (Queued, None, Posted::Confirmed(Delivery::Waiting)),
+        (Queued, None, Posted::Queued(23)),
+        (Waiting, None, Posted::Confirmed(Delivery::Waiting)),
         (Uncertain, None, Posted::Uncertain),
         (Uncertain, Some("relay_receive"), Posted::Uncertain),
     ] {
-        assert_eq!(codex_out::posted(state, owner, None), Ok(proof));
+        assert_eq!(codex_out::posted(state, 23, owner, None), Ok(proof));
     }
 }

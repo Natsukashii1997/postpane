@@ -47,6 +47,26 @@ impl Jobs {
     }
 }
 impl Desk {
+    // Do not enter track(), the backend lock or a synchronous delivery
+    // here. Paused answers and requests to repair a tail still need the
+    // normal pass. The same per-id job, claim and verdict checks apply.
+    pub(super) fn dispatch_ready(&self, app: &tauri::AppHandle) {
+        let ready = self
+            .lock()
+            .list
+            .iter()
+            .filter(|h| h.has_origin())
+            .filter_map(|h| {
+                h.next()
+                    .filter(|n| *n != Next::Format)
+                    .map(|n| (h.id.clone(), n))
+            })
+            .collect::<Vec<_>>();
+        for (id, next) in ready {
+            self.start_back(app.clone(), &id, Some(next));
+        }
+    }
+
     pub(super) fn run_back(
         &self,
         lines: &dyn Lines,
@@ -60,8 +80,13 @@ impl Desk {
         else {
             return self.return_one(lines, id, next, now);
         };
+        self.start_back(app, id, next);
+        false
+    }
+
+    fn start_back(&self, app: tauri::AppHandle, id: &str, next: Option<Next>) {
         let Some(mut job) = self.returning.reserve(id) else {
-            return false;
+            return;
         };
         let id = id.to_owned();
         tauri::async_runtime::spawn_blocking(move || {
@@ -74,7 +99,6 @@ impl Desk {
                 republish(&app)
             }
         });
-        false
     }
 
     fn return_one(&self, lines: &dyn Lines, id: &str, next: Option<Next>, now: i64) -> bool {

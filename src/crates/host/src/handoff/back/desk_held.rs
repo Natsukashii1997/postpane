@@ -36,7 +36,7 @@ impl Desk {
             }
             let result = self.post_codex(lines, handoff, text, auto, false)?;
             let changed = self.finish_codex(handoff, text, auto, now, result, |_, _| true)?;
-            if !auto && matches!(result.0, super::Posted::Changed | super::Posted::Uncertain) {
+            if !auto && matches!(result, super::Posted::Changed | super::Posted::Uncertain) {
                 return Err(l10n::text(
                     "回信已更新或送达未确认，请核对接力记录。",
                     "Answer changed or delivery unconfirmed. Check the handoff.",

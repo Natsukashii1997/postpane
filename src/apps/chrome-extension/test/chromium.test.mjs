@@ -2223,3 +2223,129 @@ test("reload 748: state alone after worker restart, with a live old document rep
   assert.ok(result.order[1]);
   assert.notEqual(result.order[0], result.order[1]);
 });
+
+test("restore 752: the first permitted read after 429 verifies an unloaded page in an inactive copy", async () => {
+  const n = 7520;
+  const url = address(conversation(n));
+  const prompt = "0b1c2d3e-0000-4000-8000-000000007521";
+  const final = "0b1c2d3e-0000-4000-9000-000000007522";
+  const html = answer("网页正文".repeat(321))
+    .replace('ids="p8"', 'ids="' + prompt + '"')
+    .replace('ids="m9"', 'ids="' + final + '"');
+  served.set(url, html);
+  const { page, id } = await open(n);
+  const before = loads.get(url);
+  await page.evaluate((final) => {
+    document
+      .querySelector('[data-chatgpt-search-message-ids="' + final + '"]')
+      .remove();
+    document.querySelector(".ProseMirror").textContent = "保留草稿";
+  }, final);
+  const front = await context.newPage();
+  await front.bringToFront();
+  try {
+    const result = await worker.evaluate(
+      async ({ id, prompt, final }) => {
+        // Stand in for the native watch and the HTTP proof only. The reply
+        // must come from a real page after rereadSame's stability check.
+        const original = chrome.runtime.connectNative;
+        const execute = chrome.scripting.executeScript;
+        const trust = trustedPage;
+        const send = post;
+        const was = { pause, shadow, stopsGeneration };
+        const events = [];
+        let reads = 0;
+        chrome.runtime.connectNative = () => {
+          throw Error("offline fixture");
+        };
+        try {
+          if (port) {
+            await by(
+              Date.now() + 5000,
+              () =>
+                new Promise((done) =>
+                  port.onDisconnect.addListener(() => done()),
+                ),
+            );
+            if (port) throw Error("fixture port did not disconnect");
+          }
+          port = { postMessage() {} };
+          post = (m) => events.push(m);
+          shadow = true;
+          stopsGeneration = generation;
+          live.add(id);
+          updateAwaiting([[id, prompt]]);
+          pause = {
+            status: 429,
+            at: Date.now() - PAUSE - 1,
+            until: Date.now() - 1,
+          };
+          trustedPage = async () => true;
+          chrome.scripting.executeScript = async (s) => {
+            if (s.func !== readInPage) return execute(s);
+            reads++;
+            return [
+              {
+                documentId: "test-page",
+                result: {
+                  outcome: "read",
+                  status: 200,
+                  asked: prompt,
+                  prompt,
+                  askFound: true,
+                  exchange: true,
+                  written: true,
+                  more: true,
+                  final: {
+                    id: final,
+                    status: "finished_successfully",
+                    complete: true,
+                    finish: "stop",
+                    endTurn: true,
+                    chars: 1284,
+                  },
+                },
+              },
+            ];
+          };
+          await shadowRead(id, "reread", { pageOutcome: "unloaded" }, prompt);
+          return {
+            reads,
+            resumed: !pause,
+            turns: events
+              .filter((m) => m.type === "turn" && m.phase === "complete")
+              .map((m) => [m.promptId, m.messageId, m.reply, m.reread]),
+          };
+        } finally {
+          awaiting.delete(id);
+          live.delete(id);
+          post = send;
+          port = null;
+          ({ pause, shadow, stopsGeneration } = was);
+          trustedPage = trust;
+          chrome.scripting.executeScript = execute;
+          chrome.runtime.connectNative = original;
+        }
+      },
+      { id, prompt, final },
+    );
+    assert.deepEqual(result, {
+      reads: 1,
+      resumed: true,
+      turns: [[prompt, final, "网页正文".repeat(321), true]],
+    });
+    assert.equal(loads.get(url), before + 1);
+    assert.equal(await page.locator(".ProseMirror").textContent(), "保留草稿");
+    assert.equal(
+      await front.evaluate(() => document.visibilityState),
+      "visible",
+    );
+  } finally {
+    await Promise.all(
+      context
+        .pages()
+        .filter((p) => p === front || p.url() === url)
+        .map((p) => p.close()),
+    );
+  }
+});

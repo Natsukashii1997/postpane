@@ -157,10 +157,32 @@ impl Desk {
         slot.legacy = legacy;
         slot.until = until;
         slot.listening = true;
+        inbox.changed.notify_all();
+        // The old MCP serializes calls. Let a pending claim/confirmation
+        // through, even if the offer arrived during this empty poll. Keep a
+        // small wait on repeat calls so a slow recipient cannot cause a spin.
+        // This changes neither the lease nor what the caller may collect.
+        let pending = |map: &HashMap<Address, Slot>| {
+            legacy
+                && map.iter().any(|(other, s)| {
+                    *other != address
+                        && s.legacy
+                        && s.letter.as_ref().is_some_and(|letter| {
+                            !letter.acknowledged && Instant::now() < letter.deadline
+                        })
+                })
+        };
+        let yielding = pending(&slots);
+        let wait = if yielding {
+            wait.min(Duration::from_millis(60))
+        } else {
+            wait
+        };
         let (mut slots, _) = inbox
             .changed
             .wait_timeout_while(slots, wait, |map| {
                 map.get(&address).is_some_and(|slot| slot.letter.is_none())
+                    && (yielding || !pending(map))
             })
             .unwrap_or_else(|p| p.into_inner());
         let Some(slot) = slots.get_mut(&address) else {
@@ -204,7 +226,18 @@ impl Desk {
             )
         };
         let inbox = &self.inbox;
-        let mut slots = inbox.slots.lock().unwrap_or_else(|p| p.into_inner());
+        // Give the first poll (or a poll renewing an expired lease) one
+        // bounded opportunity. No listener is invented and the durable
+        // delivery is still held by the same sender. Spurious wakeups do
+        // not move the deadline. Every claim rechecks the current answer.
+        let slots = inbox.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut slots, _) = inbox
+            .changed
+            .wait_timeout_while(slots, wait.min(Duration::from_millis(700)), |map| {
+                map.get(&address)
+                    .is_none_or(|s| s.letter.is_none() && s.until <= Instant::now())
+            })
+            .unwrap_or_else(|p| p.into_inner());
         let slot = slots.get_mut(&address)?;
         if slot.until <= Instant::now() || slot.letter.is_some() {
             return None;

@@ -954,6 +954,7 @@ impl Book {
         let mut step = Step::new(now, kind, Some(text)).keyed(&key(text));
         step.prompt = Some(prompt.to_owned());
         step.delivery = Some(Delivery::Waiting);
+        handoff.queued_at = None;
         handoff.steps.push(if auto { step.by_auto() } else { step });
         handoff.rounds += 1;
         handoff.enter(Phase::Returned, now);

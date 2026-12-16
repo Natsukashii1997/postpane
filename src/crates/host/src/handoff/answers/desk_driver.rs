@@ -66,22 +66,20 @@ impl Driver {
     }
 }
 
-/// What the channel calls with each thing the extension says: `observe`
-/// books it there and then. When that changed a handoff, the driver's
-/// thread takes it on (`drive`) and shows the sidebar what there is now
-/// (`republish`).
+/// Book on the reader, then independently request both passes. A slow
+/// refresh, transcript check or format request must not delay dispatch of
+/// the next original-turn answer. Both passes coalesce their own wakeups.
 pub(super) fn hearing(
     observe: impl Fn(&Value) -> bool + Send + Sync + 'static,
-    drive: impl Fn() + Send + Sync + 'static,
-    republish: impl Fn() + Send + Sync + 'static,
+    dispatch: impl Fn() + Send + Sync + 'static,
+    refresh: impl Fn() + Send + Sync + 'static,
 ) -> impl Fn(&Value) + Send + Sync + 'static {
-    let driver = Driver::new(move || {
-        drive();
-        republish();
-    });
+    let replies = Driver::new(dispatch);
+    let normal = Driver::new(refresh);
     move |message| {
         if observe(message) {
-            driver.ask();
+            replies.ask();
+            normal.ask();
         }
     }
 }

@@ -35,7 +35,7 @@ pub(super) fn packet(args: &Value) -> Value {
 pub(super) fn instructions(answer: &mut Value, message: &str, args: Value) {
     answer["receiveCompat"] = packet(&args);
     answer["receive"] = args;
-    answer["message"]=json!(format!("{message} 请在本轮立即连续收信。用 receive 调用 relay_receive。若工具列表未更新，改将 receiveCompat 原样传给 relay_to_chatgpt，仅本机收信，不再送审。waiting 用原参数继续，offered 立即传 claim，拿到 reply 全文后如有 confirm 立即传 confirm。claim 和 confirm 都用 relay_to_chatgpt 原样传入，连续执行，不等下一轮。确认不明保留原文，勿补投。"));
+    answer["message"]=json!(format!("{message} 请在本轮立即连续收信，等到工具结果返回本轮再做其他耗时工作。若调用转为后台运行，立即等待同一次调用完成。用 receive 调用 relay_receive。若工具列表未更新，改将 receiveCompat 原样传给 relay_to_chatgpt，仅本机收信，不再送审。waiting 用原参数继续，offered 立即传 claim，拿到 reply 全文后如有 confirm 立即传 confirm。claim 和 confirm 都用 relay_to_chatgpt 原样传入，连续执行，不等下一轮。确认不明保留原文，勿补投。"));
 }
 
 const INVALID: &str = "本机收信参数无效，未发往网页。请核对本轮返回的原始参数。";
