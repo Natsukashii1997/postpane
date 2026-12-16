@@ -323,6 +323,7 @@ pub(crate) struct Desk {
     /// How long the machine had slept, and whether the extension was
     /// connected, as `reread` last looked (#669); None: not since the start.
     passed: Mutex<Option<(i64, bool)>>,
+    older_receipts_at: Mutex<Option<i64>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
@@ -407,6 +408,7 @@ impl Desk {
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
             passed: Mutex::new(None),
+            older_receipts_at: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -1259,34 +1261,47 @@ impl Desk {
             .any(|h| h.next().is_some() || h.held_answer());
         waiting && self.drive(lines, now)
     }
-    /// Follows the newest words back to Claude in each handoff shown, as its
-    /// session's plugin has them (#257): taken and started are kept on their
-    /// step; words it gave up — refused, expired, cancelled — leave the
-    /// handoff to the person at once, saying why. Whether anything changed.
+    /// Follow the newest letter every time. Codex may start older queued
+    /// letters after the review ends. Reconcile those too, without reading
+    /// every older transcript on each sidebar refresh.
     pub(crate) fn track(&self, lines: &dyn Lines, now: i64) -> bool {
+        let older = {
+            let mut last = self
+                .older_receipts_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let due = last.is_none_or(|at| now < at || now.saturating_sub(at) >= 30_000);
+            if due {
+                *last = Some(now);
+            }
+            due
+        };
         let pending = self
             .lock()
             .list
             .iter()
             .filter(|h| h.live() || now - h.updated_at < FAILED_SHOWN_MS)
-            .filter_map(|h| {
-                let step = h
-                    .steps
+            .flat_map(|h| {
+                let all = older && h.doer.as_deref() == Some(CODEX);
+                h.steps
                     .iter()
                     .rev()
-                    .find(|step| matches!(step.kind, StepKind::Back | StepKind::Again))?;
-                let delivery = step
-                    .delivery
-                    .filter(|d| matches!(d, Delivery::Waiting | Delivery::Taken))?;
-                Some((
-                    h.id.clone(),
-                    (
-                        h.doer.clone().unwrap_or_else(|| CLAUDE.into()),
-                        h.claude_session.clone(),
-                    ),
-                    (step.prompt.clone()?, step.text.clone().unwrap_or_default()),
-                    delivery,
-                ))
+                    .filter(|s| matches!(s.kind, StepKind::Back | StepKind::Again))
+                    .take(if all { usize::MAX } else { 1 })
+                    .filter_map(move |step| {
+                        let delivery = step
+                            .delivery
+                            .filter(|d| matches!(d, Delivery::Waiting | Delivery::Taken))?;
+                        Some((
+                            h.id.clone(),
+                            (
+                                h.doer.clone().unwrap_or_else(|| CLAUDE.into()),
+                                h.claude_session.clone(),
+                            ),
+                            (step.prompt.clone()?, step.text.clone().unwrap_or_default()),
+                            delivery,
+                        ))
+                    })
             })
             .collect::<Vec<_>>();
         let mut changed = false;
