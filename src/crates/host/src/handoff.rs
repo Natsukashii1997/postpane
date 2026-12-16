@@ -1770,19 +1770,24 @@ pub(crate) fn listen(app: &tauri::AppHandle) {
     let Ok(channel) = chatgpt.channel() else {
         return;
     };
-    let (heard, driven, shown) = (app.clone(), app.clone(), app.clone());
+    let (heard, ready, driven) = (app.clone(), app.clone(), app.clone());
     channel.listen(std::sync::Arc::new(driver::hearing(
         move |message| {
             let desk = heard.try_state::<Desk>();
             desk.is_some_and(|desk| desk.observe(message, now_ms()))
         },
-        // An answer that came in goes on by itself (#72).
+        move || {
+            if let Some(desk) = ready.try_state::<Desk>() {
+                desk.dispatch_ready(&ready);
+            }
+        },
+        // Keep the full pass as a fallback, including catch-up and formatting.
         move || {
             if let Some(desk) = driven.try_state::<Desk>() {
                 desk.drive(&AppLines(&driven), now_ms());
             }
+            republish(&driven);
         },
-        move || republish(&shown),
     )));
 }
 

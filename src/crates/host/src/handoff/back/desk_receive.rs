@@ -157,10 +157,31 @@ impl Desk {
         slot.legacy = legacy;
         slot.until = until;
         slot.listening = true;
+        // The old MCP serializes calls. Let a pending claim/confirmation
+        // through, even if the offer arrived during this empty poll. Keep a
+        // small wait on repeat calls so a slow recipient cannot cause a spin.
+        // This changes neither the lease nor what the caller may collect.
+        let pending = |map: &HashMap<Address, Slot>| {
+            legacy
+                && map.iter().any(|(other, s)| {
+                    *other != address
+                        && s.legacy
+                        && s.letter.as_ref().is_some_and(|letter| {
+                            !letter.acknowledged && Instant::now() < letter.deadline
+                        })
+                })
+        };
+        let yielding = pending(&slots);
+        let wait = if yielding {
+            wait.min(Duration::from_millis(60))
+        } else {
+            wait
+        };
         let (mut slots, _) = inbox
             .changed
             .wait_timeout_while(slots, wait, |map| {
                 map.get(&address).is_some_and(|slot| slot.letter.is_none())
+                    && (yielding || !pending(map))
             })
             .unwrap_or_else(|p| p.into_inner());
         let Some(slot) = slots.get_mut(&address) else {
