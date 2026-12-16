@@ -26,6 +26,9 @@ impl Book {
     }
 }
 impl Handoff {
+    pub fn has_origin(&self) -> bool {
+        self.gate.origin.is_some()
+    }
     pub fn receive_ask(&self, thread: &str, turn: &str) -> Option<usize> {
         let origin = self.gate.origin.as_ref()?;
         (self.live()

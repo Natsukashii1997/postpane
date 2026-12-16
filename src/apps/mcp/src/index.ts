@@ -486,7 +486,7 @@ serveStdio(() => {
         hosted.delete(name);
       }
     for (const tool of tools) {
-      if (hosted.has(tool.name)) continue;
+      if (tool.name === "relay_receive" || hosted.has(tool.name)) continue;
       try {
         const registered = server.registerTool(
           tool.name,

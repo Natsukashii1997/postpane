@@ -108,6 +108,10 @@ fn handle(
         .as_str()
         .ok_or("Tool method is required")?;
     let params = request.get("params").cloned().unwrap_or(json!({}));
+    if method == "host_tool" && params["name"] == "relay_receive" && active.load(Ordering::Acquire)
+    {
+        return super::handoff::relay_tool(app, method, &params);
+    }
     if HOST_METHODS.contains(&method) {
         // The product's own tool groups and switches: not HUD tools', and
         // never with the application's lock held, which the product's own
@@ -126,9 +130,9 @@ fn handle(
         // Without a product of its own the host answers with agent messages
         // (#278, upstream b1217c3).
         if extension.is_none() && method == "host_tools" {
-            return Ok(AgentMessages::tools(
+            return Ok(super::handoff::compat::list(AgentMessages::tools(
                 snapshot.as_deref().unwrap_or(&Value::Null),
-            ));
+            )));
         }
         let plugin = app.try_state::<super::deepseek_plugin::DeepSeekPlugin>();
         let channel = plugin.as_deref().map(|plugin| plugin.channel());

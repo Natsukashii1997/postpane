@@ -7,6 +7,7 @@ mod background_run;
 mod book_cut;
 mod book_states;
 mod codex;
+mod compat_750;
 mod corrected;
 mod cut_page;
 mod driver;

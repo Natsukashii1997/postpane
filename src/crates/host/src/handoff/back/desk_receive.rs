@@ -17,7 +17,11 @@ pub(super) struct Inbox {
     slots: Mutex<HashMap<Address, Slot>>,
     changed: Condvar,
 }
+// A legacy client makes a separate tool call at each boundary. Give it
+// time to return, without extending a deadline on repeated polls.
+const LEGACY_GAP: Duration = Duration::from_secs(12);
 struct Slot {
+    legacy: bool,
     until: Instant,
     listening: bool,
     letter: Option<Letter>,
@@ -27,6 +31,7 @@ struct Letter {
     answer: String,
     delivery: String,
     text: Option<String>,
+    confirmation: Option<String>,
     acknowledged: bool,
     deadline: Instant,
 }
@@ -62,6 +67,9 @@ impl Desk {
         Some(json!({"handoffId":id,"ask":address.ask}))
     }
     pub(super) fn receive(&self, params: &Value, wait: Duration) -> Value {
+        self.read_letter(params, wait, false)
+    }
+    pub(super) fn read_letter(&self, params: &Value, wait: Duration, legacy: bool) -> Value {
         let Some(id) = params["handoffId"].as_str() else {
             return closed();
         };
@@ -84,7 +92,11 @@ impl Desk {
                 return closed();
             }
             if params.get("ack").is_some() {
-                if params["ack"] != letter.delivery || letter.text.is_some() {
+                let expected = letter.confirmation.as_ref().unwrap_or(&letter.delivery);
+                if legacy != letter.confirmation.is_some()
+                    || params["ack"] != *expected
+                    || letter.text.is_some()
+                {
                     return closed();
                 }
                 letter.acknowledged = true;
@@ -108,16 +120,33 @@ impl Desk {
                 return closed();
             };
             drop(book);
-            letter.deadline = Instant::now() + Duration::from_secs(2);
+            let mut receipt = json!({"status":"received","delivery":letter.delivery,"reply":text});
+            letter.deadline = Instant::now()
+                + if legacy {
+                    // The offer alone cannot acknowledge receipt. Only the call
+                    // carrying the full text gives the old client its confirmation.
+                    letter.confirmation = Some(uuid::Uuid::new_v4().to_string());
+                    receipt["confirmation"] = json!(letter.confirmation);
+                    LEGACY_GAP
+                } else {
+                    Duration::from_secs(2)
+                };
             inbox.changed.notify_all();
-            return json!({"status":"received","delivery":letter.delivery,"reply":text});
+            return receipt;
         }
         let now = Instant::now();
         slots.retain(|_, s| s.listening || s.letter.is_some() || s.until > now);
         // Allow a short gap between two polls. Even then the sender must
         // see an actual claim before foregoing the normal delivery route.
-        let until = now + wait + Duration::from_secs(6);
+        let until = now
+            + wait
+            + if legacy {
+                LEGACY_GAP
+            } else {
+                Duration::from_secs(6)
+            };
         let slot = slots.entry(address.clone()).or_insert(Slot {
+            legacy,
             until,
             listening: false,
             letter: None,
@@ -125,6 +154,7 @@ impl Desk {
         if slot.listening {
             return json!({"status":"busy","message":"原轮已经在收信，请等本次调用返回。"});
         }
+        slot.legacy = legacy;
         slot.until = until;
         slot.listening = true;
         let (mut slots, _) = inbox
@@ -184,8 +214,9 @@ impl Desk {
             answer,
             delivery: delivery.into(),
             text: Some(text.to_owned()),
+            confirmation: None,
             acknowledged: false,
-            deadline: Instant::now() + wait,
+            deadline: Instant::now() + if slot.legacy { LEGACY_GAP } else { wait },
         });
         inbox.changed.notify_all();
         loop {
