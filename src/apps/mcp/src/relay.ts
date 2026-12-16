@@ -191,7 +191,7 @@ export function registerRelayTools(
     "relay_receive",
     {
       description:
-        "在发起送审的同一 Codex 轮次收取正式回信。用 relay_to_chatgpt 返回的 receive 字段，每次最多等 24 秒。waiting 时继续调用本工具，不要重新送审。收到 received 后按 reply 全文处理。",
+        "在发起送审的同一 Codex 轮次收取正式回信。用 relay_to_chatgpt 返回的 receive 字段，每次最多等 24 秒。waiting 时继续调用本工具，不要重新送审。收到 received 后按 reply 全文处理。取消等待后，驿窗仍可能等到本次 24 秒期满。若在领取回信后、确认前取消，驿窗不会自动重投，请在驿窗接力记录核对原文，不要重新送审。",
       inputSchema: z
         .object({
           handoffId: z.string().trim().min(1),
@@ -223,6 +223,7 @@ export function registerRelayTools(
           value.status === "closed");
       if (signal.aborted) return cancelled();
       const offer = await ask("relay_receive", params, { timeoutMs: 26_000 });
+      if (signal.aborted) return cancelled();
       if ("isError" in offer || idle(offer.structuredContent)) return offer;
       const { status, delivery } = offer.structuredContent;
       if (
@@ -232,7 +233,6 @@ export function registerRelayTools(
         "reply" in offer.structuredContent
       )
         return invalid();
-      if (signal.aborted) return cancelled();
       const claim = await ask(
         "relay_receive",
         { ...params, claim: delivery },
@@ -247,13 +247,22 @@ export function registerRelayTools(
         !letter.reply.trim()
       )
         return invalid();
-      if (signal.aborted) return cancelled();
-      // A missing acknowledgement is not a second opportunity to claim.
-      await ask(
+      // The host has handed out the only copy for this delivery. A cancelled
+      // client may discard this result, so also explain this in the tool list.
+      if (signal.aborted)
+        return error(
+          "收信工具已领取回信，但本次调用已取消，未确认收件，不会自动重投。请在驿窗接力记录核对原文，不要重新送审。",
+        );
+      const ack = await ask(
         "relay_receive",
         { ...params, ack: delivery },
         { timeoutMs: 2_000 },
       );
+      if ("isError" in ack || ack.structuredContent.status !== "acknowledged")
+        claim.content.push({
+          type: "text",
+          text: "回信已领取，收件确认结果不明。请按 reply 全文处理，不要重新送审。",
+        });
       return claim;
     },
   );

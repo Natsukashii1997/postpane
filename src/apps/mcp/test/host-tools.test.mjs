@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { registerRelayTools } from "../src/relay.ts";
 
 const relay = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
@@ -50,10 +51,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     : { error: { message: 'not here' } };
   const respond = () => process.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\\n');
   if (request.method === 'relay_receive' && request.params.handoffId === 'cancel') {
+    // Like the real serial engine, process no other request while waiting.
+    process.stdin.pause();
     const gate = setInterval(() => {
       if (readFileSync(${JSON.stringify(state)}, 'utf8') === '[]') return;
       clearInterval(gate);
       respond();
+      process.stdin.resume();
     }, 10);
   } else respond();
 });
@@ -721,4 +725,131 @@ test("relay_receive cancelled during the wait never claims the body", async () =
   } finally {
     await client.close();
   }
+});
+
+// An MCP client discards a cancelled response. Call the registered handler
+// directly to observe the decision at the exact boundary between two requests.
+function runReceiver(signal, request) {
+  let handler;
+  registerRelayTools(
+    {
+      registerTool(name, _, handle) {
+        if (name === "relay_receive") handler = handle;
+      },
+    },
+    {
+      caller: () => ({
+        client: "codex",
+        sessionId: "thread-1",
+        turnId: "turn-9",
+      }),
+      request,
+      result: (data) => ({
+        structuredContent: data,
+        content: [{ type: "text", text: JSON.stringify(data) }],
+      }),
+    },
+  );
+  return handler(receive("normal").arguments, { mcpReq: { signal } });
+}
+
+test("relay_receive cancellation after a claim leaves it unconfirmed without another delivery", async () => {
+  const stop = new AbortController();
+  const calls = [];
+  const answer = await runReceiver(
+    stop.signal,
+    async (method, args, options) => {
+      calls.push([method, args.claim, args.ack, options.timeoutMs]);
+      const response = receiveReply(args).result;
+      if (args.claim) stop.abort();
+      return response;
+    },
+  );
+  assert.deepEqual(calls, [
+    ["relay_receive", undefined, undefined, 26_000],
+    ["relay_receive", "letter-3", undefined, 2_000],
+  ]);
+  assert.equal(answer.isError, true);
+  assert.match(
+    answer.content[0].text,
+    /已领取.*未确认.*不.*重投.*驿窗.*不要.*送审/,
+  );
+  assert.doesNotMatch(JSON.stringify(answer), /正式回信全文/);
+});
+
+test("relay_receive an uncertain acknowledgement keeps the claimed reply and never retries", async () => {
+  for (const ack of ["failed", "closed", "invalid"]) {
+    const calls = [];
+    const answer = await runReceiver(
+      new AbortController().signal,
+      async (method, args, options) => {
+        calls.push([method, args.claim, args.ack, options.timeoutMs]);
+        if (!args.ack) return receiveReply(args).result;
+        if (ack === "failed") throw Error("确认响应丢失");
+        if (ack === "closed") return { status: "closed" };
+        return { status: "received", reply: "无关内容" };
+      },
+    );
+    assert.deepEqual(calls, [
+      ["relay_receive", undefined, undefined, 26_000],
+      ["relay_receive", "letter-3", undefined, 2_000],
+      ["relay_receive", undefined, "letter-3", 2_000],
+    ]);
+    assert.deepEqual(answer.structuredContent, {
+      status: "received",
+      delivery: "letter-3",
+      reply: "正式回信全文",
+    });
+    assert.doesNotMatch(JSON.stringify(answer), /无关内容/);
+    assert.match(answer.content.at(-1).text, /确认.*不明.*不要.*送审/);
+  }
+});
+
+test("relay_receive leaves the regular engine available throughout a pending wait", async () => {
+  const gate = join(folder, "receive-concurrent.json");
+  writeFileSync(gate, "[]");
+  const fake = engine("receive-concurrent", [], gate);
+  const client = await connect(fake.file);
+  const pending = client.callTool(receive("cancel"));
+  try {
+    const tools = (await client.listTools()).tools;
+    const description = tools.find(
+      (t) => t.name === "relay_receive",
+    ).description;
+    assert.match(description, /取消.*仍.*24 秒.*领取.*确认.*不.*重投/);
+    const until = Date.now() + 5000;
+    while (!receipts(fake).length && Date.now() < until)
+      await new Promise((done) => setTimeout(done, 10));
+    assert.equal(receipts(fake).length, 1);
+    const list = await client.callTool(
+      { name: "relay_list", arguments: {} },
+      { timeout: 5000 },
+    );
+    assert.ok(list.structuredContent.relays.length);
+    assert.equal(receipts(fake).length, 1);
+  } finally {
+    writeFileSync(gate, "[{}]");
+    try {
+      assert.equal((await pending).structuredContent.status, "received");
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("relay_receive ignores even a late waiting result after cancellation", async () => {
+  const stop = new AbortController();
+  const calls = [];
+  const answer = await runReceiver(
+    stop.signal,
+    async (method, args, options) => {
+      calls.push([method, args.claim, args.ack, options.timeoutMs]);
+      stop.abort();
+      return { status: "waiting", message: "继续等" };
+    },
+  );
+  assert.deepEqual(calls, [["relay_receive", undefined, undefined, 26_000]]);
+  assert.equal(answer.isError, true);
+  assert.match(answer.content[0].text, /取消/);
+  assert.doesNotMatch(JSON.stringify(answer), /继续等/);
 });
