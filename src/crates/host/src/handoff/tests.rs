@@ -786,3 +786,4 @@ fn while_told<T: Send>(
 mod revision;
 
 mod queue_752;
+mod speed_752;
