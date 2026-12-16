@@ -94,3 +94,41 @@ fn blocked_refresh_does_not_block_the_next_original_turn() {
         "new dispatch waited for previous sidebar refresh"
     );
 }
+
+#[test]
+fn a_fast_answer_can_meet_its_first_poll_without_authorizing_another_turn() {
+    let (_temp, d) = desk();
+    let lines = Fake::default();
+    let (id, mut req) = task(&d, &lines, "t1");
+    d.open(&lines, &id, "one", None, || 2).unwrap();
+    let text = "1. 很快完成\n审查出口：通过\n结论：通过";
+    assert!(d.observe(&turn("complete", text), 3));
+    let key = d.lock().get(&id).unwrap().prompt_for(StepKind::Back);
+    let wait = Duration::from_secs(2);
+    std::thread::scope(|s| {
+        let (entered, begin) = channel();
+        let (sent, done) = channel();
+        let (owner, delivery) = (&d, &key);
+        s.spawn(move || {
+            entered.send(()).unwrap();
+            sent.send(owner.offer_reply("t1", "original", delivery, text, wait))
+                .unwrap();
+        });
+        begin.recv_timeout(wait).unwrap();
+        let mut wrong = req.clone();
+        wrong["caller"]["turnId"] = json!("different");
+        assert_eq!(d.receive(&wrong, Duration::ZERO)["status"], "closed");
+        assert!(
+            done.recv_timeout(Duration::from_millis(80)).is_err(),
+            "fell through to the queue immediately"
+        );
+        let offered = d.receive(&req, wait);
+        assert_eq!(offered["delivery"], key);
+        req["claim"] = json!(key);
+        assert_eq!(d.receive(&req, wait)["reply"], text);
+        req.as_object_mut().unwrap().remove("claim");
+        req["ack"] = json!(key);
+        assert_eq!(d.receive(&req, wait)["status"], "acknowledged");
+        assert_eq!(done.recv_timeout(wait).unwrap(), Some(true));
+    });
+}
