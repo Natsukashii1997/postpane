@@ -6554,3 +6554,61 @@ test("restore 752: refreshing the watch during a rejected probe cannot annul the
   await kit.read(1);
   assert.equal(kit.verify.length, 1);
 });
+
+test("restore 752: recovery respects the wait, final identity, provenance and original follow-up budget", async () => {
+  for (const mode of [
+    "withdraw",
+    "next prompt",
+    "not trusted",
+    "wrong answer",
+    "incomplete",
+    "unknown exchange",
+  ]) {
+    const block = Promise.withResolvers();
+    const answer = structuredClone(done734);
+    if (mode === "wrong answer") answer.final.id = M(7);
+    if (mode === "incomplete") answer.final.complete = false;
+    if (mode === "unknown exchange") answer.exchange = null;
+    const kit = await delayed734([answer], {
+      stored: structuredClone(resume752),
+      trusted: mode !== "not trusted",
+      parked: [65000],
+      gate: () => block.promise,
+    });
+    await kit.read(HOUR);
+    assert.equal(kit.reads().length, 1);
+    if (mode === "withdraw") await kit.watch(null);
+    if (mode === "next prompt") await kit.watch(P(2));
+    block.resolve();
+    await settle();
+    assert.equal(kit.stored.shadowStops.paused, null, mode);
+    assert.equal(kit.verify.length, 0, mode);
+    assert.equal(kit.posted.filter((m) => m.type === "turn").length, 0);
+  }
+  const stored = structuredClone(resume752);
+  stored.shadowLedger = {
+    [`${SHADOWED}:${P(1)}`]: [
+      "reread",
+      ...Array.from({ length: 19 }, (_, i) => "check@" + (i + 1)),
+    ],
+  };
+  const kit = await delayed734([done734], { stored });
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 0);
+  assert.equal(kit.verify.length, 0);
+});
+
+test("restore 752: 401 still waits for a changed sign-in before verifying the first good read", async () => {
+  const kit = await delayed734([{ outcome: "http", status: 401 }, done734], {
+    logins: { 2: "1".repeat(16) },
+  });
+  await kit.read();
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 1);
+  assert.equal(kit.verify.length, 0);
+  kit.logins[2] = "2".repeat(16);
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.stored.shadowStops.paused, null);
+});

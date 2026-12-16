@@ -2049,6 +2049,7 @@ let shadow = false;
 let pause = null;
 let salt = null;
 let trying = false;
+let stopsGeneration = -1;
 const unread = new Set(); // conversations a read failed on: not read again
 // Moved on by every switching: work begun before stops at its next step,
 // and a switch-off waits for all of it (review P1-02).
@@ -2139,7 +2140,10 @@ async function applyShadow(on, gen) {
   if (stale()) return;
   const was = kept.shadow === true;
   // On since before (a restarted worker told again): its stops still hold.
-  if (on && was) {
+  // Restore once per switch. Replacing the in-memory pause on every
+  // watch breaks the identity of the one permitted probe, and a stale
+  // storage read could roll back a new refusal while it is being saved.
+  if (on && was && stopsGeneration !== gen) {
     pause = pauseKept(kept.shadowStops);
     salt = SALT.test(kept.shadowStops?.salt ?? "")
       ? kept.shadowStops.salt
@@ -2160,6 +2164,7 @@ async function applyShadow(on, gen) {
     });
     if (stale()) return;
   }
+  stopsGeneration = gen;
   // Registered again with each list; pages only as many as are left.
   if (on) {
     const left = !was
@@ -2479,10 +2484,10 @@ async function markOf(tabId) {
 /** Whether a read of `conversation` may go while paused, as the one that
  * tries again: a refusal's hour is over, or the page shows it signed in
  * anew since it was signed out. */
-async function mayTry(conversation) {
-  if (pause.status !== 401) return Date.now() >= pause.until;
+async function mayTry(conversation, probe) {
+  if (probe.status !== 401) return Date.now() >= probe.until;
   const mark = await markOf(await tabShowing(conversation));
-  return mark !== null && mark !== pause.mark;
+  return mark !== null && mark !== probe.mark;
 }
 
 /** Reads pause, as `status` says; PostPane is told, and logs it. */
@@ -2572,7 +2577,8 @@ const READ_BY = 65000;
 async function readShadow(conversation, why, beside, named) {
   const begun = generation;
   await restored;
-  if (!shadow || !port || begun !== generation) return;
+  if (!shadow || !port || begun !== generation || stopsGeneration !== begun)
+    return;
   if (!watched.has(conversation) || unread.has(conversation)) return;
   if (!pause) return readOnce(conversation, why, beside, named, begun);
   // Paused: one read at a time tries again, once it may; not refused, the
@@ -2580,12 +2586,10 @@ async function readShadow(conversation, why, beside, named) {
   if (trying) return;
   trying = true;
   try {
-    if (!(await mayTry(conversation))) return;
-    if (begun !== generation || !shadow) return;
-    const answer = await readOnce(conversation, why, beside, named, begun);
-    const status = answer?.status;
-    if (pause && Number.isInteger(status) && !HALT.includes(status))
-      await resumed();
+    const probe = pause;
+    if (!(await mayTry(conversation, probe))) return;
+    if (begun !== generation || !shadow || !port || pause !== probe) return;
+    await readOnce(conversation, why, beside, named, begun);
   } finally {
     trying = false;
   }
@@ -2796,25 +2800,27 @@ async function readOnce(conversation, why, beside, named, begun) {
   const check =
     wait &&
     wait.prompt === promptId &&
-    !pausedAs &&
     (why === "writing" ||
       (why === "reread" &&
         named === promptId &&
         ["streaming", "undrawn", "stale", "waiting", "unloaded"].includes(
           beside.pageOutcome,
         )));
-  const current = () =>
+  // A permitted probe still spends the ordinary per-prompt budget.
+  // Only the same wait AFTER recovery may use it to check the page.
+  const eligible = () =>
     check &&
     shadow &&
     generation === begun &&
     !!port &&
     awaiting.get(conversation) === wait &&
-    !pause &&
     !unread.has(conversation);
+  const mayRead = () => eligible() && pause === pausedAs;
+  const current = () => eligible() && !pause;
   const repeated = whys.includes(why);
   if (
     repeated &&
-    current() &&
+    mayRead() &&
     why === "reread" &&
     !whys.some((w) => typeof w === "string" && w.startsWith("check@"))
   ) {
@@ -2823,7 +2829,7 @@ async function readOnce(conversation, why, beside, named, begun) {
     await chrome.storage.local.set({ shadowLedger: ledger });
     return;
   }
-  const reserved = reserveRead(whys, why, current() && !wait?.checked, told.at);
+  const reserved = reserveRead(whys, why, mayRead() && !wait?.checked, told.at);
   if (!reserved) return;
   if (why === "reread" && check && !repeated) reserved.push("check@" + told.at);
   delete ledger[key];
@@ -2835,7 +2841,8 @@ async function readOnce(conversation, why, beside, named, begun) {
   });
   told.asked = promptId;
   const gone = () => begun !== generation || !shadow;
-  const withdrawn = () => gone() || (repeated && !current());
+  const withdrawn = () =>
+    gone() || pause !== pausedAs || (repeated && !mayRead());
   const superseded = () => post({ ...told, outcome: "superseded" });
   if (withdrawn()) return superseded();
   if (!promptId) return post({ ...told, outcome: "no-prompt" });
@@ -2875,7 +2882,10 @@ async function readOnce(conversation, why, beside, named, begun) {
     await chrome.storage.local.set({ shadowStops: stops() });
   }
   post({ ...told, ...answer });
-  if (refused && pause === pausedAs) await paused(answer.status, tabId);
+  if (pause === pausedAs) {
+    if (refused) await paused(answer.status, tabId);
+    else if (pausedAs && Number.isInteger(answer.status)) await resumed();
+  }
   if (current() && !wait.checked && finishedSignal(answer, promptId)) {
     wait.checked = true;
     wait.cue = { id: answer.final.id, current };
@@ -3057,7 +3067,14 @@ function onPage(message, sender) {
       .then(() => {
         if (message.phase !== "start") closeEnded();
       });
-    if (message.phase === "complete")
+    // A verified recovery already read this exact final signal. Do
+    // not hit the server again immediately after it lifted a limit.
+    const verifiedHere =
+      message.reread &&
+      wait?.checked &&
+      wait.prompt === message.promptId &&
+      wait.cue?.id === message.messageId;
+    if (message.phase === "complete" && !verifiedHere)
       shadowRead(message.conversation, "complete", {
         pagePromptId: message.promptId ?? null,
         pageMessageId: message.messageId ?? null,
