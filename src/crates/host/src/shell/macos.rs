@@ -92,3 +92,40 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
+
+/// Starts dragging `window` while the left button is still down. macOS is
+/// handed a press made now at the pointer: the event current when the page's
+/// request arrives may no longer be the press, and a window dragged from a
+/// stale event jumps or does not move (#730 PP730-P1-01).
+pub(crate) fn drag_window(window: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if NSEvent::pressedMouseButtons() & 1 == 0 {
+            return;
+        }
+        let Ok(pointer) = target.ns_window() else {
+            return;
+        };
+        if pointer.is_null() {
+            return;
+        }
+        let native = unsafe { &*pointer.cast::<NSWindow>() };
+        let at = native.mouseLocationOutsideOfEventStream();
+        let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+        let press = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDown,
+            at,
+            NSEventModifierFlags::empty(),
+            now,
+            native.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        if let Some(press) = press {
+            native.performWindowDragWithEvent(&press);
+        }
+    });
+}
