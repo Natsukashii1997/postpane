@@ -1,4 +1,4 @@
-use super::Unsent;
+use super::{Delivery, Handoff, Posted, Route, Unsent};
 use crate::messages::DeliveryClients;
 use agent_hud_runtime::delivery::{
     DeliveryState, LocalClients, Operation, PromptForm, Provider, SendRequest, SessionTarget,
@@ -25,8 +25,27 @@ pub(super) fn codex_send(
     thread: &str,
     id: &str,
     text: &str,
-    origin: Option<&str>,
 ) -> Result<(), Unsent> {
+    let (clients, request) = prepare(app, thread, id, text)?;
+    let receipt = clients
+        .send(request)
+        .map_err(|e| Unsent::Failed(e.to_string()))?;
+    match receipt.state {
+        DeliveryState::Refused | DeliveryState::Failed => {
+            Err(Unsent::Failed(receipt.reason.unwrap_or_else(|| {
+                l10n::text("Codex 没收下", "Codex did not take the words")
+            })))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn prepare(
+    app: &tauri::AppHandle,
+    thread: &str,
+    id: &str,
+    text: &str,
+) -> Result<(Arc<LocalClients>, SendRequest), Unsent> {
     let clients = codex_clients(app).map_err(Unsent::Failed)?;
     // Known to the senders or not: after a restart they know no session
     // until agent messages run (#283).
@@ -45,27 +64,62 @@ pub(super) fn codex_send(
         operation: Operation::Enqueue,
         expected_turn_id: None,
     };
-    let receipt = match origin {
-        Some(turn) => clients.offer_codex_reply(request, turn, || {
-            app.try_state::<super::Desk>()?.offer_reply(
-                thread,
-                turn,
-                id,
-                text,
-                std::time::Duration::from_secs(2),
-            )
-        }),
-        None => clients.send(request),
+    Ok((clients, request))
+}
+
+// Only the queue for manual returns or when the original caller is gone.
+// Never interpret an unknown journal result as an accepted letter.
+pub(super) fn codex_formal(
+    app: &tauri::AppHandle,
+    h: &Handoff,
+    id: &str,
+    text: &str,
+    route: Route,
+) -> Result<Posted, Unsent> {
+    use agent_hud_runtime::delivery::Failure;
+    let thread = &h.claude_session;
+    let (clients, request) = prepare(app, thread, id, text)?;
+    let Some(desk) = app.try_state::<super::Desk>() else {
+        return Ok(Posted::Changed);
+    };
+    let origin = h
+        .reply_origin(thread, id)
+        .filter(|_| route == Route::Original);
+    let result = clients.offer_current_codex_reply(
+        request,
+        origin,
+        || desk.offer_reply(thread, origin?, id, text, std::time::Duration::from_secs(2)),
+        || desk.current_back(h),
+    );
+    match result {
+        Ok(receipt) => posted(
+            receipt.state,
+            receipt.owner_client_id.as_deref(),
+            receipt.reason,
+        ),
+        Err(Failure::AcceptanceUncertain | Failure::IdentityConflict) => Ok(Posted::Uncertain),
+        Err(e) => Err(Unsent::Failed(e.to_string())),
     }
-    .map_err(|error| Unsent::Failed(error.to_string()))?;
-    match receipt.state {
-        DeliveryState::Refused | DeliveryState::Failed => {
-            Err(Unsent::Failed(receipt.reason.unwrap_or_else(|| {
+}
+
+pub(super) fn posted(
+    state: DeliveryState,
+    owner: Option<&str>,
+    reason: Option<String>,
+) -> Result<Posted, Unsent> {
+    use DeliveryState::*;
+    Ok(match state {
+        Uncertain => Posted::Uncertain,
+        Steered if owner == Some("relay_receive") => Posted::Confirmed(Delivery::Taken),
+        Taken => Posted::Confirmed(Delivery::Taken),
+        Started | Steered => Posted::Confirmed(Delivery::Started),
+        Waiting | Queued => Posted::Confirmed(Delivery::Waiting),
+        _ => {
+            return Err(Unsent::Failed(reason.unwrap_or_else(|| {
                 l10n::text("Codex 没收下", "Codex did not take the words")
             })))
         }
-        _ => Ok(()),
-    }
+    })
 }
 
 /// How words left for a Codex thread stand, in the plugin's words
@@ -86,9 +140,14 @@ pub(super) fn codex_left(
         DeliveryState::Waiting | DeliveryState::Queued | DeliveryState::Uncertain => {
             if crate::handoff::book::codex_began(app, thread, id, words) {
                 "started"
+            } else if receipt.state == DeliveryState::Uncertain {
+                "uncertain"
             } else {
                 "waiting"
             }
+        }
+        DeliveryState::Steered if receipt.owner_client_id.as_deref() == Some("relay_receive") => {
+            "taken"
         }
         DeliveryState::Taken | DeliveryState::CancelRequested => "taken",
         DeliveryState::Started | DeliveryState::Steered => "started",

@@ -29,6 +29,7 @@ impl Handoff {
     pub fn receive_ask(&self, thread: &str, turn: &str) -> Option<usize> {
         let origin = self.gate.origin.as_ref()?;
         (self.live()
+            && !self.back_unknown()
             && self.doer.as_deref() == Some("codex")
             && self.claude_session == thread
             && origin.turn == turn
@@ -47,6 +48,7 @@ impl Handoff {
             || self.claude_session != thread
             || !self.live()
             || self.unsure()
+            || self.back_unknown()
             || self.prompt_for(StepKind::Back) != prompt
         {
             return None;

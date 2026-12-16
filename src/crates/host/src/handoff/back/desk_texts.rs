@@ -18,6 +18,8 @@ pub(super) fn passed(chinese: bool) -> String {
 pub(super) enum Sent {
     /// It reached the session (or a background run of it).
     Back,
+    /// Only the receive tool acknowledged the letter.
+    Received,
     /// It waits in the session's queue: not there yet.
     Queued,
     /// Tried twice and queued, and it could not go.
@@ -26,6 +28,10 @@ pub(super) enum Sent {
 pub(super) fn sent_words(how: Sent) -> (&'static str, &'static str) {
     match how {
         Sent::Back => ("回信已转回 Claude", "the answer went back to Claude"),
+        Sent::Received => (
+            "原轮收信工具已领取回信，未核实 Codex 是否开始处理",
+            "the receiving tool collected the answer; Codex processing has not been verified",
+        ),
         Sent::Queued => (
             "回信已排进 Claude 会话的待发送队列，还没送到",
             "the answer is queued for the Claude session, not there yet",

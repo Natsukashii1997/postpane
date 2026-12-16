@@ -107,16 +107,18 @@ impl Lines for AppLines<'_> {
             .reaches(CLAUDE, session)
             .map_err(|unreachable| unreachable.note)
     }
-    fn formal(&self, h: &super::Handoff, id: &str, text: &str) -> Result<(), Unsent> {
-        let session = &h.claude_session;
-        if h.doer.as_deref() == Some(CODEX) {
-            return codex_send(self.0, session, id, text, h.reply_origin(session, id));
-        }
-        self.reply(CLAUDE, session, id, text)
+    fn formal(
+        &self,
+        h: &super::Handoff,
+        id: &str,
+        text: &str,
+        route: super::Route,
+    ) -> Result<super::Posted, Unsent> {
+        super::codex_out::codex_formal(self.0, h, id, text, route)
     }
     fn reply(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent> {
         if doer == CODEX {
-            return codex_send(self.0, session, id, text, None);
+            return codex_send(self.0, session, id, text);
         }
         use agent_hud_runtime::claude_plugin::Refusal;
         let plugin = self
@@ -149,7 +151,7 @@ impl Lines for AppLines<'_> {
     }
     fn queue(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent> {
         if doer == CODEX {
-            return codex_send(self.0, session, id, text, None);
+            return codex_send(self.0, session, id, text);
         }
         use agent_hud_runtime::claude_plugin::Refusal;
         let plugin = self

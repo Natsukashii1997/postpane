@@ -27,6 +27,23 @@ impl Desk {
         if self.lock().returned_already(id, text) {
             return Ok(false);
         }
+        if kind == StepKind::Back && handoff.doer.as_deref() == Some(super::CODEX) {
+            if handoff.back_unknown() {
+                return Err(l10n::text(
+                    "上一封回信是否送达还不确定，未重发。",
+                    "Delivery is unconfirmed. No resend.",
+                ));
+            }
+            let result = self.post_codex(lines, handoff, text, auto, false)?;
+            let changed = self.finish_codex(handoff, text, auto, now, result, |_, _| true)?;
+            if !auto && matches!(result.0, super::Posted::Changed | super::Posted::Uncertain) {
+                return Err(l10n::text(
+                    "回信已更新或送达未确认，请核对接力记录。",
+                    "Answer changed or delivery unconfirmed. Check the handoff.",
+                ));
+            }
+            return Ok(changed);
+        }
         let prompt = self
             .lock()
             .get(id)
@@ -38,13 +55,7 @@ impl Desk {
         if let Err(Unsent::Failed(error)) = lines
             .reaches(doer, session)
             .map_err(Unsent::Failed)
-            .and_then(|()| {
-                if auto && kind == StepKind::Back {
-                    lines.formal(handoff, &prompt, text)
-                } else {
-                    lines.reply(doer, session, &prompt, text)
-                }
-            })
+            .and_then(|()| lines.reply(doer, session, &prompt, text))
         {
             if let Err(Unsent::Failed(_)) = lines.queue(doer, session, &prompt, text) {
                 return Err(error);

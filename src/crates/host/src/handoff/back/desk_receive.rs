@@ -23,6 +23,8 @@ struct Slot {
     letter: Option<Letter>,
 }
 struct Letter {
+    message: Option<String>,
+    answer: String,
     delivery: String,
     text: Option<String>,
     acknowledged: bool,
@@ -93,14 +95,19 @@ impl Desk {
                 return closed();
             }
             // Recheck the exact current letter, even if this call raced a close.
-            if !self.lock().get(id).is_some_and(|h| {
-                h.reply_origin(&address.thread, &letter.delivery) == Some(address.turn.as_str())
+            let book = self.lock();
+            if !book.get(id).is_some_and(|h| {
+                h.last_reply().and_then(|s| s.key.as_ref()) == letter.message.as_ref()
+                    && h.answer() == letter.answer
+                    && h.reply_origin(&address.thread, &letter.delivery)
+                        == Some(address.turn.as_str())
             }) {
                 return closed();
             }
             let Some(text) = letter.text.take() else {
                 return closed();
             };
+            drop(book);
             letter.deadline = Instant::now() + Duration::from_secs(2);
             inbox.changed.notify_all();
             return json!({"status":"received","delivery":letter.delivery,"reply":text});
@@ -154,13 +161,17 @@ impl Desk {
         wait: Duration,
     ) -> Option<bool> {
         let (id, _) = delivery.rsplit_once("-b")?;
-        let address = {
+        let (address, message, answer) = {
             let book = self.lock();
             let h = book.get(id)?;
             if h.reply_origin(thread, delivery) != Some(turn) {
                 return None;
             }
-            Address::new(h, thread, turn)?
+            (
+                Address::new(h, thread, turn)?,
+                h.last_reply()?.key.clone(),
+                h.answer(),
+            )
         };
         let inbox = &self.inbox;
         let mut slots = inbox.slots.lock().unwrap_or_else(|p| p.into_inner());
@@ -169,6 +180,8 @@ impl Desk {
             return None;
         }
         slot.letter = Some(Letter {
+            message,
+            answer,
             delivery: delivery.into(),
             text: Some(text.to_owned()),
             acknowledged: false,

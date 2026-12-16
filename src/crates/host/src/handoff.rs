@@ -57,6 +57,9 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+#[path = "handoff/back/desk_post.rs"]
+mod post;
+use post::{Posted, Route};
 #[path = "handoff/back/desk_receive.rs"]
 mod receive;
 #[path = "handoff/back/desk_tracking.rs"]
@@ -173,13 +176,13 @@ pub(crate) trait Lines {
     /// words left under it before are `Unsent::Again`.
     fn reply(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent>;
     /// Only a formal answer can follow its original caller into a running turn.
-    fn formal(&self, handoff: &Handoff, id: &str, text: &str) -> Result<(), Unsent> {
-        self.reply(
-            handoff.doer.as_deref().unwrap_or(CLAUDE),
-            &handoff.claude_session,
-            id,
-            text,
-        )
+    fn formal(&self, h: &Handoff, id: &str, text: &str, route: Route) -> Result<Posted, Unsent> {
+        if route == Route::Queue {
+            self.queue(CODEX, &h.claude_session, id, text)?;
+        } else {
+            self.reply(CODEX, &h.claude_session, id, text)?;
+        }
+        Ok(Posted::Confirmed(Delivery::Waiting))
     }
     /// Leaves words for a Claude Code session and says which, to follow
     /// them (`left`).
@@ -1360,6 +1363,20 @@ impl Desk {
             }
             _ => book.stop(id, &named(back_failed()), true, now),
         };
+        if doer == CODEX {
+            return match self.post_codex(lines, &handoff, &text, true, true) {
+                Ok(result) => self
+                    .finish_codex(&handoff, &text, true, now, result, then)
+                    .unwrap_or(false),
+                Err(error) => self.change(|book| {
+                    if !book.get(id).is_some_and(|h| h.same_back(&handoff)) {
+                        return false;
+                    }
+                    book.trouble(id, &retry_failed(&error), now);
+                    give_up(book)
+                }),
+            };
+        }
         // The step's own id (#257): tried again, or triggered again, it
         // leaves no second copy; words left under it before went already.
         let prompt = handoff.prompt_for(StepKind::Back);
@@ -1367,7 +1384,7 @@ impl Desk {
             lines
                 .reaches(doer, session)
                 .map_err(Unsent::Failed)
-                .and_then(|()| lines.formal(&handoff, &prompt, &text))
+                .and_then(|()| lines.reply(doer, session, &prompt, &text))
         };
         if let Err(Unsent::Failed(first)) = send() {
             // Its process stopped: nothing runs in it to take the words, so

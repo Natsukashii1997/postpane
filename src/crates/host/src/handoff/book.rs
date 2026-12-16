@@ -18,6 +18,8 @@ mod delivery;
 mod held;
 #[path = "back/book_idle.rs"]
 mod idle;
+#[path = "back/book_revision.rs"]
+mod revision;
 #[path = "back/book_wake.rs"]
 mod wake;
 use std::{
@@ -513,7 +515,7 @@ impl Handoff {
     /// the rest only while it is on. A 思维评审 (#209): nothing by itself
     /// while it is off — not even a pass, which must reach Claude first.
     pub fn next(&self) -> Option<Next> {
-        if !self.live() || self.phase != Phase::Replied {
+        if !self.live() || self.phase != Phase::Replied || self.back_unknown() {
             return None;
         }
         let outcome = self.outcome();
@@ -558,8 +560,7 @@ impl Handoff {
             .iter()
             .rposition(|step| step.kind == StepKind::Reply)
             .unwrap_or(0);
-        let letter = if kind == StepKind::Again { 'a' } else { 'b' };
-        let base = format!("{}-{letter}{answer}", self.id);
+        let base = self.back_base(kind, answer);
         let tries = self
             .steps
             .iter()
