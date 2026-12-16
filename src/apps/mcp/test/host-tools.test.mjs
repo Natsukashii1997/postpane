@@ -42,6 +42,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     : request.method === 'host_tool' ? { result: { echoed: request.params.name } }
     : request.method === 'relay_to_chatgpt'
       ? (tools ? { result: { handoffId: 'h1', status: 'opening', message: '已交给 ChatGPT 审核' } } : { error: { message: 'Local tools are disabled' } })
+    : request.method === 'relay_receive' ? (${receiveReply})(request.params)
     : request.method === 'relay_list'
       ? { result: { relays: [{ id: 'h1', title: '修登录', session: 'session-1' }] } }
     : request.method === 'relay_end'
@@ -503,6 +504,86 @@ test("relay 748: only the calling Codex thread can name its active review turn",
         { client: "codex", sessionId: "a", turnId: null },
       ],
     );
+  } finally {
+    await client.close();
+  }
+});
+
+// Runs inside the stand-in engine. Each leg can be a separate process.
+function receiveReply({ handoffId, ask, caller, claim, ack }) {
+  if (
+    caller.sessionId !== "thread-1" ||
+    caller.turnId !== "turn-9" ||
+    ask !== 3
+  )
+    return { result: { status: "closed", message: "另一轮" } };
+  const delivery = "letter-3";
+  if (ack)
+    return handoffId === "ack-lost"
+      ? { error: { message: "确认回执丢失" } }
+      : { result: { status: "acknowledged" } };
+  if (claim)
+    return { result: { status: "received", delivery, reply: "正式回信全文" } };
+  return { result: { status: "offered", delivery } };
+}
+
+const receive = (handoffId) => ({
+  name: "relay_receive",
+  arguments: { handoffId, ask: 3 },
+  _meta: {
+    threadId: "thread-1",
+    "x-codex-turn-metadata": { thread_id: "thread-1", turn_id: "turn-9" },
+  },
+});
+const receipts = (fake) =>
+  fake
+    .requests()
+    .filter(({ method }) => method === "relay_receive")
+    .map(({ params }) => params);
+
+test("relay_receive claims one offer then returns the full answer even if acknowledgement is lost", async () => {
+  const fake = engine("receive", []);
+  const client = await connect(fake.file);
+  try {
+    const { tools } = await client.listTools();
+    const listed = tools.find((t) => t.name === "relay_receive");
+    assert.ok(listed);
+    assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), [
+      "ask",
+      "handoffId",
+    ]);
+    assert.deepEqual(listed.inputSchema.required.sort(), ["ask", "handoffId"]);
+    assert.equal(listed.inputSchema.additionalProperties, false);
+    assert.equal(listed.annotations.readOnlyHint, false);
+    assert.equal(listed.annotations.destructiveHint, false);
+    assert.equal(listed.annotations.openWorldHint, false);
+    assert.equal(listed.annotations.idempotentHint, false);
+    assert.match(listed.description, /waiting/);
+    assert.match(
+      tools.find((t) => t.name === "relay_to_chatgpt").description,
+      /relay_receive/,
+    );
+    for (const handoffId of ["normal", "ack-lost"]) {
+      const result = await client.callTool(receive(handoffId));
+      assert.deepEqual(result.structuredContent, {
+        status: "received",
+        delivery: "letter-3",
+        reply: "正式回信全文",
+      });
+      const params = {
+        handoffId,
+        ask: 3,
+        caller: { client: "codex", sessionId: "thread-1", turnId: "turn-9" },
+      };
+      assert.deepEqual(
+        receipts(fake).filter((r) => r.handoffId === handoffId),
+        [
+          params,
+          { ...params, claim: "letter-3" },
+          { ...params, ack: "letter-3" },
+        ],
+      );
+    }
   } finally {
     await client.close();
   }

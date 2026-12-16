@@ -1,3 +1,6 @@
+#[path = "reply_tests.rs"]
+mod reply_tests;
+
 use super::journal::{self, digest, write_attempt, Attempt};
 use super::*;
 use serde_json::{json, Value};
@@ -816,63 +819,158 @@ mod native {
             json!({"type":"response","requestId":request["requestId"],"resultType":"success","handledByClientId":"owner","result":result}),
         );
     }
+    fn review_request() -> SendRequest {
+        SendRequest {
+            operation: Operation::Enqueue,
+            session_id: THREAD.into(),
+            ..request(Provider::Codex)
+        }
+    }
+    fn review_client(fixture: &Fixture) -> LocalClients {
+        LocalClients::new(
+            fixture.paths(),
+            vec![SessionTarget {
+                session_id: THREAD.into(),
+                ..target(Provider::Codex)
+            }],
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn desktop_reply_748_checks_the_owner_before_writing_and_never_requeues_an_ambiguous_write() {
-        for (active, result, expected) in [
-            ("other", None, DeliveryState::Failed),
-            ("original", None, DeliveryState::Uncertain),
-            ("original", Some("changed"), DeliveryState::Uncertain),
-            ("original", Some("original"), DeliveryState::Steered),
+    fn desktop_reply_748_never_writes_to_an_owner_without_a_turn_precondition() {
+        let fixture = Fixture::new();
+        let path = fixture.paths().codex_data.join("ipc/ipc.sock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        let listener = UnixListener::bind(&path).unwrap();
+        // An owner prepared to report that the original turn is active.
+        // A client-side snapshot cannot bind the later Desktop v1 write.
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let init = frame_read(&mut socket);
+            if init["done"] == true {
+                return;
+            }
+            desktop_response(&mut socket, &init, json!({"clientId":"fixture-client"}));
+            let owner = frame_read(&mut socket);
+            desktop_response(&mut socket, &owner, json!({}));
+            assert_eq!(frame_read(&mut socket)["params"]["following"], true);
+            frame_send(
+                &mut socket,
+                json!({"type":"broadcast","method":"thread-stream-state-changed","sourceClientId":"owner","version":11,"params":{"hostId":"local","conversationId":THREAD,"change":{"type":"snapshot","conversationState":{"turns":[{"turnId":"original","status":"inProgress"}]}}}}),
+            );
+            assert_eq!(frame_read(&mut socket)["params"]["following"], false);
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0, "unsafe Desktop mutation");
+        });
+        let receipt = review_client(&fixture)
+            .send_codex_reply(review_request(), "original")
+            .unwrap();
+        if let Ok(mut done) = UnixStream::connect(&path) {
+            frame_send(&mut done, json!({"done": true}));
+        }
+        worker.join().unwrap();
+        // No CLI or queue server is available here.
+        assert_eq!(receipt.state, DeliveryState::Failed);
+    }
+    fn review_daemon(listener: &UnixListener) -> tungstenite::WebSocket<UnixStream> {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut ws = tungstenite::accept(socket).unwrap();
+        let init = ws_read(&mut ws);
+        assert_eq!(init["method"], "initialize");
+        ws_reply(&mut ws, &init, json!({}));
+        assert_eq!(ws_read(&mut ws)["method"], "initialized");
+        ws
+    }
+
+    #[test]
+    fn cli_reply_748_only_a_matching_turn_accepts_and_only_a_definite_miss_queues() {
+        for (outcome, expected) in [
+            ("accepted", DeliveryState::Steered),
+            ("unloaded", DeliveryState::Queued),
+            ("refused", DeliveryState::Queued),
+            ("disconnect", DeliveryState::Uncertain),
+            ("changed", DeliveryState::Uncertain),
         ] {
             let fixture = Fixture::new();
-            let path = fixture.paths().codex_data.join("ipc/ipc.sock");
+            let path = fixture
+                .paths()
+                .codex_data
+                .join("app-server-control/app-server-control.sock");
             fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
             let listener = UnixListener::bind(path).unwrap();
             let worker = thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let init = frame_read(&mut socket);
-                desktop_response(&mut socket, &init, json!({"clientId":"fixture-client"}));
-                let owner = frame_read(&mut socket);
-                desktop_response(&mut socket, &owner, json!({}));
-                assert_eq!(frame_read(&mut socket)["params"]["following"], true);
-                frame_send(
-                    &mut socket,
-                    json!({"type":"broadcast","method":"thread-stream-state-changed","sourceClientId":"owner","version":11,"params":{"hostId":"local","conversationId":THREAD,"change":{"type":"snapshot","conversationState":{"turns":[{"turnId":active,"status":"inProgress"}]}}}}),
-                );
-                assert_eq!(frame_read(&mut socket)["params"]["following"], false);
-                if active != "original" {
-                    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
-                    return;
+                let mut ws = review_daemon(&listener);
+                let loaded = ws_read(&mut ws);
+                assert_eq!(loaded["method"], "thread/loaded/list");
+                let threads = if outcome == "unloaded" {
+                    vec![]
+                } else {
+                    vec![THREAD]
+                };
+                ws_reply(&mut ws, &loaded, json!({"data":threads, "nextCursor":null}));
+                let message_id = format!("agent-hud:{REQUEST}");
+                if outcome != "unloaded" {
+                    let tui = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = tui.local_addr().unwrap().port();
+                    let inventory = ws_read(&mut ws);
+                    assert_eq!(inventory["method"], "mcpServerStatus/list");
+                    assert_eq!(inventory["params"]["threadId"], THREAD);
+                    ws_reply(
+                        &mut ws,
+                        &inventory,
+                        json!({"data":[{"name":"codex_tui","httpOrigin":format!("http://127.0.0.1:{port}")}]}),
+                    );
+                    let steer = ws_read(&mut ws);
+                    tui.set_nonblocking(true).unwrap();
+                    assert!(tui.accept().is_ok());
+                    assert_eq!(steer["method"], "turn/steer");
+                    assert_eq!(steer["params"]["threadId"], THREAD);
+                    assert_eq!(steer["params"]["expectedTurnId"], "original");
+                    assert_eq!(steer["params"]["clientUserMessageId"], message_id);
+                    assert_eq!(steer["params"]["input"][0]["text"], review_request().text);
+                    match outcome {
+                        "accepted" => ws_reply(&mut ws, &steer, json!({"turnId":"original"})),
+                        "changed" => ws_reply(&mut ws, &steer, json!({"turnId":"different"})),
+                        "disconnect" => (),
+                        "refused" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"error":{"code":-32602,"message":"turn no longer active"}}).to_string().into()
+                        )).unwrap(),
+                        _ => unreachable!(),
+                    }
                 }
-                let mutation = frame_read(&mut socket);
-                assert_eq!(mutation["method"], "thread-follower-steer-turn");
-                assert_eq!(mutation["targetClientId"], "owner");
-                assert_eq!(mutation["params"]["expectedTurnId"], "original");
-                if let Some(turn) = result {
-                    desktop_response(&mut socket, &mutation, json!({"result":{"turnId":turn}}));
+                drop(ws);
+                if expected == DeliveryState::Queued {
+                    let mut ws = review_daemon(&listener);
+                    let queued = ws_read(&mut ws);
+                    assert_eq!(queued["method"], "thread/queue/add");
+                    assert_eq!(queued["params"]["threadId"], THREAD);
+                    assert_eq!(queued["params"]["clientUserMessageId"], message_id);
+                    assert_eq!(queued["params"]["input"][0]["text"], review_request().text);
+                    ws_reply(&mut ws, &queued, json!({"queuedSubmission":{}}));
                 }
+                listener
             });
-            let mut req = request(Provider::Codex);
-            req.operation = Operation::Enqueue;
-            req.session_id = THREAD.into();
-            let client = LocalClients::new(
-                fixture.paths(),
-                vec![SessionTarget {
-                    session_id: THREAD.into(),
-                    ..target(Provider::Codex)
-                }],
-            )
-            .unwrap();
-            let receipt = client.send_codex_reply(req.clone(), "original").unwrap();
-            worker.join().unwrap();
-            // No queue server in this fixture. Only a pre-write mismatch reaches it.
-            assert_eq!(receipt.state, expected);
-            assert_eq!(client.send(req).unwrap().state, expected);
+            let req = review_request();
+            let receipt = review_client(&fixture)
+                .send_codex_reply(req.clone(), "original")
+                .unwrap();
+            assert_eq!(receipt.state, expected, "{outcome}");
+            let listener = worker.join().unwrap();
+            assert_eq!(review_client(&fixture).send(req).unwrap().state, expected);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
         }
     }
+
     #[test]
     fn desktop_start_and_steer_preserve_owner_and_request_identity() {
         for active in [false, true] {
