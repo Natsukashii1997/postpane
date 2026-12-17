@@ -1264,13 +1264,32 @@ for (const edge of [
     },
   );
 }
-for (const edge of ["verify", "reread", "stop", "history", "history reused"]) {
+for (const edge of [
+  "verify",
+  "reread",
+  "stop",
+  "history",
+  "history reused",
+  "history shifted",
+  "history shifted known",
+  "history shifted anonymous",
+]) {
   test(
     "receipt 754: a cut keeps only this turn's latest read - " + edge,
     async () => {
       const page = await redraw754(false);
       const history = edge.startsWith("history");
+      const shifted = edge.startsWith("history shifted");
+      const oldId = edge.endsWith("known") ? "a1" : "m1";
       try {
+        if (shifted)
+          await page.evaluate((id) => {
+            window.earlier754 = document.querySelector(
+              '[data-chatgpt-search-message-ids~="' + id + '"]',
+            );
+            window.earlier754.innerHTML =
+              '<p data-d-component="text">' + "0".repeat(18) + "</p>";
+          }, oldId);
         await page.evaluate((text) => {
           const main = document.querySelector("main");
           main.insertAdjacentHTML(
@@ -1307,37 +1326,48 @@ for (const edge of ["verify", "reread", "stop", "history", "history reused"]) {
           if (edge === "stop")
             await page.evaluate(() => window.toggle754(false));
         }
-        const visible = await page.evaluate((history) => {
-          const main = document.querySelector("main");
-          window.recent754 = Array.from(main.children);
-          if (history) {
-            main.replaceChildren(main.firstElementChild);
-            main.querySelector(
-              '[data-chatgpt-search-unit-key$=":user"]',
-            ).dataset.chatgptSearchMessageIds = "q0";
-            const old = main.querySelector(
-              '[data-chatgpt-search-unit-key$=":assistant"]',
+        const visible = await page.evaluate(
+          ({ history, shifted, edge }) => {
+            const main = document.querySelector("main");
+            window.recent754 = Array.from(main.children);
+            if (shifted) {
+              if (edge.endsWith("anonymous"))
+                delete window.earlier754.dataset.chatgptSearchMessageIds;
+              document.getElementById("a754").replaceWith(window.earlier754);
+            } else if (history) {
+              main.replaceChildren(main.firstElementChild);
+              main.querySelector(
+                '[data-chatgpt-search-unit-key$=":user"]',
+              ).dataset.chatgptSearchMessageIds = "q0";
+              const old = main.querySelector(
+                '[data-chatgpt-search-unit-key$=":assistant"]',
+              );
+              old.dataset.chatgptSearchMessageIds = "a0";
+              old.querySelector("p").textContent = "0".repeat(18);
+            } else document.getElementById("a754").remove();
+            main.style.cssText = "height:200px;overflow-y:auto";
+            main.insertAdjacentHTML(
+              "beforeend",
+              '<div style="height:3000px"></div>',
             );
-            old.dataset.chatgptSearchMessageIds = "a0";
-            old.querySelector("p").textContent = "0".repeat(18);
-          } else document.getElementById("a754").remove();
-          main.style.cssText = "height:200px;overflow-y:auto";
-          main.insertAdjacentHTML(
-            "beforeend",
-            '<div style="height:3000px"></div>',
-          );
-          window.dispatchEvent(new Event("offline"));
-          window.toggle754(false);
-          const p = window.PostPanePage;
-          return [
-            p.behind(document),
-            p.lastPromptId(document),
-            p.lastReply(document).messageId,
-          ];
-        }, history);
+            window.dispatchEvent(new Event("offline"));
+            window.toggle754(false);
+            const p = window.PostPanePage;
+            return [
+              p.behind(document),
+              p.lastPromptId(document),
+              p.lastReply(document).messageId,
+            ];
+          },
+          { history, shifted, edge },
+        );
         assert.deepEqual(
           visible,
-          history ? [true, "q0", "a0"] : [true, "q2", "a1"],
+          shifted
+            ? [true, "q2", edge.endsWith("anonymous") ? null : oldId]
+            : history
+              ? [true, "q0", "a0"]
+              : [true, "q2", "a1"],
         );
         await page.clock.runFor(200);
         if (edge === "history reused")
