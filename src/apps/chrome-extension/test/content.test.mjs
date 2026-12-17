@@ -1946,6 +1946,11 @@ for (const change of [
           window.setTimeout = (run, ms, ...rest) =>
             later(run, ms === 400 ? 30000 : ms, ...rest);
         const slot = document.getElementById("slot");
+        const chunk = Date.now();
+        document.querySelector(
+          '[data-chatgpt-search-message-ids="a754"] p',
+        ).firstChild.data += "!";
+        await new Promise((resolve) => later(resolve, 0));
         const before = Date.now();
         if (change === "removed") slot.remove();
         else {
@@ -1956,7 +1961,7 @@ for (const change of [
           slot.setAttribute("aria-label", "发送");
         }
         await new Promise((resolve) => later(resolve, 0));
-        return { before, after: Date.now() };
+        return { chunk, before, after: Date.now() };
       }, change);
       assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
       if (change === "resumed" || change === "brief resume") {
@@ -1986,9 +1991,10 @@ for (const change of [
       } else {
         assert.equal(done.length, 1);
         const [reply] = done;
-        assert.equal(reply.reply, "complete");
+        assert.equal(reply.reply, "complete!");
         assert.equal(reply.promptId, "q754");
         assert.ok(reply.webWritingAt >= start.at);
+        assert.ok(reply.webWritingAt >= edge.chunk);
         assert.ok(reply.webWritingAt <= reply.webDoneAt);
         assert.ok(reply.at >= reply.webDoneAt + 590);
         if (change === "resumed" || change === "brief resume") {
