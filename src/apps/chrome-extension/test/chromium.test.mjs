@@ -2492,3 +2492,60 @@ test("send 754: replacing the content script while waiting retires the old sende
   assert.equal(result.ok, false);
   await page.close();
 });
+
+test("send 754: an arriving write with its request already visible can only verify it", async () => {
+  const { page, tabId, id } = await open(7541);
+  const text = "【驿窗送审 h754~send1】\nverify once";
+  await page.evaluate(() => {
+    window.actions754 = [];
+    for (const name of ["click", "paste"])
+      document.addEventListener(name, () => window.actions754.push(name));
+  });
+  for (const mode of ["whole", "truncated", "twice", "older", "no answer"]) {
+    await page.evaluate(
+      ({ mode, text }) => {
+        const unit = document.querySelector(
+          '[data-chatgpt-search-unit-key$=":2:user"]',
+        );
+        unit.dataset.chatgptSearchMessageIds = "p2";
+        unit.querySelector("[data-user-message-bubble]").textContent =
+          mode === "truncated"
+            ? text.slice(0, -2)
+            : mode === "older"
+              ? "another"
+              : text;
+        document.querySelector("[data-user-message-bubble]").textContent = [
+          "twice",
+          "older",
+        ].includes(mode)
+          ? text
+          : "first";
+        if (mode === "no answer")
+          document
+            .querySelector('[data-chatgpt-search-unit-key$=":3:assistant"]')
+            .remove();
+      },
+      { mode, text },
+    );
+    const result = await worker.evaluate(
+      ({ tabId, id, text, mode }) =>
+        chrome.tabs.sendMessage(tabId, {
+          op: "submit",
+          text,
+          trace: mode,
+          conversation: id,
+          retrySince: Date.now(),
+          until: Date.now() + 15000,
+        }),
+      { tabId, id, text, mode },
+    );
+    assert.deepEqual(await page.evaluate(() => window.actions754), [], mode);
+    assert.equal(result.ok, mode === "whole", mode);
+    if (result.ok) assert.equal(result.promptId, "p2");
+    else {
+      assert.equal(result.pressed, undefined);
+      assert.equal(result.retryTurn, undefined);
+    }
+  }
+  await page.close();
+});

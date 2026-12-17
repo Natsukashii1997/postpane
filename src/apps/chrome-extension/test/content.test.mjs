@@ -2067,3 +2067,18 @@ test("send 754: only the completed attempt can be read back, without consuming i
   assert.equal(await read("step2"), null);
   await page.close();
 });
+
+test("send 754: validate a project on a browser without URL.canParse", async () => {
+  const page = await at("/g/g-p-test/project", () => {
+    URL.canParse = undefined;
+    document.querySelector(".ProseMirror").textContent = "draft";
+  });
+  const send = (target) =>
+    command(page, { op: "submit", text: "test", target, conversation: null });
+  assert.equal((await send("not a url")).reason, "other-conversation");
+  assert.equal(
+    (await send("https://chatgpt.com/g/g-p-test/project")).reason,
+    "draft",
+  );
+  await page.close();
+});
