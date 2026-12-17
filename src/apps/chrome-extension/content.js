@@ -22,6 +22,9 @@
 
   let conversation = page.conversationId(location.href);
   let wasStreaming = page.streaming(document);
+  let control = wasStreaming ? page.stopControl(document) : null;
+  // Observations belong to one prompt in this instance, not a history read.
+  let observation = null;
   // Replies that render without a turn here (the history loading after the
   // page) are not news: a reply counts once this page saw a stop button or
   // sent something itself. Put in while one is being written (the extension
@@ -169,6 +172,7 @@
     way.at = 0;
     done = page.lastPromptId(document) ?? done;
     tell(completion(reply, extra));
+    observation = null;
   }
 
   function completion(reply, extra) {
@@ -254,8 +258,11 @@
     if (stopped) return;
     beat();
     const now = page.conversationId(location.href);
-    const streaming = page.streaming(document);
+    control = page.stopControl(document);
+    const streaming = !!control;
+    const observedAt = Date.now();
     if (now !== conversation) {
+      observation = null;
       conversation = now;
       report();
       // A new conversation (a relay opens one) gets its address after the
@@ -285,12 +292,27 @@
     if (back || cut) stale = true;
     if (back || (cut && !alarmed)) tell({ type: "stale", conversation: now });
     alarmed = cut;
+    const writing = streaming ? writingFor() : null;
     if (streaming && !wasStreaming) tellStart();
     // Its prompt drawn after the answer began: the beginning is told again,
     // naming it, so its own end is the one that ends it.
     // The same turn: told as beginning when it did.
-    else if (streaming && writingFor() && writingFor() !== begun)
+    else if (writing && writing !== begun)
       tellStart({ again: true, at: begunAt });
+    if (streaming) {
+      observation =
+        now && begun && !stale && writing === begun
+          ? {
+              prompt: begun,
+              webWritingAt: Date.now(),
+              updates: page.answerUpdates(document, begun),
+            }
+          : null;
+    } else if (observation) {
+      if (stale || observation.prompt !== page.lastPromptId(document))
+        observation = null;
+      else if (wasStreaming) observation.webDoneAt = observedAt;
+    }
     // A finished turn is a stop button that went away, or a reply this page has
     // not reported yet: a background tab may never be sampled mid-stream.
     const fresh =
@@ -300,11 +322,21 @@
     // Stopped before a word was written (#526): no end comes of it.
     if (!streaming && wasStreaming) watchStop(begun);
     if (!streaming && (wasStreaming || fresh)) {
-      const seen = page.lastReply(document)?.markdown;
+      const seen = page.lastReply(document);
+      const prompt = page.lastPromptId(document);
       const ended = wasStreaming;
+      const observed = observation;
       // The last chunk may still be rendering when the stop button goes away.
       setTimeout(() => {
-        if (page.streaming(document)) return;
+        if (
+          stopped ||
+          way.leaving ||
+          page.streaming(document) ||
+          now !== page.conversationId(location.href) ||
+          prompt !== page.lastPromptId(document) ||
+          observed !== observation
+        )
+          return;
         // Scrolled away from the end (#544), the last reply drawn is an
         // older turn's. One PostPane waits on is drawn by going to the end,
         // and told when it is; Changhao's own turn is left where he reads.
@@ -320,11 +352,23 @@
         // An empty reply is ChatGPT's placeholder, and one that changed since
         // is still being written: the answer fills the same message id, so
         // reporting either now would lose it. A later change samples again.
-        if (!reply.markdown.trim() || reply.markdown !== seen) return;
+        if (
+          !seen ||
+          !reply.markdown.trim() ||
+          reply.markdown !== seen.markdown ||
+          reply.messageId !== seen.messageId
+        )
+          return;
         // A reply before the newest prompt is an older turn's: a stop button
         // seen by mistake must not make it news (#356 P1-02).
         if (!page.answered(document)) return;
-        tellComplete(reply);
+        const { webWritingAt, webDoneAt } = observed ?? {};
+        tellComplete(
+          reply,
+          !stale && !!reply.messageId && webDoneAt >= webWritingAt
+            ? { webWritingAt, webDoneAt }
+            : {},
+        );
       }, 600);
     }
     wasStreaming = streaming;
@@ -338,7 +382,29 @@
       settle();
     }, 400);
   };
-  const observer = new MutationObserver(soon);
+  const observer = new MutationObserver((records) => {
+    if (stopped || way.leaving) return;
+    // A throttled background timer can miss the stop edge for seconds.
+    // While writing, inspect only the previously observed button. If it
+    // was just redrawn, keep the ordinary sampling rate.
+    if (observation && control) {
+      if (!control.isConnected || !page.isStop(control))
+        control = page.stopControl(document);
+      else if (observation.updates?.(records))
+        observation.webWritingAt = Date.now();
+    }
+    // A resume during the stability check retires both old timestamps,
+    // even when it ends before the next ordinary sample.
+    if (
+      observation &&
+      !control &&
+      (wasStreaming || records.some(page.addedStop))
+    ) {
+      clearTimeout(timer);
+      timer = null;
+      settle();
+    } else soon();
+  });
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
@@ -351,13 +417,16 @@
   // goes, after `pagehide`: said then, it is taken for the page coming in,
   // which is not there yet (#509, Chromium 156). Back from the cache
   // (`pageshow`), it is there again.
-  // The new listener takes over synchronously on reinjection. Keep watching
-  // the same operation across that handoff, but never send after pagehide
-  // or disconnection without a successor (#732, #669).
+  // The successor shares the in-flight count. Only legacy attempts can
+  // finish across reinjection (#670). A traced attempt belongs to the
+  // script instance that can answer submitStatus for it.
   way.listening = true;
   way.leaving ??= false;
   const hidden = () => way.leaving || report();
-  const left = () => (way.leaving = true);
+  const left = () => {
+    way.leaving = true;
+    observation = null;
+  };
   const back = (event) => {
     way.leaving = false;
     if (event.persisted) report();
@@ -417,8 +486,30 @@
       () => true,
       () => false,
     );
+  // One read-only receipt per script. Losing the response channel does
+  // not authorize another submission. Never cache exception text or words.
+  let lastAttempt = null;
   function onCommand(command, _sender, reply) {
+    if (command.op === "submitStatus") {
+      reply(
+        !stopped && lastAttempt?.trace === command.trace
+          ? (lastAttempt?.result ?? null)
+          : null,
+      );
+      return false;
+    }
     if (command.op === "submit") {
+      const traced = typeof command.trace === "string" && command.trace;
+      if (traced && !("verify" in command)) {
+        const respond = reply;
+        const attempt = { trace: command.trace };
+        lastAttempt = attempt;
+        reply = (result) => {
+          const { detail, ...receipt } = result;
+          attempt.result = receipt;
+          respond(result);
+        };
+      }
       globalThis.PostPaneHome?.abort();
       // Words for a conversation go into no other (#507 review P1-03): the
       // tab may show another since it was asked whether it is there. Looked
@@ -427,7 +518,14 @@
       // only, not one Changhao moved the tab on to (#542 round 4, P1-06).
       const here = () => page.conversationId(location.href);
       const bound = "conversation" in command;
-      if (bound && here() !== command.conversation) {
+      const opening = command.conversation === null;
+      const target =
+        opening && page.openingTarget(command.target ?? location.href);
+      const shows = () =>
+        (!bound || here() === command.conversation) &&
+        (!opening ||
+          (!!target && page.openingTarget(location.href) === target));
+      if (!shows()) {
         reply({ ok: false, reason: "other-conversation", pressed: false });
         return false;
       }
@@ -460,10 +558,17 @@
         );
         return false;
       }
-      const shows = bound ? () => here() === command.conversation : undefined;
+      if (traced && !Number.isSafeInteger(command.until)) {
+        reply({ ok: false, reason: "timeout", pressed: false });
+        return false;
+      }
+      const reportStage = (stage) => {
+        if (traced) tell({ type: "sendStage", stage, trace: command.trace });
+      };
       // Keep this guard across awaits, reinjection and the gap between tries.
       const action = way.action;
       const untouched = () =>
+        (!traced || !stopped) &&
         way.listening &&
         !way.leaving &&
         way.action === action &&
@@ -495,7 +600,7 @@
         return false;
       }
       if (!retry) previous?.close();
-      const turn = retry ? previous : page.watchTurn(document);
+      const turn = retry ? previous : page.watchTurn(document, shows);
       way.draft = false;
       way.submitAction = action;
       way.going++;
@@ -505,7 +610,17 @@
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
       page
-        .submit(document, text, until, shows, own, prints, untouched, turn)
+        .submit(
+          document,
+          text,
+          until,
+          shows,
+          own,
+          prints,
+          untouched,
+          turn,
+          reportStage,
+        )
         .then(
           (result) => {
             way.going--;

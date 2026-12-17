@@ -52,7 +52,7 @@
   ];
   /** The attributes whose change on the page may start or end an answer:
    * the stop button is the send button with another label. */
-  const WATCHED = ["aria-label"];
+  const WATCHED = ["aria-label", "data-testid", "type"];
 
   /** `/c/<id>` or `/g/<project>/c/<id>`. */
   function conversationId(url) {
@@ -62,13 +62,31 @@
     return match ? match[1] : null;
   }
 
-  function streaming(doc) {
-    return [...doc.querySelectorAll(SEL.stop)].some(
-      (button) =>
-        button.matches('[data-testid="stop-button"]') ||
-        STOP_LABELS.includes(button.getAttribute("aria-label")),
-    );
+  // A new conversation has no id yet. Bind to the requested entry page,
+  // not any other page with no conversation. Projects may refresh their
+  // human-readable slug, but retain their full 32-hex id.
+  function openingTarget(href) {
+    if (!URL.canParse(href)) return null;
+    const url = new URL(href);
+    if (url.origin !== "https://chatgpt.com") return null;
+    if (url.pathname === "/") return "/";
+    const project = /^\/g\/([\w%-]+)\/project\/?$/.exec(url.pathname)?.[1];
+    return /^g-p-[\da-f]{32}(?=-|$)/.exec(project)?.[0] ?? project ?? null;
   }
+
+  const isStop = (button) =>
+    button.matches('[data-testid="stop-button"]') ||
+    (button.matches("form button[type=button]") &&
+      STOP_LABELS.includes(button.getAttribute("aria-label")));
+  const stopControl = (doc) => [...doc.querySelectorAll(SEL.stop)].find(isStop);
+  const streaming = (doc) => !!stopControl(doc);
+  const addedStop = (record) =>
+    record.type === "attributes"
+      ? isStop(record.target)
+      : record.type === "childList" &&
+        [...record.addedNodes].some(
+          (node) => node.nodeType === 1 && (isStop(node) || streaming(node)),
+        );
 
   /** Whether the page says its connection was cut off: the answer it shows
    * may be the half it got, and a prompt it shows may never have gone. */
@@ -230,6 +248,28 @@
     const turn = node?.closest(`[${UNIT}]`);
     const ids = (turn?.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     return ids[ids.length - 1] || null;
+  }
+
+  // Cache only during a sampled generation. A text mutation can refine
+  // the writing time without walking the conversation for every token.
+  function answerUpdates(doc, promptId) {
+    const prompt = newestPrompt(doc);
+    const turn = prompt?.node.closest(`[${UNIT}]`);
+    if (turn?.getAttribute(IDS)?.trim().split(/\s+/).at(-1) !== promptId)
+      return null;
+    const reply = newest(doc, SEL.assistant);
+    if (!reply || reply.place <= prompt.place) return null;
+    const question = turn.getAttribute(IDS);
+    const answer = reply.node.getAttribute(IDS);
+    return (records) =>
+      turn.isConnected &&
+      turn.getAttribute(IDS) === question &&
+      reply.node.isConnected &&
+      reply.node.getAttribute(IDS) === answer &&
+      records.some(
+        (record) =>
+          record.type !== "attributes" && reply.node.contains(record.target),
+      );
   }
 
   /** Whether the newest reply comes after the newest prompt: one sent but not
@@ -828,7 +868,7 @@
   // Capture before waiting for the editor. A stop button may come and go
   // entirely while the worker is bringing the tab forward. Keep observing
   // until the retry ends, including a pulse within one mutation batch.
-  function watchTurn(doc) {
+  function watchTurn(doc, shows = () => true) {
     const prompt = lastPromptId(doc);
     const latest = () => newest(doc, SEL.assistant)?.node;
     const answerId = (node) =>
@@ -866,6 +906,15 @@
         }
       }
     };
+    // Even a trip to another project and back may redraw the composer
+    // without changing a prompt or triggering a trusted input event.
+    const view = doc.defaultView;
+    const leave = () => (changed = true);
+    const moved = () => {
+      if (!shows()) leave();
+    };
+    view.navigation?.addEventListener("currententrychange", moved);
+    view.addEventListener("pagehide", leave);
     const observer = new MutationObserver(observe);
     observer.observe(doc.documentElement, {
       childList: true,
@@ -885,13 +934,18 @@
         observe(observer.takeRecords());
         return (
           !changed &&
+          shows() &&
           !streaming(doc) &&
           lastPromptId(doc) === prompt &&
           answerId(latest()) === answer &&
           (!empty || (!hasPrompt(doc) && !latest()))
         );
       },
-      close: () => observer.disconnect(),
+      close() {
+        observer.disconnect();
+        view.navigation?.removeEventListener("currententrychange", moved);
+        view.removeEventListener("pagehide", leave);
+      },
     };
   }
 
@@ -927,14 +981,17 @@
     prints = [],
     untouched = () => true,
     turn,
+    stage = () => {},
   ) {
     // Whether anything of `text` was put in the box.
-    const put = { begun: false };
+    const put = { begun: false, stage };
     const timely = () => {
       if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
       if (!shows()) throw ELSEWHERE;
       if (turn && !turn.same()) throw INTERRUPTED;
+      // The last DOM scan itself can cross the cutoff.
+      if (Date.now() >= until) throw LATE;
     };
     const wait = async (check, ms) => {
       const got = await waitFor(
@@ -1020,12 +1077,15 @@
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {
+      put.stage("writing");
       timely();
       // What is emptied is the box just looked at (round 3).
       box.focus();
+      timely();
       doc.execCommand("selectAll", false);
       timely();
       if (!ours() || streaming(doc)) return unsent("composer-mismatch");
+      timely();
       doc.execCommand("delete", false);
       await wait(() => !sendReady(doc), 2000);
     }
@@ -1063,6 +1123,8 @@
       }
       return files() ? unsent("composer-mismatch") : null;
     };
+    if (!held) put.stage("writing");
+    timely();
     put.begun = true;
     const pasted = await paste(doc, box, text, wait, timely);
     const afterPaste = changed();
@@ -1090,6 +1152,7 @@
         !bare(text).startsWith(bare(box.textContent))
       )
         return { ok: false, reason: "busy" };
+      timely();
       doc.execCommand("insertText", false, text);
       button = await wait(() => sendReady(doc), 5000);
     }
@@ -1112,6 +1175,8 @@
     if (beforeClick) return beforeClick;
     if (sendReady(doc) !== button || !holding())
       return unsent("composer-mismatch");
+    put.stage("clicking");
+    timely();
     button.click();
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),
@@ -1357,6 +1422,10 @@
     shape,
     snapshot,
     conversationId,
+    openingTarget,
+    isStop,
+    addedStop,
+    stopControl,
     streaming,
     cutOff,
     broke,
@@ -1366,6 +1435,7 @@
     matchesPrompt,
     hasPrompt,
     lastPromptId,
+    answerUpdates,
     answered,
     marked,
     opened,
