@@ -34,43 +34,62 @@
   // validity of a stability window are not inferred from those samples.
   let pendingPrompt = kept?.pendingPrompt ?? null;
   let pendingUnit = kept?.pendingUnit;
+  let blank = kept?.blank;
   let fragment = kept?.fragment;
   let hiddenAtLoss = kept?.hiddenAtLoss;
   let earlier = kept?.earlier;
-  // A fragment whose question id vanished is not a pairing. Exclude it
-  // only for the original wait and only through a local node or unit.
+  // A fragment whose question id vanished is not a pairing. Exclusions
+  // follow all three local identities, only for the original wait.
   const cutNodes = prior?.cutNodes ?? new WeakMap();
   const cutUnits = prior?.cutUnits ?? new Map();
   function cutTrace(reply, prompt, length = -1) {
     if (!prompt || !reply) return -1;
     const node = cutNodes.get(reply.node);
-    const key = reply.unit && JSON.stringify([prompt, reply.unit]);
-    const unit = key && cutUnits.get(key);
+    const keys = [];
+    if (reply.unit) keys.push(JSON.stringify([prompt, reply.unit]));
+    if (reply.messageId)
+      keys.push(JSON.stringify([prompt, null, reply.messageId]));
     const limit = Math.max(
       length,
       node?.prompt === prompt ? node.length : -1,
-      unit ?? -1,
+      ...keys.map((key) => cutUnits.get(key) ?? -1),
     );
     if (limit < 0) return -1;
     if (reply.node) cutNodes.set(reply.node, { prompt, length: limit });
-    if (key && unit !== limit) {
+    for (const key of keys) {
+      if (cutUnits.get(key) === limit) continue;
       cutUnits.set(key, limit);
-      if (cutUnits.size > 32) cutUnits.delete(cutUnits.keys().next().value);
+      if (cutUnits.size > 64) cutUnits.delete(cutUnits.keys().next().value);
     }
     return limit;
   }
   // A stop control can outlive its conversation. Until a fresh cycle,
   // an unchanged history answer on the destination isn't new writing.
-  let crossing =
-    prior && !kept && prior.wasStreaming && wasStreaming ? {} : kept?.crossing;
   const promptPages = prior?.promptPages ?? new Map();
+  // The control may precede both the prompt and our first sample.
+  // Its address flags a transition, not the owner of either prompt.
+  let starting = prior?.starting;
+  const carried = (here) => starting && starting !== here;
+  let crossing =
+    prior &&
+    !kept &&
+    (prior.wasStreaming || carried(conversation)) &&
+    wasStreaming
+      ? {}
+      : kept?.crossing;
   function foreign(prompt) {
     const owner = promptPages.get(prompt);
     return !!owner && owner !== page.conversationId(location.href);
   }
   function locate(prompt) {
     const here = page.conversationId(location.href);
-    if (!prompt || !here || here !== conversation || promptPages.has(prompt))
+    if (
+      crossing ||
+      !prompt ||
+      !here ||
+      here !== conversation ||
+      promptPages.has(prompt)
+    )
       return;
     promptPages.set(prompt, here);
     if (promptPages.size > 64)
@@ -81,12 +100,14 @@
   let restarted =
     kept?.restarted ||
     (wasStreaming && kept?.wasStreaming === false && pendingPrompt);
-  function pending(id) {
+  function pending(id, keepHistory = false) {
     if (pendingPrompt !== id) {
-      earlier = id ? page.priorTurns(document, id, earlier) : null;
+      if (id) earlier = page.priorTurns(document, id, earlier);
       restarted = null;
+      blank = null;
       hiddenAtLoss = null;
     }
+    if (!id && !keepHistory) earlier = null;
     locate(id);
     pendingPrompt = id;
     pendingUnit = id ? page.promptUnit(document) : null;
@@ -115,6 +136,11 @@
   function belongs(prompt, reply) {
     if (foreign(prompt) || (pendingPrompt && prompt !== pendingPrompt))
       return false;
+    if (
+      crossing &&
+      (crossing.prompt !== prompt || !reply || size(reply) <= crossing.length)
+    )
+      return false;
     const owner = knownOwner(reply);
     return owner === undefined || owner === prompt;
   }
@@ -129,9 +155,13 @@
     const id = reply.messageId;
     // A rejected answer can still be the bridge between two redraws.
     // Carry forward an existing exclusion even in a partial view. Never
-    // infer a new pairing there, or attach it to an unfamiliar id.
+    // infer a new pairing there, or transfer it to known history.
     let owner = knownOwner(reply);
-    if (owner !== false && pendingPrompt && cutUnits.size)
+    if (
+      pendingPrompt &&
+      cutUnits.size &&
+      (owner === undefined || owner === pendingPrompt)
+    )
       cutTrace(reply, pendingPrompt);
     const reliable =
       prompt &&
@@ -146,13 +176,15 @@
     // a receipt check or a reread between two regular stream samples.
     if (reliable && owner === prompt) {
       locate(prompt);
+      const words = letters(reply);
       fragment = {
         prompt,
         messageId: id,
         length: Math.max(
-          reply.size ? reply.size() : size(reply),
+          words.length,
           fragment?.prompt === prompt ? fragment.length : 0,
         ),
+        lead: words.slice(0, 128) || fragment?.lead,
       };
       if (crossing && crossing.prompt !== prompt)
         crossing = { prompt, length: fragment.length };
@@ -288,8 +320,27 @@
   // A new stop control restarts the stability clock, not the interrupted
   // answer. Keep a per-document lower bound across reinjection. No words.
   const cutSizes = prior?.cutSizes ?? new Map();
+  // A redraw can replace the node, unit and id together. Retain a
+  // bounded local comparison for an unchanged fragment of the same
+  // question. This never leaves the document or vouches for a reply.
+  const cutSamples = prior?.cutSamples ?? new Map();
+  function letters(reply) {
+    return (reply.read ? reply.read() : reply.markdown).replace(/\s/g, "");
+  }
   function size(reply) {
-    return reply.markdown.replace(/\s/g, "").length;
+    return letters(reply).length;
+  }
+  function sample(prompt, reply, record = false) {
+    if (!prompt || !reply?.markdown) return -1;
+    const text = letters(reply);
+    const key = JSON.stringify([prompt, text.slice(0, 128)]);
+    const prior = cutSamples.get(key) ?? -1;
+    if (record && prior < text.length) {
+      cutSamples.set(key, text.length);
+      if (cutSamples.size > 32)
+        cutSamples.delete(cutSamples.keys().next().value);
+    }
+    return prior;
   }
   function markCut(prompt, messageId, length) {
     const keep = (key) => {
@@ -319,38 +370,59 @@
       (!fragment?.messageId ||
         !reply.messageId ||
         fragment.messageId === reply.messageId);
-    // The entire question may be detached. The last question still
-    // drawn (if any) can be an older one. Keep only an exclusion.
-    if (owner === undefined && pendingPrompt && visible !== pendingPrompt)
+    // The entire question may be detached or the numbered placeholder
+    // may have changed id. Keep a local exclusion even in that case.
+    // A different id and unrelated text in the same slot may both
+    // belong to history. Keep its id veto but do not spread its length
+    // into the pending answer. The prefix never establishes ownership.
+    const conflict =
+      owner === undefined &&
+      fragment?.messageId &&
+      reply.messageId &&
+      fragment.messageId !== reply.messageId;
+    if (pendingPrompt && owner === undefined)
+      sample(pendingPrompt, reply, true);
+    if (
+      pendingPrompt &&
+      (!conflict || !fragment.lead || letters(reply).startsWith(fragment.lead))
+    )
       cutTrace(reply, pendingPrompt, size(reply));
     const prompt = owner === undefined ? (matches ? visible : null) : owner;
     markCut(prompt, reply.messageId, size(reply));
   }
   function incomplete(reply) {
-    if (!reply || (!cutSizes.size && !cutUnits.size)) return false;
+    if (!reply || (!cutSizes.size && !cutUnits.size && !cutSamples.size))
+      return false;
     const prompt = page.lastPromptId(document);
     const limit = Math.max(
       cutTrace(reply, prompt),
+      sample(prompt, reply),
       cutSizes.get("a:" + reply.messageId) ?? -1,
       cutSizes.get("q:" + prompt) ?? -1,
     );
     return limit >= 0 && size(reply) <= limit;
   }
 
+  function cutBeforeSample() {
+    const reply = page.lastReply(document, true);
+    if (!reply) return;
+    const prompt = answeredPrompt();
+    const length = size(reply);
+    markCut(null, reply.messageId, length);
+    sample(prompt, reply, true);
+    cutTrace(reply, prompt, length);
+  }
+
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
     if (stopped || way.leaving) return;
     if (conversation !== page.conversationId(location.href)) {
-      // An offline event observes the live page. Align the reader to
-      // that page immediately; a missed heartbeat cannot date the loss.
-      if (event?.type !== "offline") return;
-      settle();
-      if (
-        stopped ||
-        way.leaving ||
-        conversation !== page.conversationId(location.href)
-      )
-        return;
+      // URL and DOM need not move together. Capture only a negative
+      // observation. Do not settle, announce a start or register any
+      // owner here. A missed heartbeat cannot date the loss at all.
+      if (event?.type === "offline" && page.streaming(document))
+        cutBeforeSample();
+      return;
     }
     // A long idle interval alone may predate a completely new answer.
     // Only an actual offline event gives us the DOM at the moment of loss.
@@ -363,7 +435,11 @@
       stale = true;
       if (pendingPrompt && page.behind(document))
         hiddenAtLoss = page.lastPromptId(document);
-      rememberCut(readReply());
+      // The destination DOM can also precede the address. Until the
+      // first stream sample, a disconnect must not assign its question
+      // to the outgoing conversation either.
+      if (lostAtStart && !pendingPrompt) cutBeforeSample();
+      else rememberCut(readReply());
     }
   }
   function beat() {
@@ -496,10 +572,13 @@
       : {
           here: page.conversationId(location.href),
           prompt,
+          from: pendingPrompt,
           newest: prompt ?? pendingPrompt ?? page.lastPromptId(document),
           began: !prompt || prompt === begun ? begunAt : 0,
         };
     emptyStop = check;
+    if (check.from && check.newest && check.newest !== check.from)
+      blank = check.newest;
     const cycle = writingCycle;
     const read = (second, delay = 600) => {
       if (emptyStop !== check) return;
@@ -528,7 +607,8 @@
       }
       cancelStop();
       const { newest, began } = check;
-      if (newest && pendingPrompt === newest) pending(null);
+      if (newest && pendingPrompt && pendingPrompt === check.from)
+        pending(null, true);
       tell({
         type: "turn",
         phase: "stopped",
@@ -569,7 +649,13 @@
       page.behind(document)
     )
       return false;
-    if (page.followsPrompt(document, pendingPrompt)) return true;
+    // A still later turn may already follow the blank replacement
+    // before the second empty-stop read. It must not wait for that read.
+    if (
+      page.followsPrompt(document, pendingPrompt) ||
+      (blank && page.followsPrompt(document, blank))
+    )
+      return true;
     if (
       restarted !== pendingPrompt ||
       id === hiddenAtLoss ||
@@ -581,9 +667,11 @@
     // drawn. A known third turn (even under a changed question id) is
     // history, not a replacement. Its control cannot take over our wait.
     const answer = page.writingAnswer(document, id);
-    if (!answer) return forEmptyStop;
     const owner = knownOwner(answer);
-    return owner === undefined || owner === pendingPrompt;
+    if (owner !== undefined && owner !== pendingPrompt) return false;
+    if (!answer || !size(answer))
+      return forEmptyStop && !earlier?.oldQuestion(document);
+    return true;
   }
 
   function settle() {
@@ -600,7 +688,7 @@
       if (conversation) {
         // A different existing conversation. Its history isn't a reply
         // to the previous page, and its next turn owns a new wait.
-        crossing = wasStreaming && streaming ? {} : null;
+        crossing = streaming && (wasStreaming || carried(now)) ? {} : null;
         writingCycle++;
         pending(null);
         restarted = null;
@@ -783,6 +871,7 @@
         );
       });
     }
+    starting = null;
     wasStreaming = streaming;
   }
 
@@ -796,6 +885,11 @@
   };
   const observer = new MutationObserver((records) => {
     if (stopped || way.leaving) return;
+    const appeared = !wasStreaming && records.some(page.addedStop);
+    if (appeared)
+      starting = page.streaming(document)
+        ? page.conversationId(location.href)
+        : null;
     page.redraws(records, (answer) => remember(null, answer));
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
@@ -808,10 +902,7 @@
     }
     // A resume cancels both natural and requested reads. Even if it
     // ended in this same mutation batch we need a fresh 600ms window.
-    const resumed =
-      !wasStreaming &&
-      (checking > 0 || !!emptyStop) &&
-      records.some(page.addedStop);
+    const resumed = appeared && (checking > 0 || !!emptyStop);
     if (resumed) {
       restarted = pendingPrompt;
       writingCycle++;
@@ -1497,8 +1588,10 @@
       restarted,
       pendingPrompt,
       pendingUnit,
+      blank,
       fragment,
       promptPages,
+      starting,
       crossing,
       hiddenAtLoss,
       earlier,
@@ -1508,6 +1601,7 @@
       byNode,
       byUnit,
       cutSizes,
+      cutSamples,
       cutNodes,
       cutUnits,
       reported,

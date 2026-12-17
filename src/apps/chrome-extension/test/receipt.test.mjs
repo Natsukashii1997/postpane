@@ -1339,6 +1339,8 @@ for (const edge of [
               if (edge.endsWith("anonymous"))
                 delete window.earlier754.dataset.chatgptSearchMessageIds;
               const past = window.earlier754;
+              if (edge.endsWith("clone") || edge.endsWith("reuse"))
+                past.remove();
               const current = document.getElementById("a754");
               if (edge.includes("temp")) {
                 past.dataset.chatgptSearchMessageIds = "aTemp";
@@ -2345,6 +2347,12 @@ for (const edge of [
 }
 
 for (const edge of [
+  "replace all",
+  "replace all takeover",
+  "replace all continued",
+  "changed shell",
+  "changed shell takeover",
+  "changed shell continued",
   "new node and unit",
   "new node and unit takeover",
   "new node and unit continued",
@@ -2358,10 +2366,10 @@ for (const edge of [
     "trace 754: an interrupted fragment survives a redraw - " + edge,
     async () => {
       const page = await redraw754(false);
-      const shell = edge.startsWith("empty shell");
+      const shell = edge.includes("shell");
       try {
         await page.evaluate(
-          ({ text, shell }) => {
+          ({ text, shell, edge }) => {
             const main = document.querySelector("main");
             main.insertAdjacentHTML(
               "beforeend",
@@ -2374,9 +2382,11 @@ for (const edge of [
                 '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text"></p></div>',
               );
             if (shell) window.addAnswer754();
+            if (edge.startsWith("changed shell"))
+              document.querySelector("#a754 p").textContent = "x";
             window.toggle754(true);
           },
-          { text: tagged754, shell },
+          { text: tagged754, shell, edge },
         );
         await page.clock.runFor(400);
         assert.ok(
@@ -2443,8 +2453,11 @@ for (const edge of [
             document.getElementById("q754").dataset.chatgptSearchMessageIds =
               "q2";
             const a = document.getElementById("a754");
-            const current = edge.endsWith("bridge") ? a.cloneNode(true) : a;
-            if (edge === "id bridge")
+            const current =
+              edge.endsWith("bridge") || edge.startsWith("replace all")
+                ? a.cloneNode(true)
+                : a;
+            if (edge === "id bridge" || edge.startsWith("replace all"))
               current.dataset.chatgptSearchUnitKey = "x:7:assistant";
             current.dataset.chatgptSearchMessageIds = id;
             if (continued) current.firstChild.textContent += " done";

@@ -323,9 +323,16 @@
     // Preserve exclusions while a turn is unresolved, even if the
     // entire historical page is temporarily absent from the DOM.
     const questions = prior?.questions ?? new Set();
+    const unnamed = prior?.unnamed ?? new WeakSet();
+    const unnamedText = prior?.unnamedText ?? new Set();
     for (const node of doc.querySelectorAll(SEL.prompt)) {
       const id = promptIdOf(node);
       if (id) questions.add(id);
+      else {
+        unnamed.add(node.closest(`[${UNIT}]`) ?? node);
+        if (node.matches(SEL.user) && node.textContent.trim())
+          unnamedText.add(node.textContent.trim());
+      }
     }
     const ids = prior?.ids ?? new Set(),
       keys = prior?.keys ?? new Set(),
@@ -347,6 +354,15 @@
     }
     return {
       questions,
+      unnamed,
+      unnamedText,
+      oldQuestion: (doc) => {
+        const node = newestPrompt(doc)?.node;
+        return (
+          unnamed.has(node?.closest(`[${UNIT}]`) ?? node) ||
+          unnamedText.has(lastPrompt(doc))
+        );
+      },
       ids,
       keys,
       nodes,
@@ -389,7 +405,7 @@
     const answer = reply.node.getAttribute(IDS);
     return {
       ...sourceOf(reply.node),
-      size: () => markdown(reply.node).replace(/\s/g, "").length,
+      read: () => markdown(reply.node),
       messageId: answer?.trim().split(/\s+/).at(-1),
       updates: (records) =>
         turn.isConnected &&
