@@ -76,18 +76,25 @@ fn the_extension_opens_a_conversation_and_reports_its_reply() {
     );
     assert_eq!(load_watched(&data)[0].id, "68a1");
 
-    // A refused send says why.
-    let sender = channel.clone();
-    let sending = std::thread::spawn(move || sender.send("68a1", "再写短一点"));
-    let send = next(&mut extension);
-    assert_eq!(send["conversation"], "68a1");
-    write_frame(
-        &mut extension,
-        &json!({"type":"sent","requestId":send["requestId"],"ok":false,"reason":"busy"}),
-        OUTBOUND_LIMIT,
-    )
-    .unwrap();
-    assert_eq!(sending.join().unwrap().unwrap_err(), refused("busy"));
+    // A busy page may recommend waiting to retry only when it did not
+    // click. An old extension that omits the flag requires inspection.
+    for (pressed, expected) in [
+        (None, "send-failed"),
+        (Some(true), "send-failed"),
+        (Some(false), "busy"),
+    ] {
+        let sender = channel.clone();
+        let sending = std::thread::spawn(move || sender.send("68a1", "再写短一点"));
+        let send = next(&mut extension);
+        assert_eq!(send["conversation"], "68a1");
+        let mut receipt =
+            json!({"type":"sent","requestId":send["requestId"],"ok":false,"reason":"busy"});
+        if let Some(value) = pressed {
+            receipt["pressed"] = json!(value);
+        }
+        write_frame(&mut extension, &receipt, OUTBOUND_LIMIT).unwrap();
+        assert_eq!(sending.join().unwrap().unwrap_err(), refused(expected));
+    }
 
     // A finished turn is recorded as a completion in the hook inbox.
     write_frame(
