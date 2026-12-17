@@ -23,6 +23,7 @@ function load(
     now = false,
     fronted = [],
     posted = [],
+    onPost,
     windows = {},
     waits = [],
     clock = null,
@@ -96,8 +97,10 @@ function load(
       connectNative: () => ({
         onMessage: event("port"),
         onDisconnect: event("gone"),
-        postMessage: (message) =>
-          posted.push(JSON.parse(JSON.stringify(message))),
+        postMessage: (message) => {
+          posted.push(JSON.parse(JSON.stringify(message)));
+          onPost?.(message);
+        },
       }),
       onInstalled: event("installed"),
       onMessage: event("message"),
@@ -320,26 +323,34 @@ function load(
       },
     },
   };
-  vm.runInNewContext(source, {
-    chrome,
-    // `now`: a pause ends at once, so waits that are counted run through;
-    // as a timer does, after what is already on its way.
-    setTimeout: (fn, ms) => {
-      waits.push(ms);
-      if (held && (ms === 20000 || holdsWaits.includes(ms)))
-        return held.push(fn);
-      if (now && !parked.some((duration) => Math.abs(duration - ms) < 1000))
-        setImmediate(fn);
-      return 0;
+  const pendingReads = vm.runInNewContext(
+    source + "\n;() => Promise.all([...inflight])",
+    {
+      chrome,
+      // `now`: a pause ends at once, so waits that are counted run through;
+      // as a timer does, after what is already on its way.
+      setTimeout: (fn, ms) => {
+        waits.push(ms);
+        if (held && (ms === 20000 || holdsWaits.includes(ms)))
+          return held.push(fn);
+        if (now && !parked.some((duration) => Math.abs(duration - ms) < 1000))
+          setImmediate(fn);
+        return 0;
+      },
+      clearTimeout() {},
+      crypto: globalThis.crypto,
+      TextEncoder,
+      URL,
+      // `clock`: the time the script reads, moved by the test.
+      ...(clock && { Date: { now: () => clock.now } }),
     },
-    clearTimeout() {},
-    crypto: globalThis.crypto,
-    TextEncoder,
-    URL,
-    // `clock`: the time the script reads, moved by the test.
-    ...(clock && { Date: { now: () => clock.now } }),
-  });
-  return { listeners, injected, chrome };
+  );
+  return {
+    listeners,
+    injected,
+    chrome,
+    readsDone: () => bounded(pendingReads()),
+  };
 }
 
 test("installing or reloading the extension puts the scripts into chatgpt.com tabs already open", async () => {
@@ -1509,6 +1520,7 @@ test("a read again says whether it was told, in front or not, still written, or 
 const sending = async (
   answers,
   {
+    text = "下一轮",
     watched = true,
     // #507, the tab the conversation is listed in: its script cut off
     // (`dead`); `discarded` by Chrome, so it runs no page and takes no
@@ -1596,7 +1608,7 @@ const sending = async (
     type: "send",
     requestId: "r1",
     conversation,
-    text: "下一轮",
+    text,
   });
   scripts.push(...injected);
   const [sent] = posted.filter((m) => m.type === "sent");
@@ -2476,6 +2488,24 @@ const P = (n) => `0b1c2d3e-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const M = (n) => `0b1c2d3e-0000-4000-9000-${String(n).padStart(12, "0")}`;
 const OTHER = "6af7ec47-c0f4-83ee-9b9e-bf518660aaaa";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+// Real time bounds the test only. Wait for a specific message or the actual
+// tracked read (including WebCrypto), not a fixed number of event-loop turns.
+async function bounded(work) {
+  let timer;
+  try {
+    return await Promise.race([
+      work,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error("missing background event")),
+          5000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const settle = async () => {
   for (let i = 0; i < 10; i++) await tick();
 };
@@ -5899,7 +5929,8 @@ async function delayed734(answers, { trusted = true, ...options } = {}) {
   const read = async (advance = 120000) => {
     clock.now += advance;
     await kit.listeners.port({ type: "reread", conversation: SHADOWED });
-    await settle();
+    if (options.gate || options.stalledLedger) await settle();
+    else await kit.readsDone();
   };
   return { ...kit, read, verify, watch };
 }
@@ -6297,7 +6328,7 @@ test("missing view 734: second undrawn must not pause the host before verificati
 });
 
 test("missing view 734: a stalled ledger cannot swallow the page report", async () => {
-  const kit = await delayed734([done734]);
+  const kit = await delayed734([done734], { stalledLedger: true });
   const send = kit.chrome.tabs.sendMessage;
   kit.chrome.tabs.sendMessage = (id, m) =>
     m.op === "reread"
@@ -6589,7 +6620,7 @@ test("restore 752: recovery respects the wait, final identity, provenance and or
     if (mode === "withdraw") await kit.watch(null);
     if (mode === "next prompt") await kit.watch(P(2));
     block.resolve();
-    await settle();
+    await kit.readsDone();
     assert.equal(kit.stored.shadowStops.paused, null, mode);
     assert.equal(kit.verify.length, 0, mode);
     assert.equal(kit.posted.filter((m) => m.type === "turn").length, 0);
@@ -6634,6 +6665,7 @@ function open754({ report = true, answer, parked, ...options } = {}) {
   const text = "【驿窗送审 test754~0】\nprivate test words";
   const input = { type: "open", project, requestId, text };
   let tab;
+  const checking = Promise.withResolvers();
   const show = (conversation) => {
     if (conversation) tab.url = "https://chatgpt.com/c/" + conversation;
     listeners.message({ type: "page", conversation, hidden: true }, { tab });
@@ -6642,6 +6674,10 @@ function open754({ report = true, answer, parked, ...options } = {}) {
     clock,
     now: true,
     posted,
+    onPost(m) {
+      if (m.type === "sendProgress" && m.phase === "checking")
+        checking.resolve();
+    },
     parked,
     ...options,
     onCreate(t) {
@@ -6672,7 +6708,8 @@ function open754({ report = true, answer, parked, ...options } = {}) {
     show,
     clock,
     input,
-    run: () => listeners.port(input),
+    run: () => bounded(listeners.port(input)),
+    checking: () => bounded(checking.promise),
     results: () => posted.filter((m) => m.type === "opened"),
     trace: () => posted.filter((m) => m.type === "sendProgress"),
   };
@@ -6704,11 +6741,11 @@ test("opening 754: address and full prompt recover a hung submit without waiting
     },
   });
   const done = k.run();
-  for (let i = 0; i < 100 && !k.results().length; i++) await tick();
-  assert.equal(k.proofs.length, 1);
   await done;
+  assert.equal(k.proofs.length, 1);
   assert.equal(k.writes.length, 1);
   assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
   assert.equal(k.proofs[0].until, 0);
   assert.equal(k.results()[0].promptId, P(1));
   assert.equal(k.results()[0].conversation, P(4));
@@ -6724,12 +6761,7 @@ test("opening 754: early unknown retains one read-only late proof for exactly th
     },
   });
   const done = k.run();
-  for (
-    let i = 0;
-    i < 100 && !k.trace().some((m) => m.phase === "checking");
-    i++
-  )
-    await tick();
+  await k.checking();
   const before = k.trace().map((m) => m.phase);
   const early = k.results();
   k.show(P(2));
@@ -6740,6 +6772,7 @@ test("opening 754: early unknown retains one read-only late proof for exactly th
     [[k.input.requestId, true]],
   );
   assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
   assert.equal(k.results()[0].conversation, P(2));
   assert.deepEqual(
     early,
@@ -6847,9 +6880,8 @@ test("opening 754: a missing submit response is recovered once only with the ori
       return original(id, msg);
     };
     const done = k.run();
-    for (let i = 0; i < 120 && !k.results().length; i++) await tick();
-    assert.equal(k.results().length, 1);
     await done;
+    assert.equal(k.results().length, 1);
     assert.equal(k.writes.length, pressed === false ? 2 : 1);
     assert.equal(k.results()[0].ok, true);
     if (pressed === false) {
@@ -6870,9 +6902,8 @@ test("opening 754: a closed tab ends a hung dispatch immediately without declari
     },
   });
   const done = k.run();
-  for (let i = 0; i < 100 && !k.results().length; i++) await tick();
-  assert.equal(k.results().length, 1);
   await done;
+  assert.equal(k.results().length, 1);
   assert.equal(k.results()[0].reason, "tab-closed");
   assert.notEqual(k.results()[0].pressed, false);
   assert.equal(k.writes.length, 1);
@@ -6887,9 +6918,8 @@ test("opening 754: hanging ownership reads cannot hold a proven opening or skip 
     stalledReads: ["heads", "asks", "strays"],
   });
   const done = k.run();
-  for (let i = 0; i < 120 && !k.results().length; i++) await tick();
-  assert.equal(k.results().length, 1);
   await done;
+  assert.equal(k.results().length, 1);
   assert.equal(k.results()[0].ok, true);
   assert.equal(k.writes.length, 1);
 });
@@ -6964,4 +6994,112 @@ test("opening 754: do not wait for the deadline after Chrome loses a submit resp
   assert.equal(checked, 1);
   assert.equal(k.results()[0].ok, true);
   assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: a cached click never proves a partial or different prompt", async () => {
+  for (const promptId of [undefined, P(2)]) {
+    const k = open754({
+      answer: ({ show }) => {
+        show(P(3));
+        throw Error("response lost");
+      },
+    });
+    k.input.text += "x".repeat(285);
+    const send = k.chrome.tabs.sendMessage;
+    let checked = 0;
+    k.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op === "submitStatus") return { ok: true, promptId };
+      if (m.verify) {
+        checked++;
+        return promptId ? { ok: true, promptId: P(1) } : { ok: false };
+      }
+      return send(id, m);
+    };
+    await bounded(k.run());
+    assert.equal(k.results()[0].ok, false);
+    assert.notEqual(k.results()[0].pressed, false);
+    assert.ok(checked > 0);
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: a lost continuation receipt requires current full proof even with cached success", async () => {
+  const text = "【驿窗送审 r1】\n" + "z".repeat(285);
+  for (const id of [null, P(1), P(2)]) {
+    let trace,
+      proof,
+      writes = 0;
+    const sent = await bounded(
+      sending([], {
+        text,
+        rig(chrome) {
+          const send = chrome.tabs.sendMessage;
+          chrome.tabs.sendMessage = async (tab, m) => {
+            if (m.text && m.op === "submit") {
+              writes++;
+              trace = m.trace;
+              throw Error("lost");
+            }
+            if (m.op === "submitStatus") return { ok: true, promptId: P(1) };
+            if (m.verify) {
+              proof = m;
+              return id ? { ok: true, promptId: id } : { ok: false };
+            }
+            return send(tab, m);
+          };
+        },
+      }),
+    );
+    assert.equal(sent.ok, id === P(1));
+    assert.equal(proof?.verify, text);
+    assert.equal(proof?.cancelTrace, trace);
+    assert.notEqual(sent.pressed, false);
+    assert.equal(writes, 1);
+  }
+});
+
+test("opening 754: fifth proof after 90 seconds still reaches the waiting host", async () => {
+  const k = open754({
+    parked: [60000],
+    answer: ({ clock, show }) => {
+      clock.now += 24800;
+      setImmediate(() => {
+        clock.now += 59400;
+        show(P(3));
+      });
+      return { ok: false, reason: "send-failed", pressed: true };
+    },
+  });
+  const host = readFileSync(
+    new URL(
+      "../../../crates/platform/src/clients/chatgpt/mod.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const limit =
+    Number(
+      host.match(
+        /pub const OPEN_TIME: Duration = Duration::from_secs\((\d+)\);/,
+      )[1],
+    ) * 1000;
+  const send = k.chrome.tabs.sendMessage;
+  let readings = 0;
+  k.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "opened") {
+      k.clock.now += ++readings === 5 ? 1200 : 1400;
+      if (readings < 5) return { conversation: P(3), ours: false };
+    }
+    return send(id, m);
+  };
+  await bounded(k.run());
+  assert.deepEqual(
+    k.results().map((m) => m.ok),
+    [true],
+  );
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.proofs.length, 1);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
+  assert.equal(k.clock.now - 500000, 91000);
+  assert.ok(k.clock.now - 500000 < limit);
 });

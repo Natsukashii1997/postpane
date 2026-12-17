@@ -184,7 +184,17 @@ mod tests {
             ))
         };
         assert!(said(true).starts_with(&said(false)) && said(true).len() > said(false).len());
-        let busy = json!({"ok":false,"reason":"busy","pressed":true});
+    }
+
+    #[test]
+    fn opening_754_busy_only_suggests_retry_when_the_click_was_ruled_out() {
+        for v in [
+            json!({"reason":"busy"}),
+            json!({"reason":"busy","pressed":true}),
+        ] {
+            assert_eq!(String::from(Unasked::Refused(v)), refused("send-failed"));
+        }
+        let busy = json!({"ok":false,"reason":"busy","pressed":false});
         assert_eq!(String::from(Unasked::Refused(busy)), refused("busy"));
     }
 }
