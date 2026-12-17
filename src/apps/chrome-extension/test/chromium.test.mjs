@@ -2549,3 +2549,195 @@ test("send 754: an arriving write with its request already visible can only veri
   }
   await page.close();
 });
+
+// The previous question already has an id and answer. Its bubble is drawn
+// later, without changing the turn watched by the pending sender.
+for (const mode of ["verified", "no probe", "during paste"]) {
+  test(
+    "repair 754: the same request appears while submitting - " + mode,
+    async () => {
+      const { page, tabId, id } = await open(7542);
+      const text = "【驿窗送审 h754~send2】\nalready there";
+      await page.evaluate(
+        ({ text, mode }) => {
+          const unit = document.querySelector(
+            '[data-chatgpt-search-unit-key$=":2:user"]',
+          );
+          unit.dataset.chatgptSearchMessageIds = "p2";
+          window.lateBubble = unit.querySelector("[data-user-message-bubble]");
+          window.lateBubble.textContent = "";
+          window.lateEditor = document.querySelector(".ProseMirror");
+          window.lateEditor.remove();
+          window.actions754 = [];
+          for (const name of ["click", "paste", "input"])
+            document.addEventListener(name, () => window.actions754.push(name));
+          if (mode === "during paste")
+            document.addEventListener(
+              "paste",
+              () => (window.lateBubble.textContent = text),
+            );
+        },
+        { text, mode },
+      );
+      await worker.evaluate(
+        async ({ id, tabId, text }) => {
+          globalThis.wait754 = chrome.tabs.sendMessage(tabId, {
+            op: "submit",
+            conversation: id,
+            text,
+            trace: "waiting754",
+            until: Date.now() + 15000,
+          });
+          await chrome.tabs.sendMessage(tabId, { op: "alive" });
+        },
+        { id, tabId, text },
+      );
+      if (mode !== "during paste")
+        await page.evaluate(
+          (text) => (window.lateBubble.textContent = text),
+          text,
+        );
+      if (mode === "verified") {
+        const proof = await worker.evaluate(
+          ({ id, tabId, text }) =>
+            chrome.tabs.sendMessage(tabId, {
+              op: "submit",
+              conversation: id,
+              verify: text,
+              until: 0,
+              cancelTrace: "waiting754",
+            }),
+          { id, tabId, text },
+        );
+        assert.deepEqual(proof, { ok: true, promptId: "p2" });
+        // The verified bubble scrolls out before the box appears. The old
+        // command must remain retired even when no duplicate is now visible.
+        await page.evaluate(() => (window.lateBubble.textContent = ""));
+      }
+      await page.evaluate(() =>
+        document.querySelector("form").prepend(window.lateEditor),
+      );
+      const result = await worker.evaluate(async () => {
+        const result = await wait754;
+        delete globalThis.wait754;
+        return result;
+      });
+      assert.deepEqual(
+        await page.evaluate(() => window.actions754),
+        mode === "during paste" ? ["paste"] : [],
+      );
+      assert.equal(result.ok, false);
+      assert.equal(result.pressed, undefined);
+      assert.equal(result.retryTurn, undefined);
+      await page.close();
+    },
+  );
+}
+
+test("repair 754: an independent receipt query leaves the home guard alone", async () => {
+  const { page, tabId, id } = await open(7543);
+  const aborted = await worker.evaluate(
+    async ({ tabId, id }) => {
+      const target = { tabId };
+      await chrome.scripting.executeScript({
+        target,
+        func: () => {
+          globalThis.PostPaneHome = new AbortController();
+        },
+      });
+      await chrome.tabs.sendMessage(tabId, {
+        op: "submit",
+        conversation: id,
+        verify: "【驿窗送审 h754~send3】\nmissing",
+        until: 0,
+      });
+      const [state] = await chrome.scripting.executeScript({
+        target,
+        func: () => globalThis.PostPaneHome.signal.aborted,
+      });
+      return state.result;
+    },
+    { tabId, id },
+  );
+  assert.equal(aborted, false);
+  await page.close();
+});
+
+for (const change of [
+  "expired",
+  "replaced",
+  "project",
+  "attachment",
+  "draft",
+]) {
+  test(
+    "repair 754: a moved tab cannot authorize draft deletion - " + change,
+    async () => {
+      const { page, tabId, id } = await open(7544);
+      const text = "【驿窗送审 h754~send4】\nmy words";
+      const next = "/c/" + conversation(7545);
+      await page.evaluate(
+        ({ next, change }) => {
+          const box = document.querySelector(".ProseMirror");
+          document.addEventListener("paste", () => {
+            if (change === "replaced") box.replaceWith(box.cloneNode(true));
+            if (change === "draft")
+              box.textContent = box.textContent.replace(
+                "my words",
+                "my  words",
+              );
+            if (change === "attachment")
+              box.before(
+                Object.assign(document.createElement("div"), {
+                  innerHTML: "<div data-composer-attachments><i></i></div>",
+                }),
+              );
+            history.pushState(
+              {},
+              "",
+              change === "project" ? "/g/g-p-other/project" : next,
+            );
+          });
+        },
+        { next, change },
+      );
+      const result = await worker.evaluate(
+        async ({ tabId, id, text, change }) => {
+          const until = Date.now() + 15000;
+          if (change === "expired")
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              args: [until],
+              func: (until) => {
+                document.addEventListener(
+                  "paste",
+                  () => (Date.now = () => until),
+                  { once: true },
+                );
+              },
+            });
+          return chrome.tabs.sendMessage(tabId, {
+            op: "submit",
+            conversation: id,
+            text,
+            trace: "moved754",
+            until,
+          });
+        },
+        { tabId, id, text, change },
+      );
+      assert.equal(await page.evaluate(() => window.sent), undefined);
+      assert.equal(
+        await page.locator(".ProseMirror").textContent(),
+        change === "draft" ? text.replace("my words", "my  words") : text,
+      );
+      assert.equal(result.left, true);
+      assert.equal(result.pressed, false);
+      assert.equal(
+        result.reason,
+        change === "expired" ? "timeout" : "other-conversation",
+      );
+      await page.close();
+    },
+  );
+}
