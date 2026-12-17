@@ -237,6 +237,7 @@ function by(until, step) {
  * pressed, and "not pressed" lets the same words go again. */
 function both(first, second) {
   const { pressed, ...told } = second;
+  if (first.left) told.left = true;
   if (first.pressed === true || pressed === true)
     return { ...told, pressed: true };
   if (first.pressed === false && pressed === false)
@@ -364,6 +365,15 @@ async function dispatch(message) {
     timing.finish(result, destination);
     post({ type: isOpen ? "opened" : "sent", requestId, ...result });
     wrote(destination, result, sent);
+    // Never pass a cut early answer to the host. Once the same opening
+    // has been confirmed, ask the page again without repeating the send.
+    if (
+      isOpen &&
+      result.ok &&
+      result.promptId &&
+      timing.cut === clockKey(destination, result.promptId)
+    )
+      again(destination);
   } finally {
     inFlight.delete(requestId);
     if (!inFlight.size) earlyClocks.clear();
@@ -414,13 +424,15 @@ function openingGone(tabId) {
 // Chrome may lose the response to the original message while the content
 // script still runs. An independent enquiry can only read that attempt or
 // verify the unique tagged, latest, whole prompt being answered.
-async function inspectAttempt(tabId, command, timing) {
+async function inspectAttempt(tabId, command, timing, noteRisk) {
   const { until, trace, text } = command;
   timing.mark("slow");
   const check = (message) =>
-    by(Math.min(until, Date.now() + ALIVE_BY), () =>
-      chrome.tabs.sendMessage(tabId, message),
-    );
+    by(Math.min(until, Date.now() + ALIVE_BY), async () => {
+      const receipt = await chrome.tabs.sendMessage(tabId, message);
+      if (message.op === "submitStatus") noteRisk(receipt);
+      return receipt;
+    });
   const status = await check({ op: "submitStatus", trace });
   if (status?.ok === false) {
     timing.mark("checking");
@@ -484,7 +496,17 @@ async function tryPage(tabId, ask, timing) {
   const trace = crypto.randomUUID();
   timing.trace = trace;
   const command = { ...ask, trace };
-  actions.set(trace, { tabId, mark: timing.mark });
+  let draftRisk = false;
+  const noteRisk = (value) => {
+    if (value?.left === true) draftRisk = true;
+  };
+  actions.set(trace, {
+    tabId,
+    mark(phase) {
+      if (phase === "writing") draftRisk = true;
+      timing.mark(phase);
+    },
+  });
   let timer;
   try {
     const result = await by(
@@ -497,7 +519,7 @@ async function tryPage(tabId, ask, timing) {
           let enquiry;
           const inspect = async (fallback) => {
             if (!actions.has(trace)) return;
-            enquiry ??= inspectAttempt(tabId, command, timing);
+            enquiry ??= inspectAttempt(tabId, command, timing, noteRisk);
             const found = await enquiry;
             enquiry = null;
             if (!actions.has(trace)) return;
@@ -509,6 +531,7 @@ async function tryPage(tabId, ask, timing) {
             .then(() => chrome.tabs.sendMessage(tabId, command))
             .then(
               async (value) => {
+                noteRisk(value);
                 if (value == null)
                   return inspect({ ok: false, reason: "timeout" });
                 // The verified read can stop a pending writer. Its resulting
@@ -523,7 +546,13 @@ async function tryPage(tabId, ask, timing) {
             );
         }),
     );
-    return result ?? { ok: false, reason: "timeout" };
+    // No authority survives the deadline, only a warning about a possible
+    // draft. Even an unresponsive writer may already have filled the box.
+    if (!result)
+      return { ok: false, reason: "timeout", ...(draftRisk && { left: true }) };
+    if (!result.ok && result.pressed === undefined && draftRisk)
+      return { ...result, left: true };
+    return result;
   } finally {
     timing.cancel = null;
     actions.delete(trace);
@@ -554,7 +583,7 @@ async function submit(tabId, text, timing, conversation, own, prints, target) {
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
-  if (first.pressed === false && !retryTurn?.key) return first;
+  if (first.pressed === false && (!retryTurn?.key || first.left)) return first;
   if (first.pressed !== false && !conversation) return first;
   // Give the existing page a chance to draw the receipt in front. The
   // focus change and both phases share the original worker budget.
@@ -3332,13 +3361,26 @@ function onPage(message, sender) {
   } else if (message.type === "turn") {
     // A new chat's first start, before it has an address, says nothing yet.
     if (!message.conversation) return;
-    // Cut off, the answer may be only its first half (#669): not told of a
-    // conversation PostPane waits on, whose page is loaded again and read,
-    // now, or when PostPane next asks. Nothing reads any other again.
-    if (message.cut && watched.has(message.conversation)) {
-      goneOn(message).catch(() => {});
-      again(message.conversation);
-      return;
+    // The watch list can lag the first reply. A cut answer never goes
+    // to an opening or relay, never drops a draft, and never ends a wait.
+    // Keep personal chat reporting for identifiable non-relay words only.
+    const pending = opening.get(tabId);
+    if (message.cut) {
+      if (watched.has(message.conversation)) {
+        goneOn(message).catch(() => {});
+        again(message.conversation);
+        return;
+      }
+      if (pending && message.promptId)
+        pending.cut = clockKey(message.conversation, message.promptId);
+      if (pending || !message.prompt?.trim() || tagged(message.prompt)) return;
+    } else if (
+      pending?.cut &&
+      message.phase === "complete" &&
+      message.reply?.trim() &&
+      pending.cut === clockKey(message.conversation, message.promptId)
+    ) {
+      pending.cut = null;
     }
     const home = homes.get(tabId);
     if (

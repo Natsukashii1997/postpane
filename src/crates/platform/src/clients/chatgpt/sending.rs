@@ -86,8 +86,8 @@ fn pressed_unseen() -> String {
 }
 fn left_in_box() -> String {
     l10n::text(
-        "（页面已换到别的会话，输入框里留着没清掉的字，请到那个 ChatGPT 标签页看一眼）",
-        " (the page moved to another conversation; words are left in its box, look at that ChatGPT tab)",
+        "（输入框里可能还留着文字，请到对应的 ChatGPT 标签页核对，避免重复发送）",
+        " (words may still be in the composer. Check that ChatGPT tab to avoid sending them twice)",
     )
 }
 
