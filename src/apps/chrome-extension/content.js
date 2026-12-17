@@ -29,26 +29,54 @@
   // validity of a stability window are not inferred from those samples.
   let pendingPrompt = kept?.pendingPrompt ?? null;
   const answerPrompts = kept?.answerPrompts ?? new Map();
-  function remember(prompt, answer) {
-    if (!prompt || !answer || answerPrompts.has(answer)) return;
-    answerPrompts.set(answer, prompt);
-    if (answerPrompts.size > 32)
-      answerPrompts.delete(answerPrompts.keys().next().value);
-  }
-  // Observe on the first read, even if it is a receipt check or an
-  // empty stop. The prompt can change before the next scheduled sample.
-  function readReply() {
-    const reply = page.lastReply(document);
-    if (!stopped && reply?.messageId && !answerPrompts.has(reply.messageId))
-      remember(answeredPrompt(), reply.messageId);
-    return reply;
-  }
-  function belongs(prompt, answer) {
-    const owner = answerPrompts.get(answer);
+  // The DOM may lose an answer id, replace its node, or reuse a slot
+  // for a new answer. Local references can veto a transfer, never prove
+  // completion. A fresh explicit id has its own prompt.
+  const byNode = kept?.byNode ?? new WeakMap();
+  const byUnit = kept?.byUnit ?? new Map();
+  const unitOf = (reply) =>
+    reply?.unit &&
+    JSON.stringify([page.conversationId(location.href), reply.unit]);
+
+  function belongs(prompt, reply) {
+    if (pendingPrompt && prompt !== pendingPrompt) return false;
+    const matches = (owner) => !owner || owner === prompt;
+    if (reply?.messageId) return matches(answerPrompts.get(reply.messageId));
     return (
-      (!pendingPrompt || prompt === pendingPrompt) &&
-      (!owner || owner === prompt)
+      matches(byNode.get(reply?.node)) && matches(byUnit.get(unitOf(reply)))
     );
+  }
+
+  function remember(prompt, reply) {
+    if (
+      stopped ||
+      !prompt ||
+      !reply ||
+      (pendingPrompt && prompt !== pendingPrompt) ||
+      page.behind(document)
+    )
+      return;
+    const id = reply.messageId;
+    const owner = answerPrompts.get(id) ?? prompt;
+    if (!id && !belongs(prompt, reply)) return;
+    if (id && !answerPrompts.has(id)) {
+      answerPrompts.set(id, owner);
+      if (answerPrompts.size > 32)
+        answerPrompts.delete(answerPrompts.keys().next().value);
+    }
+    if (reply.node) byNode.set(reply.node, owner);
+    const unit = unitOf(reply);
+    if (unit && byUnit.get(unit) !== owner) {
+      byUnit.set(unit, owner);
+      if (byUnit.size > 32) byUnit.delete(byUnit.keys().next().value);
+    }
+  }
+
+  // A receipt check or an empty stop may be the first reliable view.
+  function readReply() {
+    const reply = page.lastReply(document, true);
+    if (reply && !stopped) remember(answeredPrompt(), reply);
+    return reply;
   }
 
   let writingCycle = 0;
@@ -164,11 +192,11 @@
   const cutSizes = kept?.cutSizes ?? new Map();
   const size = (reply) => reply.markdown.replace(/\s/g, "").length;
   function rememberCut(reply) {
-    if (!reply || !page.answered(document)) return;
+    if (!reply || !page.answered(document) || page.behind(document)) return;
     // Either id can disappear during a redraw. Keep both floors. A
     // known answer of a different prompt must not taint the new prompt.
     const prompt = page.lastPromptId(document);
-    const owner = answerPrompts.get(reply.messageId);
+    if (!belongs(prompt, reply)) return;
     const length = size(reply);
     const keep = (key) => {
       const floor = Math.max(cutSizes.get(key) ?? 0, length);
@@ -177,7 +205,7 @@
       if (cutSizes.size > 64) cutSizes.delete(cutSizes.keys().next().value);
     };
     if (reply.messageId) keep("a:" + reply.messageId);
-    if (prompt && (!owner || owner === prompt)) keep("q:" + prompt);
+    if (prompt) keep("q:" + prompt);
   }
   function incomplete(reply) {
     if (!reply || !cutSizes.size) return false;
@@ -216,6 +244,13 @@
   /** The prompt an answer being written now answers, when the page shows it. */
   function writingFor() {
     const id = page.lastPromptId(document);
+    // A partial redraw can briefly leave the previous question as the
+    // last visible one while the new answer is already being painted.
+    if (
+      page.behind(document) ||
+      (wasStreaming && pendingPrompt && id !== pendingPrompt)
+    )
+      return null;
     return id && id !== done ? id : null;
   }
 
@@ -251,7 +286,7 @@
     sentWords = null;
     way.at = 0;
     const prompt = page.lastPromptId(document);
-    remember(prompt, reply.messageId);
+    remember(prompt, reply);
     pendingPrompt = null;
     lostAtStart = false;
     done = prompt ?? done;
@@ -317,6 +352,7 @@
       here === page.conversationId(location.href) &&
       (!prompt || prompt === newest) &&
       !wasStreaming &&
+      !page.behind(document) &&
       unwritten() &&
       page.lastPromptId(document) === newest;
     setTimeout(() => {
@@ -428,13 +464,9 @@
       // later; even a start that names no prompt must retain this pair.
       const visible = writing || page.lastPromptId(document);
       const answer = visible && page.writingAnswer(document, visible);
-      remember(visible, answer?.id);
+      remember(visible, answer);
       observation =
-        now &&
-        begun &&
-        !stale &&
-        writing === begun &&
-        belongs(writing, answer?.id)
+        now && begun && !stale && writing === begun && belongs(writing, answer)
           ? {
               prompt: begun,
               webWritingAt: Date.now(),
@@ -491,8 +523,7 @@
           return;
         // A reply before the newest prompt is an older turn's: a stop button
         // seen by mistake must not make it news (#356 P1-02).
-        if (!page.answered(document) || !belongs(prompt, reply.messageId))
-          return;
+        if (!page.answered(document) || !belongs(prompt, reply)) return;
         // A cutoff can appear after the stop edge, before the next ordinary
         // sample. Preserve the existing cut receipt, never certify the words.
         beat();
@@ -707,7 +738,7 @@
           matches?.length === 1 &&
           matches[0] === id &&
           // A prompt alone can be an optimistic echo while offline (#669).
-          (!answer || (belongs(id, answer.messageId) && !incomplete(answer))) &&
+          (!answer || (belongs(id, answer) && !incomplete(answer))) &&
           ((page.streaming(document) && writingFor() === id) ||
             !!answer?.markdown?.trim()) &&
           page.matchesPrompt(document, words);
@@ -1018,7 +1049,7 @@
               // A fresh copy may never have seen the old owner. Do not
               // export that owner's answer id as this prompt's progress.
               progress:
-                page.answered(document) && belongs(newest, seen?.messageId)
+                page.answered(document) && belongs(newest, seen)
                   ? {
                       id: seen?.messageId ?? null,
                       chars: seen?.markdown.length ?? 0,
@@ -1059,7 +1090,7 @@
           here === page.conversationId(location.href) &&
           !page.behind(document) &&
           newest === page.lastPromptId(document) &&
-          belongs(newest, now?.messageId) &&
+          belongs(newest, now) &&
           !incomplete(now) &&
           ready() &&
           matches(now) &&
@@ -1218,6 +1249,8 @@
       pendingPrompt,
       lostAtStart,
       answerPrompts,
+      byNode,
+      byUnit,
       cutSizes,
       reported,
       reportedChars,

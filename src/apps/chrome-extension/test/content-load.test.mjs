@@ -30,6 +30,7 @@ Object.assign(globalThis, {
     conversationId: (href) => href.split("/c/")[1] ?? null,
     streaming: () => false,
     answered: () => true,
+    behind: () => false,
     lastReply: () => ({ messageId: "m2", markdown: "好" }),
     lastPromptId: () => "p1",
   },

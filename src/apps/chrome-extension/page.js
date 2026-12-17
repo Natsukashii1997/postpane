@@ -162,14 +162,22 @@
     return found;
   }
 
-  function lastReply(doc) {
+  // Only the observer requests these document-local references. Keep
+  // them out of the public answer shape and all messages to the worker.
+  const sourceOf = (node) => ({ node, unit: node.getAttribute(UNIT) });
+
+  function lastReply(doc, withSource = false) {
     const node = newest(doc, SEL.assistant)?.node;
     if (!node) return null;
     const ids = (node.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     // A writing block whose text cannot be found: no answer is read, as one
     // not written yet, and the page check says why (#707 review P1-02).
     const markdownOf = unreadWriting(node) ? "" : markdown(node);
-    return { messageId: ids[ids.length - 1] || null, markdown: markdownOf };
+    return {
+      messageId: ids[ids.length - 1] || null,
+      markdown: markdownOf,
+      ...(withSource && sourceOf(node)),
+    };
   }
 
   /** The writing blocks in `node` (itself, or its widget's), each its text. */
@@ -288,7 +296,8 @@
     const question = turn.getAttribute(IDS);
     const answer = reply.node.getAttribute(IDS);
     return {
-      id: answer?.trim().split(/\s+/).at(-1),
+      ...sourceOf(reply.node),
+      messageId: answer?.trim().split(/\s+/).at(-1),
       updates: (records) =>
         turn.isConnected &&
         turn.getAttribute(IDS) === question &&
