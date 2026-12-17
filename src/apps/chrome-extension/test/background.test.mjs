@@ -38,6 +38,7 @@ function load(
     installs = {},
     gate = null,
     faults = {},
+    stalledReads = [],
     // The token mark.js kept in a document as it loaded, by document: by
     // default one only in a document loaded again since the test began
     // (`doc-2-…`), none in the first one of each tab, open from before; and
@@ -113,6 +114,8 @@ function load(
       })(),
       local: {
         get: async (keys) => {
+          if ([keys].flat().some((k) => stalledReads.includes(k)))
+            return new Promise(() => {});
           if (faults.restore && [keys].flat().includes("shadowLedger"))
             throw new Error("storage unavailable");
           // What a switching reads of the switch, held back by the test.
@@ -176,6 +179,7 @@ function load(
         onReload?.(tabId);
       },
       sendMessage: async (tabId, message) => {
+        if (message.op === "submitStatus") return null;
         if (message.op === "state")
           return hung.has(tabId) ? new Promise(() => {}) : null;
         if (hung.has(tabId)) return new Promise(() => {});
@@ -3891,6 +3895,7 @@ test("the tab a failed opening made is closed once its handoff ended", async () 
       removed,
       groups: [{ id: 7, title: "驿窗接力" }],
       closable: { 99: true },
+      shows: { 99: null }, // no address in the direct probe either
       // The words went in and the address came, but the page never said so;
       // asked, it shows them.
       onCreate: madeBlank(api, {
@@ -3903,7 +3908,9 @@ test("the tab a failed opening made is closed once its handoff ended", async () 
   await settleLong();
   // #544 gap 3: send pressed, no address in time: said, so no retry sends
   // the words blind.
-  const answer = posted.find((m) => m.requestId === "h7~1");
+  const answer = posted.find(
+    (m) => m.type === "opened" && m.requestId === "h7~1",
+  );
   assert.deepEqual(
     [answer?.ok, answer?.reason, answer?.pressed],
     [false, "timeout", true],
@@ -6719,22 +6726,29 @@ test("opening 754: early unknown retains one read-only late proof for exactly th
     },
   });
   const done = k.run();
-  for (let i = 0; i < 80 && !k.results().length; i++) await tick();
-  assert.equal(k.results().length, 1);
-  assert.equal(k.results()[0].ok, false);
-  assert.notEqual(k.results()[0].pressed, false);
+  for (
+    let i = 0;
+    i < 100 && !k.trace().some((m) => m.phase === "checking");
+    i++
+  )
+    await tick();
+  const before = k.trace().map((m) => m.phase);
+  const early = k.results();
   k.show(P(2));
   await done;
   assert.equal(k.writes.length, 1);
   assert.deepEqual(
     k.results().map((m) => [m.requestId, m.ok]),
-    [
-      [k.input.requestId, false],
-      [k.input.requestId, true],
-    ],
+    [[k.input.requestId, true]],
   );
   assert.equal(k.proofs[0].verify, k.input.text);
-  assert.equal(k.results()[1].conversation, P(2));
+  assert.equal(k.results()[0].conversation, P(2));
+  assert.deepEqual(
+    early,
+    [],
+    "failing early would close the original receiver",
+  );
+  assert.ok(before.includes("checking"));
 });
 
 test("opening 754: a partial prompt cannot confirm a lost receipt", async () => {
@@ -6812,4 +6826,121 @@ test("opening 754: same request in flight, one submission and only its own stage
     ],
   );
   assert.doesNotMatch(JSON.stringify(k.trace()), /private|https:|unexpected/);
+});
+
+test("opening 754: a missing submit response is recovered once only with the original receipt", async () => {
+  const retryTurn = { key: "same-document", prompt: null, answer: null };
+  for (const pressed of [false, true, undefined]) {
+    const k = open754({
+      parked: [pressBy()],
+      answer: ({ msg, show }) => {
+        if (!msg.retryTurn) return never();
+        show(P(4));
+        return { ok: true, promptId: P(1) };
+      },
+    });
+    const original = k.chrome.tabs.sendMessage;
+    k.chrome.tabs.sendMessage = async (id, msg) => {
+      if (msg.op === "submitStatus") {
+        assert.equal(msg.trace, k.writes[0].trace);
+        if (pressed !== false) k.show(P(4));
+        return { ok: false, reason: "composer-mismatch", pressed, retryTurn };
+      }
+      return original(id, msg);
+    };
+    const done = k.run();
+    for (let i = 0; i < 120 && !k.results().length; i++) await tick();
+    assert.equal(k.results().length, 1);
+    await done;
+    assert.equal(k.writes.length, pressed === false ? 2 : 1);
+    assert.equal(k.results()[0].ok, true);
+    if (pressed === false) {
+      assert.notEqual(k.writes[0].trace, k.writes[1].trace);
+      assert.equal(k.writes[1].retryTurn.key, retryTurn.key);
+      assert.equal(k.writes[1].target, k.input.project);
+      assert.equal(k.writes[1].until, k.writes[0].until);
+    }
+  }
+});
+
+test("opening 754: a closed tab ends a hung dispatch immediately without declaring it unsent", async () => {
+  const k = open754({
+    parked: [pressBy(), 60000],
+    answer: ({ tab, listeners }) => {
+      listeners.removed(tab.id);
+      return never();
+    },
+  });
+  const done = k.run();
+  for (let i = 0; i < 100 && !k.results().length; i++) await tick();
+  assert.equal(k.results().length, 1);
+  await done;
+  assert.equal(k.results()[0].reason, "tab-closed");
+  assert.notEqual(k.results()[0].pressed, false);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: hanging ownership reads cannot hold a proven opening or skip a deadline", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(1));
+      return { ok: true, promptId: P(2) };
+    },
+    stalledReads: ["heads", "asks", "strays"],
+  });
+  const done = k.run();
+  for (let i = 0; i < 120 && !k.results().length; i++) await tick();
+  assert.equal(k.results().length, 1);
+  await done;
+  assert.equal(k.results()[0].ok, true);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: fast final text may arrive before the opening result", async () => {
+  const k = open754({
+    answer: ({ show, clock, listeners, tab }) => {
+      show(P(1));
+      clock.now += 1300;
+      listeners.message(
+        {
+          type: "turn",
+          phase: "complete",
+          conversation: P(1),
+          promptId: P(2),
+          messageId: M(1),
+          reply: "short",
+          webWritingAt: 500100,
+          webDoneAt: 500200,
+        },
+        { tab },
+      );
+      clock.now += 2500;
+      return { ok: true, promptId: P(2) };
+    },
+  });
+  await k.run();
+  assert.deepEqual(
+    k
+      .trace()
+      .filter((x) => x.phase.startsWith("web-"))
+      .map((x) => x.observedAt),
+    [500100, 500200, 501300],
+  );
+});
+
+test("opening 754: recheck a just drawn prompt without submitting when the page is still rendering", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(1));
+      return { ok: false, reason: "send-failed", pressed: true };
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  let read = 0;
+  k.chrome.tabs.sendMessage = async (id, msg) =>
+    msg.verify && ++read === 1 ? { ok: false } : original(id, msg);
+  await k.run();
+  assert.equal(k.results()[0].ok, true);
+  assert.equal(read, 2);
+  assert.equal(k.writes.length, 1);
 });
