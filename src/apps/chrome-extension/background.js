@@ -264,6 +264,7 @@ function measure(kind, requestId) {
   const started = Date.now();
   const seen = new Set();
   const mark = (phase, observedAt) => {
+    if (phase === "clicked" && seen.has(phase)) phase = "extra-click";
     if (!requestId || seen.has(phase)) return;
     seen.add(phase);
     post({
@@ -295,8 +296,9 @@ function measure(kind, requestId) {
       const key = clockKey(conversation, result.promptId);
       const early = earlyClocks.get(key);
       earlyClocks.delete(key);
-      if (early && early.now >= started) reportClock({ mark, started }, early);
-      else rememberClock(answerClocks, key, { mark, started });
+      const timing = { mark, started, requestId };
+      if (early && early.now >= started) reportClock(timing, early);
+      else rememberClock(answerClocks, key, timing);
     },
   };
 }
@@ -313,7 +315,13 @@ function webClock(m) {
     return;
   const key = clockKey(m.conversation, m.promptId);
   const timing = answerClocks.get(key);
-  const sample = { a: m.webWritingAt, b: m.webDoneAt, now: Date.now() };
+  const sample = {
+    a: m.webWritingAt,
+    b: m.webDoneAt,
+    now: Date.now(),
+    request: /^【驿窗送审 ([^】\n]{1,256})】/.exec(m.prompt)?.[1],
+    copies: m.webCopies,
+  };
   if (!timing) {
     if (inFlight.size && !earlyClocks.has(key))
       rememberClock(earlyClocks, key, sample);
@@ -322,7 +330,11 @@ function webClock(m) {
   answerClocks.delete(key);
   reportClock(timing, sample);
 }
-function reportClock(timing, { a, b, now }) {
+function reportClock(timing, { a, b, now, request, copies }) {
+  if (request && request === timing.requestId) {
+    if (copies === 1) timing.mark("web-single");
+    if (copies === 2) timing.mark("web-duplicate");
+  }
   if (
     Number.isSafeInteger(a) &&
     Number.isSafeInteger(b) &&
@@ -3298,7 +3310,7 @@ function onPage(message, sender) {
     const action = actions.get(message.trace);
     if (
       action?.tabId === tabId &&
-      (message.stage === "writing" || message.stage === "clicking")
+      ["writing", "clicking", "clicked"].includes(message.stage)
     )
       action.mark(message.stage);
     return;
@@ -3360,7 +3372,8 @@ function onPage(message, sender) {
       dropWords(message.conversation, message.promptId, !message.reread);
     // Which tab told it: a beginning whose prompt is not known yet is ended
     // only by the same tab's end (#507 review round 5, P1-04).
-    post({ ...message, tab: tabId });
+    const { webCopies, ...turn } = message;
+    post({ ...turn, tab: tabId });
     webClock(message);
     // Asked by Changhao, not by PostPane: his tab now (#542); and an answer
     // done, its tab writes no more, and may be closed now, once that is known.

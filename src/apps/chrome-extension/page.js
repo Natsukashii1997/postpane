@@ -1262,6 +1262,7 @@
     put.stage("clicking");
     timely();
     button.click();
+    put.stage("clicked");
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),
       5000,

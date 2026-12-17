@@ -209,6 +209,19 @@
 
   function completion(reply, extra) {
     const prompt = page.lastPrompt(document);
+    // Count visible user turns only. This is never a delivery receipt and a
+    // diagnostic failure must not prevent the reply from reaching the host.
+    const request =
+      extra.webDoneAt && /^【驿窗送审 ([^】\n]+)】/.exec(prompt)?.[1];
+    if (request) {
+      try {
+        const ids = page.marked(document, request).marked;
+        if (ids.length && ids.includes(page.lastPromptId(document)))
+          extra.webCopies = Math.min(2, ids.length);
+      } catch {
+        /* no measurement */
+      }
+    }
     return {
       type: "turn",
       phase: "complete",
