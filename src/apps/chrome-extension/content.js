@@ -614,6 +614,7 @@
           // A prompt alone can be an optimistic echo while offline (#669).
           ((page.streaming(document) && writingFor() === id) ||
             (page.answered(document) &&
+              belongs(id, page.lastReply(document)?.messageId) &&
               !!page.lastReply(document)?.markdown.trim())) &&
           page.matchesPrompt(document, words);
         // An independent receipt can win while the first command still
