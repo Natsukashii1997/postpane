@@ -404,6 +404,7 @@ test("opening 754: first command shares the worker deadline even for long text",
   let api;
   const { listeners, chrome } = load([], {
     now: true,
+    clock: { now: 100000 },
     waits,
     posted,
     onCreate: (tab) =>
@@ -429,10 +430,7 @@ test("opening 754: first command shares the worker deadline even for long text",
     requestId: "open-long-send",
     text: "长文本".repeat(5000),
   });
-  assert.ok(
-    waits.some((ms) => ms > 0 && ms <= pressBy()),
-    `期限列表：${waits}`,
-  );
+  assert.ok(waits.includes(pressBy()), `期限列表：${waits}`);
   assert.equal(pageAsk.until, pageAsk.retrySince + pressBy());
   assert.equal(pageAsk.target, "https://chatgpt.com/");
   assert.equal(
@@ -6942,5 +6940,28 @@ test("opening 754: recheck a just drawn prompt without submitting when the page 
   await k.run();
   assert.equal(k.results()[0].ok, true);
   assert.equal(read, 2);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: do not wait for the deadline after Chrome loses a submit response", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(3));
+      throw new Error("closed response channel");
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  let checked = 0;
+  k.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "submitStatus") {
+      checked++;
+      assert.equal(m.trace, k.writes[0].trace);
+      return { ok: true, promptId: P(1) };
+    }
+    return original(id, m);
+  };
+  await k.run();
+  assert.equal(checked, 1);
+  assert.equal(k.results()[0].ok, true);
   assert.equal(k.writes.length, 1);
 });
