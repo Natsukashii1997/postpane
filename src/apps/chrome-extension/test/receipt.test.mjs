@@ -1704,6 +1704,15 @@ for (const edge of [
   "question lost new node",
   "question lost new unit",
   "question lost continued",
+  "question detached",
+  "question detached takeover",
+  "question detached new node",
+  "question detached new unit",
+  "question detached continued",
+  "question absent",
+  "question absent with answer id",
+  "question absent takeover",
+  "question absent continued",
 ]) {
   test(
     "receipt 754: the first fragment was drawn offscreen at disconnect - " +
@@ -1728,27 +1737,40 @@ for (const edge of [
           ),
         );
         await page.clock.runFor(50);
-        const missing = edge.startsWith("question lost");
-        const partial = await page.evaluate((missing) => {
-          if (missing)
-            delete document.getElementById("q754").dataset
-              .chatgptSearchMessageIds;
-          const main = document.querySelector("main");
-          main.style.cssText = "height:200px;overflow-y:auto";
-          main.insertAdjacentHTML(
-            "beforeend",
-            '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div><div id="room754" style="height:3000px"></div>',
-          );
-          window.dispatchEvent(new Event("offline"));
-          window.toggle754(false);
-          const p = window.PostPanePage;
-          return [
-            p.behind(document),
-            p.lastPromptId(document),
-            p.lastReply(document).messageId,
-          ];
-        }, missing);
-        assert.deepEqual(partial, [true, missing ? null : "q2", "a2"]);
+        const missing = edge.startsWith("question ");
+        const detached = edge.startsWith("question detached");
+        const absent = edge.startsWith("question absent");
+        const partial = await page.evaluate(
+          ({ missing, detached, absent }) => {
+            if (detached || absent) {
+              window.removed754 = document.getElementById("q754");
+              window.removed754.remove();
+              if (absent) document.querySelector("main").replaceChildren();
+            } else if (missing)
+              delete document.getElementById("q754").dataset
+                .chatgptSearchMessageIds;
+            const main = document.querySelector("main");
+            main.style.cssText = "height:200px;overflow-y:auto";
+            main.insertAdjacentHTML(
+              "beforeend",
+              '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div><div id="room754" style="height:3000px"></div>',
+            );
+            window.dispatchEvent(new Event("offline"));
+            window.toggle754(false);
+            const p = window.PostPanePage;
+            return [
+              p.behind(document),
+              p.lastPromptId(document),
+              p.lastReply(document).messageId,
+            ];
+          },
+          { missing, detached, absent },
+        );
+        assert.deepEqual(partial, [
+          true,
+          detached ? "q1" : missing ? null : "q2",
+          "a2",
+        ]);
         await page.clock.runFor(200);
         await page.evaluate(() => {
           window.dispatchEvent(new Event("online"));
@@ -1767,6 +1789,8 @@ for (const edge of [
         const continued = edge.endsWith("continued");
         await page.evaluate(
           ({ id, continued, edge }) => {
+            if (window.removed754)
+              document.getElementById("a754").before(window.removed754);
             document.getElementById("q754").dataset.chatgptSearchMessageIds =
               "q2";
             const old = document.getElementById("a754");
@@ -2029,4 +2053,62 @@ for (const edge of ["before sample", "after sample", "takeover", "continued"]) {
       }
     },
   );
+}
+
+for (const edge of ["no answer", "handover", "empty placeholder"]) {
+  test("receipt 754: stop a blank replacement - " + edge, async () => {
+    const page = await redraw754(false);
+    try {
+      const tick = (ms) => page.clock.runFor(ms);
+      await page.evaluate(() => {
+        document
+          .querySelector("main")
+          .insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble>first</div></div>' +
+              '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div>',
+          );
+        window.toggle754(true);
+      });
+      await tick(400);
+      assert.ok(
+        (await turns(page)).some(
+          (m) => m.phase === "start" && m.promptId === "q2",
+        ),
+      );
+      await page.evaluate(() => window.toggle754(false));
+      await tick(200);
+      await page.evaluate((text) => {
+        const q = document.getElementById("q754");
+        q.dataset.chatgptSearchMessageIds = "q3";
+        q.firstChild.textContent = text;
+        document.getElementById("a754").remove();
+        window.toggle754(true);
+      }, tagged754);
+      if (edge === "handover") await page.addScriptTag({ path: scripts[1] });
+      await tick(50);
+      if (edge === "empty placeholder")
+        await page.evaluate(() => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a3"><p data-d-component="text"></p></div>',
+            );
+        });
+      await tick(500);
+      await page.evaluate(() => window.toggle754(false));
+      const stops = async () =>
+        (await turns(page))
+          .filter((m) => m.phase === "stopped")
+          .map((m) => m.newest);
+      await tick(2500);
+      assert.deepEqual(await stops(), []);
+      await tick(5300);
+      assert.deepEqual(await stops(), ["q3"]);
+      assert.deepEqual(received754(await turns(page)), []);
+    } finally {
+      await page.close();
+    }
+  });
 }
