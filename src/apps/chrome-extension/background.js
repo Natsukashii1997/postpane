@@ -458,19 +458,27 @@ async function tryPage(tabId, ask, timing) {
       () =>
         new Promise((resolve) => {
           timing.cancel = () => resolve({ ok: false, reason: "tab-closed" });
-          const inspect = async () => {
+          // If Chrome closes just the response port, look now. Share an
+          // in-flight enquiry with the slow-response timer.
+          let enquiry;
+          const inspect = async (fallback) => {
             if (!actions.has(trace)) return;
-            const found = await inspectAttempt(tabId, command, timing);
+            enquiry ??= inspectAttempt(tabId, command, timing);
+            const found = await enquiry;
+            enquiry = null;
             if (!actions.has(trace)) return;
-            if (found) return resolve(found);
-            if (Date.now() < until) timer = setTimeout(inspect, 2500);
+            if (found || fallback) return resolve(found ?? fallback);
+            if (Date.now() < until) timer = setTimeout(() => inspect(), 2500);
           };
-          timer = setTimeout(inspect, 1500);
+          timer = setTimeout(() => inspect(), 1500);
           Promise.resolve()
             .then(() => chrome.tabs.sendMessage(tabId, command))
             .then(
-              (value) => resolve(value ?? { ok: false, reason: "timeout" }),
-              () => resolve({ ok: false, reason: "tab-closed" }),
+              (value) =>
+                value == null
+                  ? inspect({ ok: false, reason: "timeout" })
+                  : resolve(value),
+              () => inspect({ ok: false, reason: "tab-closed" }),
             );
         }),
     );
