@@ -35,6 +35,14 @@
     if (answerPrompts.size > 32)
       answerPrompts.delete(answerPrompts.keys().next().value);
   }
+  // Observe on the first read, even if it is a receipt check or an
+  // empty stop. The prompt can change before the next scheduled sample.
+  function readReply() {
+    const reply = page.lastReply(document);
+    if (!stopped && reply?.messageId && !answerPrompts.has(reply.messageId))
+      remember(answeredPrompt(), reply.messageId);
+    return reply;
+  }
   function belongs(prompt, answer) {
     const owner = answerPrompts.get(answer);
     return (
@@ -62,8 +70,7 @@
   // was only slow to answer loses no reply to the script put in again.
   // When first injected mid-answer, done deliberately suppresses the
   // start's prompt id. It does not erase the visible answer's owner.
-  const initial = page.lastReply(document);
-  remember(answeredPrompt(), initial?.messageId);
+  const initial = readReply();
   let reported = kept
     ? kept.reported
     : wasStreaming
@@ -158,13 +165,19 @@
   const size = (reply) => reply.markdown.replace(/\s/g, "").length;
   function rememberCut(reply) {
     if (!reply || !page.answered(document)) return;
-    // A cut fragment can be drawn before its answer id. Keep the
-    // prompt's floor until we can identify an answer.
+    // Either id can disappear during a redraw. Keep both floors. A
+    // known answer of a different prompt must not taint the new prompt.
     const prompt = page.lastPromptId(document);
-    if (!reply.messageId && !prompt) return;
-    const id = reply.messageId ? "a:" + reply.messageId : "q:" + prompt;
-    cutSizes.set(id, Math.max(cutSizes.get(id) ?? 0, size(reply)));
-    if (cutSizes.size > 32) cutSizes.delete(cutSizes.keys().next().value);
+    const owner = answerPrompts.get(reply.messageId);
+    const length = size(reply);
+    const keep = (key) => {
+      const floor = Math.max(cutSizes.get(key) ?? 0, length);
+      cutSizes.delete(key);
+      cutSizes.set(key, floor);
+      if (cutSizes.size > 64) cutSizes.delete(cutSizes.keys().next().value);
+    };
+    if (reply.messageId) keep("a:" + reply.messageId);
+    if (prompt && (!owner || owner === prompt)) keep("q:" + prompt);
   }
   function incomplete(reply) {
     if (!reply || !cutSizes.size) return false;
@@ -186,7 +199,7 @@
       lostAtStart = true;
     if (lostAtStart || wasStreaming || expecting || way.going || way.at) {
       stale = true;
-      rememberCut(page.lastReply(document));
+      rememberCut(readReply());
     }
   }
   function beat() {
@@ -287,9 +300,7 @@
    * reply after it, or only an empty placeholder (#526, G-36). */
   function unwritten() {
     if (page.streaming(document)) return false;
-    return (
-      !page.answered(document) || !page.lastReply(document)?.markdown.trim()
-    );
+    return !page.answered(document) || !readReply()?.markdown.trim();
   }
 
   /** The stop button went away on the answer to `prompt`: read twice,
@@ -371,16 +382,15 @@
         expecting &&
         (pendingPrompt || begun || done) === page.lastPromptId(document)
       )
-        rememberCut(page.lastReply(document));
+        rememberCut(readReply());
       expecting = true;
     }
-    const seen = streaming ? null : page.lastReply(document);
+    const seen = streaming ? null : readReply();
     if (!expecting && !streaming) {
       const id = seen?.messageId ?? reported;
       if (id !== reported) reportedChars = seen?.markdown.length ?? 0;
       reported = id;
       const answered = answeredPrompt();
-      remember(answered, seen?.messageId);
       done = answered ?? done;
     }
     // Written from here on as the page sees it.
@@ -464,7 +474,7 @@
           if (expecting) revealEnd();
           return;
         }
-        const reply = page.lastReply(document);
+        const reply = readReply();
         if (!reply) return;
         // Told already, unless it was written on since.
         const again = !!reply.messageId && reply.messageId === reported;
@@ -495,6 +505,7 @@
           if (!alarmed) tell({ type: "stale", conversation: now });
           alarmed = true;
         }
+        if (incomplete(reply)) stale = true;
         if (stale) rememberCut(reply);
         const { webWritingAt, webDoneAt } = observed ?? {};
         tellComplete(
@@ -681,7 +692,7 @@
         page.marked(document, request).marked;
       if (checking || matches?.length) {
         const id = page.lastPromptId(document);
-        const answer = page.answered(document) && page.lastReply(document);
+        const answer = page.answered(document) && readReply();
         const found =
           bound &&
           command.conversation &&
@@ -854,7 +865,7 @@
         return false;
       }
       const ready = () => !page.streaming(document) && page.answered(document);
-      const seen = page.lastReply(document);
+      const seen = readReply();
       const loaded = page.answered(document) || page.streaming(document);
       // What of the page PostPane cannot find (#548): read again, the
       // conversation holds its words.
@@ -1033,7 +1044,7 @@
         return false;
       }
       afterPause((stable) => {
-        const now = page.lastReply(document);
+        const now = readReply();
         const told =
           stable &&
           !stopped &&
