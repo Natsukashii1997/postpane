@@ -323,33 +323,32 @@ function load(
       },
     },
   };
-  const pendingReads = vm.runInNewContext(
-    source + "\n;() => Promise.all([...inflight])",
-    {
-      chrome,
-      // `now`: a pause ends at once, so waits that are counted run through;
-      // as a timer does, after what is already on its way.
-      setTimeout: (fn, ms) => {
-        waits.push(ms);
-        if (held && (ms === 20000 || holdsWaits.includes(ms)))
-          return held.push(fn);
-        if (now && !parked.some((duration) => Math.abs(duration - ms) < 1000))
-          setImmediate(fn);
-        return 0;
-      },
-      clearTimeout() {},
-      crypto: globalThis.crypto,
-      TextEncoder,
-      URL,
-      // `clock`: the time the script reads, moved by the test.
-      ...(clock && { Date: { now: () => clock.now } }),
+  const pendingReads = vm.runInNewContext(source + "\n;() => [...inflight]", {
+    chrome,
+    // `now`: a pause ends at once, so waits that are counted run through;
+    // as a timer does, after what is already on its way.
+    setTimeout: (fn, ms) => {
+      waits.push(ms);
+      if (held && (ms === 20000 || holdsWaits.includes(ms)))
+        return held.push(fn);
+      if (now && !parked.some((duration) => Math.abs(duration - ms) < 1000))
+        setImmediate(fn);
+      return 0;
     },
-  );
+    clearTimeout() {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    URL,
+    // `clock`: the time the script reads, moved by the test.
+    ...(clock && { Date: { now: () => clock.now } }),
+  });
   return {
     listeners,
     injected,
     chrome,
-    readsDone: () => bounded(pendingReads()),
+    pendingReads,
+    readsDone: (except = []) =>
+      bounded(Promise.all(pendingReads().filter((p) => !except.includes(p)))),
   };
 }
 
@@ -5892,11 +5891,24 @@ const done734 = {
 // for it, without issuing another submission or another host receipt.
 async function delayed734(answers, { trusted = true, ...options } = {}) {
   const clock = { now: 1_000_000 };
+  let gateEntered;
+  const reread = Promise.withResolvers();
   const kit = await shadowed({
     clock,
     answers,
     stored: { shadowPrompts: { [SHADOWED]: P(1) } },
     ...options,
+    onPost(message) {
+      if (message.type === "reread") reread.resolve();
+      options.onPost?.(message);
+    },
+    gate:
+      options.gate &&
+      (() => {
+        const held = options.gate();
+        if (held) gateEntered?.();
+        return held;
+      }),
   });
   const watch = async (prompt = P(1)) => {
     await kit.listeners.port({
@@ -5928,11 +5940,30 @@ async function delayed734(answers, { trusted = true, ...options } = {}) {
   };
   const read = async (advance = 120000) => {
     clock.now += advance;
-    await kit.listeners.port({ type: "reread", conversation: SHADOWED });
-    if (options.gate || options.stalledLedger) await settle();
-    else await kit.readsDone();
+    const paused = Promise.withResolvers();
+    gateEntered = paused.resolve;
+    try {
+      await bounded(
+        kit.listeners.port({ type: "reread", conversation: SHADOWED }),
+      );
+      // A deliberate stall ends only when the host gets its report. A
+      // deliberately blocked read stops at its gate until the test releases it.
+      if (options.stalledLedger) await bounded(reread.promise);
+      else
+        await bounded(
+          Promise.race([Promise.all(kit.pendingReads()), paused.promise]),
+        );
+    } finally {
+      gateEntered = null;
+    }
   };
-  return { ...kit, read, verify, watch };
+  return {
+    ...kit,
+    read,
+    verify,
+    watch,
+    rereadReported: () => bounded(reread.promise),
+  };
 }
 
 test("recovery 734: a later trustworthy finish asks the page for exactly that answer", async () => {
@@ -6029,7 +6060,7 @@ test("recovery 734: pausing during a follow-up cannot swallow a rate limit", asy
   assert.equal(kit.reads().length, 2);
   await kit.watch(null);
   block.resolve();
-  await settle();
+  await kit.readsDone();
   assert.equal(kit.shadows().at(-1).outcome, "paused");
   assert.deepEqual(kit.verify, []);
 });
@@ -6051,7 +6082,8 @@ test("recovery 734: a resumed wait can check again after its first ordinary read
 test("recovery 734: a cut reply cannot disable the pending web check", async () => {
   const kit = await delayed734([done734]);
   kit.complete(2, SHADOWED, { cut: true });
-  await settle();
+  await kit.rereadReported();
+  await kit.readsDone();
   await kit.read();
   assert.equal(kit.verify.length, 1);
   assert.ok(!kit.posted.some((x) => x.type === "turn"));
@@ -6151,7 +6183,7 @@ test("recovery 734: a withdrawn partial completion cannot disable the renewed wa
   const kit = await delayed734([pending, pending, done734]);
   await kit.read();
   kit.complete(2, SHADOWED, { reply: "unfinished header", reread: true });
-  await settle();
+  await kit.readsDone();
   await kit.watch(null);
   await kit.read();
   assert.deepEqual(kit.verify, []);
@@ -6175,18 +6207,19 @@ test("recovery 734: a provisional reply cancels in-flight work and never resets 
   });
   await kit.read();
   await kit.read();
+  const held = kit.pendingReads();
   kit.complete(2, SHADOWED);
-  await settle();
+  await kit.readsDone(held);
   await kit.watch(P(1));
   block.resolve();
-  await settle();
+  await kit.readsDone();
   assert.deepEqual(kit.verify, []);
   await kit.read(1);
   assert.equal(kit.reads().length, 3);
   for (let i = 0; i < 25; i++) {
     await kit.read(600000);
     kit.complete(2, SHADOWED);
-    await settle();
+    await kit.readsDone();
     await kit.watch(P(1));
   }
   assert.deepEqual(kit.verify, []);
@@ -6587,7 +6620,7 @@ test("restore 752: refreshing the watch during a rejected probe cannot annul the
   assert.equal(kit.reads().length, 1);
   await kit.watch();
   block.resolve();
-  await settle();
+  await kit.readsDone();
   assert.equal(kit.shadows().at(-1).outcome, "paused");
   await kit.read(HOUR - 1);
   assert.equal(kit.reads().length, 1);
