@@ -84,13 +84,35 @@
       STOP_LABELS.includes(button.getAttribute("aria-label")));
   const stopControl = (doc) => [...doc.querySelectorAll(SEL.stop)].find(isStop);
   const streaming = (doc) => !!stopControl(doc);
-  const addedStop = (record) =>
-    record.type === "attributes"
-      ? isStop(record.target)
-      : record.type === "childList" &&
-        [...record.addedNodes].some(
-          (node) => node.nodeType === 1 && (isStop(node) || streaming(node)),
-        );
+  // A button can enter and leave the writing state before the observer
+  // runs. Its final DOM state alone loses that pulse.
+  function addedStop(record) {
+    if (record.type === "attributes") {
+      const { target, attributeName, oldValue } = record;
+      return (
+        isStop(target) ||
+        (attributeName === "data-testid" && oldValue === "stop-button") ||
+        (attributeName === "aria-label" &&
+          target.matches("button") &&
+          STOP_LABELS.includes(oldValue)) ||
+        (attributeName === "type" &&
+          oldValue === "button" &&
+          target.matches("button") &&
+          STOP_LABELS.includes(target.getAttribute("aria-label")))
+      );
+    }
+    return (
+      record.type === "childList" &&
+      [...record.addedNodes].some(
+        (node) =>
+          node.nodeType === 1 &&
+          (isStop(node) ||
+            streaming(node) ||
+            (node.matches("button") &&
+              STOP_LABELS.includes(node.getAttribute("aria-label")))),
+      )
+    );
+  }
 
   /** Whether the page says its connection was cut off: the answer it shows
    * may be the half it got, and a prompt it shows may never have gone. */
@@ -256,7 +278,7 @@
 
   // Cache only during a sampled generation. A text mutation can refine
   // the writing time without walking the conversation for every token.
-  function answerUpdates(doc, promptId) {
+  function writingAnswer(doc, promptId) {
     const prompt = newestPrompt(doc);
     const turn = prompt?.node.closest(`[${UNIT}]`);
     if (turn?.getAttribute(IDS)?.trim().split(/\s+/).at(-1) !== promptId)
@@ -265,15 +287,18 @@
     if (!reply || reply.place <= prompt.place) return null;
     const question = turn.getAttribute(IDS);
     const answer = reply.node.getAttribute(IDS);
-    return (records) =>
-      turn.isConnected &&
-      turn.getAttribute(IDS) === question &&
-      reply.node.isConnected &&
-      reply.node.getAttribute(IDS) === answer &&
-      records.some(
-        (record) =>
-          record.type !== "attributes" && reply.node.contains(record.target),
-      );
+    return {
+      id: answer?.trim().split(/\s+/).at(-1),
+      updates: (records) =>
+        turn.isConnected &&
+        turn.getAttribute(IDS) === question &&
+        reply.node.isConnected &&
+        reply.node.getAttribute(IDS) === answer &&
+        records.some(
+          (record) =>
+            record.type !== "attributes" && reply.node.contains(record.target),
+        ),
+    };
   }
 
   /** Whether the newest reply comes after the newest prompt: one sent but not
@@ -1494,7 +1519,7 @@
     matchesPrompt,
     hasPrompt,
     lastPromptId,
-    answerUpdates,
+    writingAnswer,
     answered,
     marked,
     opened,

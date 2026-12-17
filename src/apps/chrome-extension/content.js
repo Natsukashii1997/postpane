@@ -25,6 +25,34 @@
   let control = wasStreaming ? page.stopControl(document) : null;
   // Observations belong to one prompt in this instance, not a history read.
   let observation = null;
+  // Time samples are optional. The prompt owning an answer and the
+  // validity of a stability window are not inferred from those samples.
+  let pendingPrompt = kept?.pendingPrompt ?? null;
+  const answerPrompts = kept?.answerPrompts ?? new Map();
+  function remember(prompt, answer) {
+    if (!prompt || !answer || answerPrompts.has(answer)) return;
+    answerPrompts.set(answer, prompt);
+    if (answerPrompts.size > 32)
+      answerPrompts.delete(answerPrompts.keys().next().value);
+  }
+  function belongs(prompt, answer) {
+    const owner = answerPrompts.get(answer);
+    return (
+      (!pendingPrompt || prompt === pendingPrompt) &&
+      (!owner || owner === prompt)
+    );
+  }
+
+  let writingCycle = 0;
+  let checking = 0;
+  function afterPause(check) {
+    const cycle = writingCycle;
+    checking++;
+    setTimeout(() => {
+      checking--;
+      check(cycle === writingCycle);
+    }, 600);
+  }
   // Replies that render without a turn here (the history loading after the
   // page) are not news: a reply counts once this page saw a stop button or
   // sent something itself. Put in while one is being written (the extension
@@ -151,6 +179,7 @@
 
   function tellStart(extra = {}) {
     begun = writingFor();
+    if (begun) pendingPrompt = begun;
     begunAt = extra.at ?? Date.now();
     tell({
       type: "turn",
@@ -170,7 +199,10 @@
     expecting = false;
     sentWords = null;
     way.at = 0;
-    done = page.lastPromptId(document) ?? done;
+    const prompt = page.lastPromptId(document);
+    remember(prompt, reply.messageId);
+    pendingPrompt = null;
+    done = prompt ?? done;
     tell(completion(reply, extra));
     observation = null;
   }
@@ -213,9 +245,11 @@
    * the answer was stopped before a word of it (#526, owner 2026-11-24).
    * Told so, PostPane holds no words back for it; nothing else hears it. */
   function watchStop(prompt) {
+    const cycle = writingCycle;
     const newest = page.lastPromptId(document);
     const same = () =>
       !stopped &&
+      cycle === writingCycle &&
       !wasStreaming &&
       unwritten() &&
       page.lastPromptId(document) === newest;
@@ -278,7 +312,10 @@
       done = answeredPrompt() ?? done;
     }
     // Written from here on as the page sees it.
-    if (streaming && !wasStreaming) stale = false;
+    if (streaming && !wasStreaming) {
+      writingCycle++;
+      stale = false;
+    }
     // Cut off, as the page says; or words drawn as a prompt as send was
     // pressed are back in the box: ChatGPT never had them, or never said so
     // (#669). Told once: PostPane's page is loaded again to see.
@@ -300,12 +337,18 @@
     else if (writing && writing !== begun)
       tellStart({ again: true, at: begunAt });
     if (streaming) {
+      const answer = writing && page.writingAnswer(document, writing);
+      remember(writing, answer?.id);
       observation =
-        now && begun && !stale && writing === begun
+        now &&
+        begun &&
+        !stale &&
+        writing === begun &&
+        belongs(writing, answer?.id)
           ? {
               prompt: begun,
               webWritingAt: Date.now(),
-              updates: page.answerUpdates(document, begun),
+              updates: answer?.updates,
             }
           : null;
     } else if (observation) {
@@ -327,14 +370,14 @@
       const ended = wasStreaming;
       const observed = observation;
       // The last chunk may still be rendering when the stop button goes away.
-      setTimeout(() => {
+      afterPause((stable) => {
         if (
+          !stable ||
           stopped ||
           way.leaving ||
           page.streaming(document) ||
           now !== page.conversationId(location.href) ||
-          prompt !== page.lastPromptId(document) ||
-          observed !== observation
+          prompt !== page.lastPromptId(document)
         )
           return;
         // Scrolled away from the end (#544), the last reply drawn is an
@@ -361,15 +404,27 @@
           return;
         // A reply before the newest prompt is an older turn's: a stop button
         // seen by mistake must not make it news (#356 P1-02).
-        if (!page.answered(document)) return;
+        if (!page.answered(document) || !belongs(prompt, reply.messageId))
+          return;
+        // A cutoff can appear after the stop edge, before the next ordinary
+        // sample. Preserve the existing cut receipt, never certify the words.
+        beat();
+        if (page.cutOff(document) || page.broke(document)) {
+          stale = true;
+          if (!alarmed) tell({ type: "stale", conversation: now });
+          alarmed = true;
+        }
         const { webWritingAt, webDoneAt } = observed ?? {};
         tellComplete(
           reply,
-          !stale && !!reply.messageId && webDoneAt >= webWritingAt
+          observed === observation &&
+            !stale &&
+            !!reply.messageId &&
+            webDoneAt >= webWritingAt
             ? { webWritingAt, webDoneAt }
             : {},
         );
-      }, 600);
+      });
     }
     wasStreaming = streaming;
   }
@@ -387,19 +442,21 @@
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
     // was just redrawn, keep the ordinary sampling rate.
-    if (observation && control) {
+    if (wasStreaming && control) {
       if (!control.isConnected || !page.isStop(control))
         control = page.stopControl(document);
-      else if (observation.updates?.(records))
+      else if (observation?.updates?.(records))
         observation.webWritingAt = Date.now();
     }
-    // A resume during the stability check retires both old timestamps,
-    // even when it ends before the next ordinary sample.
-    if (
-      observation &&
-      !control &&
-      (wasStreaming || records.some(page.addedStop))
-    ) {
+    // A resume cancels both natural and requested reads. Even if it
+    // ended in this same mutation batch we need a fresh 600ms window.
+    const resumed =
+      !wasStreaming && checking > 0 && records.some(page.addedStop);
+    if (resumed) {
+      writingCycle++;
+      observation = null;
+    }
+    if ((wasStreaming && !control) || resumed) {
       clearTimeout(timer);
       timer = null;
       settle();
@@ -411,6 +468,7 @@
     characterData: true,
     attributes: true,
     attributeFilter: page.WATCHED,
+    attributeOldValue: true,
   });
 
   // A page on its way out (the tab loaded again, or moved on) hides as it
@@ -425,6 +483,7 @@
   const hidden = () => way.leaving || report();
   const left = () => {
     way.leaving = true;
+    writingCycle++;
     observation = null;
   };
   const back = (event) => {
@@ -885,9 +944,10 @@
         });
         return false;
       }
-      setTimeout(() => {
+      afterPause((stable) => {
         const now = page.lastReply(document);
         const told =
+          stable &&
           !stopped &&
           !way.leaving &&
           !stale &&
@@ -896,6 +956,7 @@
           here === page.conversationId(location.href) &&
           !page.behind(document) &&
           newest === page.lastPromptId(document) &&
+          belongs(newest, now?.messageId) &&
           ready() &&
           matches(now) &&
           now?.messageId === seen.messageId &&
@@ -917,7 +978,7 @@
           ...(told && prior && { previousReply: previous.answer }),
           ...shown,
         });
-      }, 600);
+      });
       return true;
     }
     // Whether this page shows `conversation` opened with the words `text`
@@ -1050,6 +1111,8 @@
       // Cut off from the extension: nothing left to remove.
     }
     return {
+      pendingPrompt,
+      answerPrompts,
       reported,
       reportedChars,
       expecting,
