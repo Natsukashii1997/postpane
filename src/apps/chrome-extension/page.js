@@ -318,15 +318,18 @@
   // Capture existing turns at a beginning. A historical answer may
   // later move after the new question or lose its id while offline.
   // A new explicit id remains independent of the node it reuses.
-  function priorTurns(doc, prompt) {
-    const questions = new Set();
+  function priorTurns(doc, prompt, prior) {
+    // A replacement can precede the next answer by several paints.
+    // Preserve exclusions while a turn is unresolved, even if the
+    // entire historical page is temporarily absent from the DOM.
+    const questions = prior?.questions ?? new Set();
     for (const node of doc.querySelectorAll(SEL.prompt)) {
       const id = promptIdOf(node);
       if (id) questions.add(id);
     }
-    const ids = new Set(),
-      keys = new Set(),
-      nodes = new WeakSet();
+    const ids = prior?.ids ?? new Set(),
+      keys = prior?.keys ?? new Set(),
+      nodes = prior?.nodes ?? new WeakSet();
     const current = writingAnswer(doc, prompt);
     for (const node of doc.querySelectorAll(SEL.assistant)) {
       const unit = node.getAttribute(UNIT);
@@ -344,6 +347,9 @@
     }
     return {
       questions,
+      ids,
+      keys,
+      nodes,
       answer: (reply) =>
         reply?.messageId
           ? ids.has(reply.messageId)

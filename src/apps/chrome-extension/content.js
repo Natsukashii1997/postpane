@@ -37,6 +37,28 @@
   let fragment = kept?.fragment;
   let hiddenAtLoss = kept?.hiddenAtLoss;
   let earlier = kept?.earlier;
+  // A fragment whose question id vanished is not a pairing. Exclude it
+  // only for the original wait and only through a local node or unit.
+  const cutNodes = prior?.cutNodes ?? new WeakMap();
+  const cutUnits = prior?.cutUnits ?? new Map();
+  function cutTrace(reply, prompt, length = -1) {
+    if (!prompt || !reply) return -1;
+    const node = cutNodes.get(reply.node);
+    const key = reply.unit && JSON.stringify([prompt, reply.unit]);
+    const unit = key && cutUnits.get(key);
+    const limit = Math.max(
+      length,
+      node?.prompt === prompt ? node.length : -1,
+      unit ?? -1,
+    );
+    if (limit < 0) return -1;
+    if (reply.node) cutNodes.set(reply.node, { prompt, length: limit });
+    if (key && unit !== limit) {
+      cutUnits.set(key, limit);
+      if (cutUnits.size > 32) cutUnits.delete(cutUnits.keys().next().value);
+    }
+    return limit;
+  }
   // A stop control can outlive its conversation. Until a fresh cycle,
   // an unchanged history answer on the destination isn't new writing.
   let crossing =
@@ -61,7 +83,7 @@
     (wasStreaming && kept?.wasStreaming === false && pendingPrompt);
   function pending(id) {
     if (pendingPrompt !== id) {
-      earlier = id ? page.priorTurns(document, id) : null;
+      earlier = id ? page.priorTurns(document, id, earlier) : null;
       restarted = null;
       hiddenAtLoss = null;
     }
@@ -109,6 +131,8 @@
     // Carry forward an existing exclusion even in a partial view. Never
     // infer a new pairing there, or attach it to an unfamiliar id.
     let owner = knownOwner(reply);
+    if (owner !== false && pendingPrompt && cutUnits.size)
+      cutTrace(reply, pendingPrompt);
     const reliable =
       prompt &&
       !foreign(prompt) &&
@@ -295,26 +319,39 @@
       (!fragment?.messageId ||
         !reply.messageId ||
         fragment.messageId === reply.messageId);
+    // The entire question may be detached. The last question still
+    // drawn (if any) can be an older one. Keep only an exclusion.
+    if (owner === undefined && pendingPrompt && visible !== pendingPrompt)
+      cutTrace(reply, pendingPrompt, size(reply));
     const prompt = owner === undefined ? (matches ? visible : null) : owner;
     markCut(prompt, reply.messageId, size(reply));
   }
   function incomplete(reply) {
-    if (!reply || !cutSizes.size) return false;
+    if (!reply || (!cutSizes.size && !cutUnits.size)) return false;
+    const prompt = page.lastPromptId(document);
     const limit = Math.max(
+      cutTrace(reply, prompt),
       cutSizes.get("a:" + reply.messageId) ?? -1,
-      cutSizes.get("q:" + page.lastPromptId(document)) ?? -1,
+      cutSizes.get("q:" + prompt) ?? -1,
     );
     return limit >= 0 && size(reply) <= limit;
   }
 
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
-    if (
-      stopped ||
-      way.leaving ||
-      (conversation && conversation !== page.conversationId(location.href))
-    )
-      return;
+    if (stopped || way.leaving) return;
+    if (conversation !== page.conversationId(location.href)) {
+      // An offline event observes the live page. Align the reader to
+      // that page immediately; a missed heartbeat cannot date the loss.
+      if (event?.type !== "offline") return;
+      settle();
+      if (
+        stopped ||
+        way.leaving ||
+        conversation !== page.conversationId(location.href)
+      )
+        return;
+    }
     // A long idle interval alone may predate a completely new answer.
     // Only an actual offline event gives us the DOM at the moment of loss.
     if (
@@ -521,7 +558,7 @@
     }, 1000);
   }
 
-  function advances(id) {
+  function advances(id, forEmptyStop = false) {
     if (
       !id ||
       id === pendingPrompt ||
@@ -543,7 +580,9 @@
     // In a reused slot an old answer can linger until the next id is
     // drawn. A known third turn (even under a changed question id) is
     // history, not a replacement. Its control cannot take over our wait.
-    const owner = knownOwner(page.writingAnswer(document, id));
+    const answer = page.writingAnswer(document, id);
+    if (!answer) return forEmptyStop;
+    const owner = knownOwner(answer);
     return owner === undefined || owner === pendingPrompt;
   }
 
@@ -663,8 +702,16 @@
     const fresh =
       expecting && !streaming && (seen?.messageId ?? null) !== reported;
     // Stopped before a word was written (#526): no end comes of it.
-    if (!streaming && wasStreaming && !crossing)
-      watchStop(pendingPrompt ?? begun);
+    if (!streaming && wasStreaming && !crossing) {
+      // A replacement with no answer node may have stopped empty.
+      // Check it twice without transferring ownership of any reply.
+      const latest = page.lastPromptId(document);
+      watchStop(
+        pendingPrompt && advances(latest, true)
+          ? latest
+          : (pendingPrompt ?? begun),
+      );
+    }
     if (!streaming && (wasStreaming || fresh)) {
       const prompt = page.lastPromptId(document);
       const ended = wasStreaming;
@@ -1461,6 +1508,8 @@
       byNode,
       byUnit,
       cutSizes,
+      cutNodes,
+      cutUnits,
       reported,
       reportedChars,
       expecting,
