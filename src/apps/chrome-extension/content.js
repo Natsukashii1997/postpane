@@ -75,6 +75,9 @@
   // got; or words it sent came back to the box. 2026-12-11 an answer cut
   // off by a closed lid was told as done.
   let stale = !!kept?.stale;
+  // The stop control can appear before the first scheduled sample.
+  // An outage in that gap belongs to this generation, not a prior one.
+  let lostAtStart = !wasStreaming && !!kept?.lostAtStart;
   let alarmed = false;
   // The words PostPane last sent here, till they are answered, and whether
   // the box was seen without them since: only then are they back in it.
@@ -148,8 +151,16 @@
   }
 
   /** The way to ChatGPT was lost for a while. */
-  function lost() {
-    if (wasStreaming || expecting || way.going || way.at) stale = true;
+  function lost(event) {
+    // A long idle interval alone may predate a completely new answer.
+    // Only an actual offline event gives us the DOM at the moment of loss.
+    if (
+      !wasStreaming &&
+      ((event?.type === "offline" && page.streaming(document)) || onTheWay())
+    )
+      lostAtStart = true;
+    if (lostAtStart || wasStreaming || expecting || way.going || way.at)
+      stale = true;
   }
   function beat() {
     const now = Date.now();
@@ -202,6 +213,7 @@
     const prompt = page.lastPromptId(document);
     remember(prompt, reply.messageId);
     pendingPrompt = null;
+    lostAtStart = false;
     done = prompt ?? done;
     tell(completion(reply, extra));
     observation = null;
@@ -327,7 +339,8 @@
     // Written from here on as the page sees it.
     if (streaming && !wasStreaming) {
       writingCycle++;
-      stale = false;
+      stale = lostAtStart || navigator.onLine === false;
+      lostAtStart = false;
     }
     // Cut off, as the page says; or words drawn as a prompt as send was
     // pressed are back in the box: ChatGPT never had them, or never said so
@@ -422,7 +435,11 @@
         // A cutoff can appear after the stop edge, before the next ordinary
         // sample. Preserve the existing cut receipt, never certify the words.
         beat();
-        if (page.cutOff(document) || page.broke(document)) {
+        if (
+          navigator.onLine === false ||
+          page.cutOff(document) ||
+          page.broke(document)
+        ) {
           stale = true;
           if (!alarmed) tell({ type: "stale", conversation: now });
           alarmed = true;
@@ -618,6 +635,7 @@
           !stopped &&
           !way.leaving &&
           !stale &&
+          navigator.onLine !== false &&
           !page.cutOff(document) &&
           !page.broke(document) &&
           !page.behind(document) &&
@@ -965,6 +983,7 @@
           !stopped &&
           !way.leaving &&
           !stale &&
+          navigator.onLine !== false &&
           !page.cutOff(document) &&
           !page.broke(document) &&
           here === page.conversationId(location.href) &&
@@ -1126,6 +1145,7 @@
     }
     return {
       pendingPrompt,
+      lostAtStart,
       answerPrompts,
       reported,
       reportedChars,
