@@ -50,9 +50,6 @@
     "Stop generating",
     "Stop streaming",
   ];
-  /** The attributes whose change on the page may start or end an answer:
-   * the stop button is the send button with another label. */
-  const WATCHED = ["aria-label", "data-testid", "type"];
 
   /** `/c/<id>` or `/g/<project>/c/<id>`. */
   function conversationId(url) {
@@ -140,6 +137,8 @@
   const UNIT = "data-chatgpt-search-unit-key";
   const IDS = "data-chatgpt-search-message-ids";
 
+  const WATCHED = ["aria-label", "data-testid", "type", UNIT, IDS];
+
   /** The newest of `selector`'s messages, by conversation order, and where
    * it stands in that order. A node outside any unit is a message of its own. */
   function newest(doc, selector, shows = () => true) {
@@ -165,6 +164,32 @@
   // Only the observer requests these document-local references. Keep
   // them out of the public answer shape and all messages to the worker.
   const sourceOf = (node) => ({ node, unit: node.getAttribute(UNIT) });
+
+  // Keep the connections between answer slots while their ids are
+  // missing. Several replacements can share one mutation batch, before
+  // the next stream sample. Never read words or infer a prompt here.
+  function redraws(records, visit) {
+    function inspect(node, before) {
+      if (!node.matches(SEL.assistant) || node.getAttribute(IDS)?.trim())
+        return;
+      if (before?.endsWith(":assistant")) visit({ node, unit: before });
+      visit(sourceOf(node));
+    }
+    for (const record of records) {
+      if (record.attributeName === UNIT || record.attributeName === IDS)
+        inspect(
+          record.target,
+          record.attributeName === UNIT ? record.oldValue : null,
+        );
+      if (record.type !== "childList") continue;
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        inspect(node);
+        for (const child of node.querySelectorAll(SEL.assistant))
+          inspect(child);
+      }
+    }
+  }
 
   function lastReply(doc, withSource = false) {
     const node = newest(doc, SEL.assistant)?.node;
@@ -277,12 +302,30 @@
 
   /** ChatGPT's message id of the newest prompt (#410): the one thing that
    * ties an answer to the words it answers however the page draws them. */
-  function lastPromptId(doc) {
-    const node = newestPrompt(doc)?.node;
+  function promptIdOf(node) {
     const turn = node?.closest(`[${UNIT}]`);
     const ids = (turn?.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     return ids[ids.length - 1] || null;
   }
+
+  function lastPromptId(doc) {
+    return promptIdOf(newestPrompt(doc)?.node);
+  }
+
+  // An earlier turn may temporarily be the last one drawn. Only move
+  // forward if both prompts are present in distinct conversation slots.
+  function followsPrompt(doc, previous) {
+    const earlier = newest(
+      doc,
+      SEL.prompt,
+      (node) => promptIdOf(node) === previous,
+    );
+    const latest = newestPrompt(doc);
+    return !!earlier && !!latest && earlier.place < latest.place;
+  }
+
+  const promptUnit = (doc) =>
+    newestPrompt(doc)?.node.closest(`[${UNIT}]`)?.getAttribute(UNIT);
 
   // Cache only during a sampled generation. A text mutation can refine
   // the writing time without walking the conversation for every token.
@@ -297,6 +340,7 @@
     const answer = reply.node.getAttribute(IDS);
     return {
       ...sourceOf(reply.node),
+      size: () => markdown(reply.node).replace(/\s/g, "").length,
       messageId: answer?.trim().split(/\s+/).at(-1),
       updates: (records) =>
         turn.isConnected &&
@@ -1529,6 +1573,9 @@
     matchesPrompt,
     hasPrompt,
     lastPromptId,
+    followsPrompt,
+    promptUnit,
+    redraws,
     writingAnswer,
     answered,
     marked,

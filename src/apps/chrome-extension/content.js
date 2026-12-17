@@ -28,6 +28,13 @@
   // Time samples are optional. The prompt owning an answer and the
   // validity of a stability window are not inferred from those samples.
   let pendingPrompt = kept?.pendingPrompt ?? null;
+  let pendingUnit = kept?.pendingUnit;
+  let fragment = kept?.fragment;
+  function pending(id) {
+    pendingPrompt = id;
+    pendingUnit = id ? page.promptUnit(document) : null;
+    if (fragment?.prompt !== id) fragment = null;
+  }
   const answerPrompts = kept?.answerPrompts ?? new Map();
   // The DOM may lose an answer id, replace its node, or reuse a slot
   // for a new answer. Local references can veto a transfer, never prove
@@ -38,27 +45,37 @@
     reply?.unit &&
     JSON.stringify([page.conversationId(location.href), reply.unit]);
 
+  function knownOwner(reply) {
+    if (reply?.messageId) return answerPrompts.get(reply.messageId);
+    const node = byNode.get(reply?.node);
+    const unit = byUnit.get(unitOf(reply));
+    // Conflicting local traces veto every prompt until a real id appears.
+    if (node !== undefined && unit !== undefined && node !== unit) return false;
+    return node ?? unit;
+  }
+
   function belongs(prompt, reply) {
     if (pendingPrompt && prompt !== pendingPrompt) return false;
-    const matches = (owner) => !owner || owner === prompt;
-    if (reply?.messageId) return matches(answerPrompts.get(reply.messageId));
-    return (
-      matches(byNode.get(reply?.node)) && matches(byUnit.get(unitOf(reply)))
-    );
+    const owner = knownOwner(reply);
+    return owner === undefined || owner === prompt;
   }
 
   function remember(prompt, reply) {
-    if (
-      stopped ||
-      !prompt ||
-      !reply ||
-      (pendingPrompt && prompt !== pendingPrompt) ||
-      page.behind(document)
-    )
-      return;
+    if (stopped || !reply) return;
     const id = reply.messageId;
-    const owner = answerPrompts.get(id) ?? prompt;
-    if (!id && !belongs(prompt, reply)) return;
+    // A rejected answer can still be the bridge between two redraws.
+    // Carry forward an existing exclusion even in a partial view. Never
+    // infer a new pairing there, or attach it to an unfamiliar id.
+    let owner = knownOwner(reply);
+    if (owner === undefined) {
+      if (
+        !prompt ||
+        (pendingPrompt && prompt !== pendingPrompt) ||
+        page.behind(document)
+      )
+        return;
+      owner = prompt;
+    }
     if (id && !answerPrompts.has(id)) {
       answerPrompts.set(id, owner);
       if (answerPrompts.size > 32)
@@ -191,21 +208,25 @@
   // answer. Keep a per-document lower bound across reinjection. No words.
   const cutSizes = kept?.cutSizes ?? new Map();
   const size = (reply) => reply.markdown.replace(/\s/g, "").length;
-  function rememberCut(reply) {
-    if (!reply || !page.answered(document) || page.behind(document)) return;
-    // Either id can disappear during a redraw. Keep both floors. A
-    // known answer of a different prompt must not taint the new prompt.
-    const prompt = page.lastPromptId(document);
-    if (!belongs(prompt, reply)) return;
-    const length = size(reply);
+  function markCut(prompt, messageId, length) {
     const keep = (key) => {
       const floor = Math.max(cutSizes.get(key) ?? 0, length);
       cutSizes.delete(key);
       cutSizes.set(key, floor);
       if (cutSizes.size > 64) cutSizes.delete(cutSizes.keys().next().value);
     };
-    if (reply.messageId) keep("a:" + reply.messageId);
+    if (messageId) keep("a:" + messageId);
     if (prompt) keep("q:" + prompt);
+  }
+  function rememberCut(reply) {
+    // The entire answer may be out of the DOM at disconnect. Keep the
+    // size from the last reliable writing sample, not an older turn's.
+    if (fragment) markCut(fragment.prompt, fragment.messageId, fragment.length);
+    if (!reply) return;
+    const owner = knownOwner(reply);
+    if (owner === undefined && !page.answered(document)) return;
+    const prompt = owner ?? pendingPrompt ?? page.lastPromptId(document);
+    markCut(prompt, reply.messageId, size(reply));
   }
   function incomplete(reply) {
     if (!reply || !cutSizes.size) return false;
@@ -246,10 +267,7 @@
     const id = page.lastPromptId(document);
     // A partial redraw can briefly leave the previous question as the
     // last visible one while the new answer is already being painted.
-    if (
-      page.behind(document) ||
-      (wasStreaming && pendingPrompt && id !== pendingPrompt)
-    )
+    if (page.behind(document) || (pendingPrompt && id !== pendingPrompt))
       return null;
     return id && id !== done ? id : null;
   }
@@ -265,7 +283,7 @@
 
   function tellStart(extra = {}) {
     begun = writingFor();
-    if (begun) pendingPrompt = begun;
+    if (begun) pending(begun);
     begunAt = extra.at ?? Date.now();
     tell({
       type: "turn",
@@ -287,7 +305,8 @@
     way.at = 0;
     const prompt = page.lastPromptId(document);
     remember(prompt, reply);
-    pendingPrompt = null;
+    pending(null);
+    cancelStop();
     lostAtStart = false;
     done = prompt ?? done;
     tell(completion(reply, extra));
@@ -342,40 +361,65 @@
    * `STOP_AGAIN` apart, with nothing written and the same newest prompt,
    * the answer was stopped before a word of it (#526, owner 2026-11-24).
    * Told so, PostPane holds no words back for it; nothing else hears it. */
-  function watchStop(prompt) {
-    const here = page.conversationId(location.href);
+  let emptyStop = null;
+  let stopTimer;
+  function cancelStop() {
+    clearTimeout(stopTimer);
+    emptyStop = null;
+  }
+
+  function watchStop(prompt, previous) {
+    cancelStop();
+    const check = previous
+      ? { ...previous }
+      : {
+          here: page.conversationId(location.href),
+          prompt,
+          newest: prompt ?? pendingPrompt ?? page.lastPromptId(document),
+          began: !prompt || prompt === begun ? begunAt : 0,
+        };
+    emptyStop = check;
     const cycle = writingCycle;
-    const newest = page.lastPromptId(document);
-    const same = () =>
-      !stopped &&
-      cycle === writingCycle &&
-      here === page.conversationId(location.href) &&
-      (!prompt || prompt === newest) &&
-      !wasStreaming &&
-      !page.behind(document) &&
-      unwritten() &&
-      page.lastPromptId(document) === newest;
-    setTimeout(() => {
-      if (!same()) return;
-      setTimeout(() => {
-        if (!same()) return;
-        // Only this empty prompt stopped. Keep its answer ids and keep
-        // listening: the next turn may complete between ordinary samples.
-        if (newest && pendingPrompt === newest) pendingPrompt = null;
-        tell({
-          type: "turn",
-          phase: "stopped",
-          conversation,
-          promptId: prompt,
-          // Whose the stopped prompt was, when its beginning did not name it
-          // (#542 review round 5): the extension's or Changhao's.
-          newest,
-          prompt: page.lastPrompt(document),
-          ...(begunAt && { begunAt }),
-          at: Date.now(),
-        });
-      }, STOP_AGAIN);
-    }, 600);
+    const read = (second, delay = 600) => {
+      if (emptyStop !== check) return;
+      if (
+        stopped ||
+        way.leaving ||
+        cycle !== writingCycle ||
+        check.here !== page.conversationId(location.href) ||
+        wasStreaming ||
+        page.streaming(document)
+      )
+        return cancelStop();
+      // Neither an empty answer nor a change of owner can be established
+      // from a partial view. Restart both reads, spacing out long waits.
+      if (
+        page.behind(document) ||
+        page.lastPromptId(document) !== check.newest
+      ) {
+        stopTimer = setTimeout(read, delay, false, Math.min(delay * 2, BEAT));
+        return;
+      }
+      if (!unwritten()) return cancelStop();
+      if (!second) {
+        stopTimer = setTimeout(read, STOP_AGAIN, true);
+        return;
+      }
+      cancelStop();
+      const { newest, began } = check;
+      if (newest && pendingPrompt === newest) pending(null);
+      tell({
+        type: "turn",
+        phase: "stopped",
+        conversation,
+        promptId: check.prompt,
+        newest,
+        prompt: page.lastPrompt(document),
+        ...(began && { begunAt: began }),
+        at: Date.now(),
+      });
+    };
+    stopTimer = setTimeout(read, 600, false);
   }
 
   // A click on its scroll-to-bottom button does nothing while the tab is not
@@ -401,6 +445,8 @@
     const streaming = !!control;
     const observedAt = Date.now();
     if (now !== conversation) {
+      cancelStop();
+      fragment = null;
       observation = null;
       conversation = now;
       report();
@@ -421,6 +467,29 @@
         rememberCut(readReply());
       expecting = true;
     }
+    // The stop control can precede the next question. Its first
+    // sample may even be the stop edge. A different visible id alone
+    // (a redraw of an older turn) cannot displace the pending prompt.
+    if (pendingPrompt && expecting) {
+      const id = page.lastPromptId(document);
+      if (
+        id &&
+        id !== pendingPrompt &&
+        id !== done &&
+        !page.behind(document) &&
+        (page.followsPrompt(document, pendingPrompt) ||
+          // A replacement in the same question slot can begin a new
+          // generation. A redraw of a previous slot cannot.
+          (streaming &&
+            !wasStreaming &&
+            pendingUnit &&
+            pendingUnit === page.promptUnit(document) &&
+            knownOwner(page.writingAnswer(document, id)) === pendingPrompt))
+      ) {
+        pending(id);
+        cancelStop();
+      }
+    }
     const seen = streaming ? null : readReply();
     if (!expecting && !streaming) {
       const id = seen?.messageId ?? reported;
@@ -431,6 +500,7 @@
     }
     // Written from here on as the page sees it.
     if (streaming && !wasStreaming) {
+      cancelStop();
       writingCycle++;
       stale = lostAtStart || navigator.onLine === false;
       lostAtStart = false;
@@ -464,7 +534,18 @@
       // later; even a start that names no prompt must retain this pair.
       const visible = writing || page.lastPromptId(document);
       const answer = visible && page.writingAnswer(document, visible);
-      remember(visible, answer);
+      if (visible) remember(visible, answer);
+      else readReply();
+      if (answer && !page.behind(document) && belongs(visible, answer)) {
+        fragment = {
+          prompt: visible,
+          messageId: answer.messageId,
+          length: Math.max(
+            answer.size(),
+            fragment?.prompt === visible ? fragment.length : 0,
+          ),
+        };
+      }
       observation =
         now && begun && !stale && writing === begun && belongs(writing, answer)
           ? {
@@ -483,7 +564,7 @@
     const fresh =
       expecting && !streaming && (seen?.messageId ?? null) !== reported;
     // Stopped before a word was written (#526): no end comes of it.
-    if (!streaming && wasStreaming) watchStop(begun);
+    if (!streaming && wasStreaming) watchStop(pendingPrompt ?? begun);
     if (!streaming && (wasStreaming || fresh)) {
       const prompt = page.lastPromptId(document);
       const ended = wasStreaming;
@@ -563,6 +644,7 @@
   };
   const observer = new MutationObserver((records) => {
     if (stopped || way.leaving) return;
+    page.redraws(records, (answer) => remember(null, answer));
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
     // was just redrawn, keep the ordinary sampling rate.
@@ -575,9 +657,12 @@
     // A resume cancels both natural and requested reads. Even if it
     // ended in this same mutation batch we need a fresh 600ms window.
     const resumed =
-      !wasStreaming && checking > 0 && records.some(page.addedStop);
+      !wasStreaming &&
+      (checking > 0 || !!emptyStop) &&
+      records.some(page.addedStop);
     if (resumed) {
       writingCycle++;
+      if (emptyStop) watchStop(emptyStop.prompt, emptyStop);
       observation = null;
     }
     if ((wasStreaming && !control) || resumed) {
@@ -607,6 +692,7 @@
   const hidden = () => way.leaving || report();
   const left = () => {
     way.leaving = true;
+    cancelStop();
     writingCycle++;
     observation = null;
   };
@@ -1233,6 +1319,7 @@
     observer.disconnect();
     clearTimeout(timer);
     clearInterval(beating);
+    clearTimeout(stopTimer);
     document.removeEventListener("visibilitychange", hidden);
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
@@ -1247,6 +1334,9 @@
     }
     return {
       pendingPrompt,
+      pendingUnit,
+      fragment,
+      emptyStop,
       lostAtStart,
       answerPrompts,
       byNode,
@@ -1290,4 +1380,9 @@
   // change to writing is seen here, so the beginning is told now; PostPane
   // holds words back by it (#507 review round 4, P1-04).
   if (wasStreaming && conversation) tellStart({ again: true });
+  // The old instance might have seen the stop but not yet completed
+  // its stability check. Start a fresh read even without another mutation.
+  if (kept?.expecting && !wasStreaming && !way.leaving) soon();
+  if (kept?.emptyStop && !wasStreaming)
+    watchStop(kept.emptyStop.prompt, kept.emptyStop);
 })();
