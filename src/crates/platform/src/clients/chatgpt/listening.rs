@@ -22,6 +22,11 @@ impl Listening {
 
     /// Told now, or kept until someone listens.
     pub(crate) fn tell(&self, message: &Value) {
+        // A torn answer from an older extension must not be retained for
+        // the handoff listener, even before the watch list catches up.
+        if message["type"] == "turn" && message["phase"] == "complete" && message["cut"] == true {
+            return;
+        }
         let mut held = self.lock();
         let Some(listener) = held.0.clone() else {
             if held.1.len() == EARLY_MOST {
