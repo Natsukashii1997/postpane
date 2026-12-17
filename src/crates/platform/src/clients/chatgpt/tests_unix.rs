@@ -325,6 +325,11 @@ fn a_send_that_did_not_go_says_whether_send_was_pressed() {
     drop(extension);
     let failed = sending.join().unwrap().unwrap_err();
     assert!(matches!(failed, SendFailed::Unsure(_)), "{failed:?}");
+    assert!(failed.text().contains("回执") || failed.text().contains("receipt"));
+    wait_for(|| {
+        std::fs::read_to_string(folder(&data).join("send-progress.jsonl"))
+            .is_ok_and(|s| s.contains("host-disconnected"))
+    });
 }
 
 /// #488: what a shadow read found is kept for this user alone.
