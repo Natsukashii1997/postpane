@@ -7148,3 +7148,139 @@ test("opening 754: record a second actual click separately, require same request
     );
   }
 });
+
+test("opening 754: cut text before binding is never delivered and matching recovery waits for opened", async () => {
+  for (const mode of ["same", "other", "unreadable", "complete"]) {
+    const seen = Promise.withResolvers();
+    let reads = 0,
+      later;
+    const k = open754({
+      answer: ({ show, tab, listeners }) => {
+        show(P(1));
+        const emit = (fields) =>
+          listeners.message(
+            {
+              type: "turn",
+              conversation: P(1),
+              phase: "complete",
+              promptId: P(2),
+              messageId: M(2),
+              prompt: k.input.text,
+              reply: "partial",
+              ...fields,
+            },
+            { tab },
+          );
+        emit({ phase: "start", reply: undefined });
+        emit({
+          cut: true,
+          ...(mode === "other" && { promptId: P(3) }),
+          ...(mode === "unreadable" && { prompt: null }),
+        });
+        later = () => emit({ reply: "complete" });
+        if (mode === "complete") later();
+        return { ok: true, promptId: P(2) };
+      },
+    });
+    const send = k.chrome.tabs.sendMessage;
+    k.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op === "reread") {
+        reads++;
+        seen.resolve(k.results().length);
+        return {
+          ok: true,
+          loaded: true,
+          told: false,
+          streaming: true,
+          promptId: P(2),
+        };
+      }
+      return send(id, m);
+    };
+    await k.run();
+    const completed = () =>
+      k.posted
+        .filter((m) => m.type === "turn" && m.phase === "complete")
+        .map((m) => m.reply);
+    assert.deepEqual(
+      completed(),
+      mode === "complete" ? ["complete"] : [],
+      mode,
+    );
+    assert.equal(k.results()[0].ok, true);
+    if (mode === "same" || mode === "unreadable")
+      assert.equal(await bounded(seen.promise), 1);
+    if (mode !== "complete") later();
+    assert.deepEqual(completed(), ["complete"]);
+    assert.equal(reads, mode === "same" || mode === "unreadable" ? 1 : 0);
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: an unbound relay cut never becomes a formal reply on another tab", async () => {
+  const k = open754();
+  await k.listeners.port({ type: "watch", conversations: [] });
+  for (const prompt of [null, k.input.text]) {
+    k.listeners.message(
+      {
+        type: "turn",
+        conversation: P(1),
+        promptId: P(2),
+        messageId: M(1),
+        phase: "complete",
+        cut: true,
+        prompt,
+        reply: "partial",
+      },
+      { tab: { id: 11 } },
+    );
+  }
+  assert.equal(k.posted.filter((m) => m.type === "turn").length, 0);
+  assert.equal(k.writes.length, 0);
+});
+
+test("opening 754: the deadline retains only draft risk, never a late success or retry", async () => {
+  for (const delta of [-1, 0, 1]) {
+    const k = open754({
+      answer: ({ clock, msg }) => {
+        clock.now = msg.until + delta;
+        return {
+          ok: false,
+          pressed: false,
+          left: true,
+          reason: "other-conversation",
+          retryTurn: { key: "no" },
+        };
+      },
+    });
+    await k.run();
+    const [r] = k.results();
+    assert.equal(r.left, true);
+    assert.equal(r.ok, false);
+    if (delta >= 0) {
+      assert.equal(r.reason, "timeout");
+      assert.equal(r.pressed, undefined);
+      assert.equal(r.retryTurn, undefined);
+    }
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: a writer can leave a draft even when the response never arrives", async () => {
+  const k = open754({
+    answer: ({ clock, msg, listeners, tab }) => {
+      listeners.message(
+        { type: "sendStage", trace: msg.trace, stage: "writing" },
+        { tab },
+      );
+      clock.now = msg.until;
+      return never();
+    },
+  });
+  await k.run();
+  const [r] = k.results();
+  assert.equal(r.ok, false);
+  assert.equal(r.left, true);
+  assert.notEqual(r.pressed, false);
+  assert.equal(k.writes.length, 1);
+});
