@@ -2769,18 +2769,25 @@ for (const edge of [
   "handover",
   "writing sample",
   "visible conflict",
+  "resume conflict",
+  "resume handover",
 ]) {
   test(
     "receipt 754: a partial redraw cannot steal the pending answer - " + edge,
     async () => {
-      const page = await at("/c/" + OPENED, () => {
-        document.querySelector(
-          '[data-chatgpt-search-unit-key$=":2:user"]',
-        ).dataset.chatgptSearchMessageIds = "q1";
-        document.querySelector(
-          '[data-chatgpt-search-unit-key$=":3:assistant"]',
-        ).dataset.chatgptSearchMessageIds = "a1";
-      });
+      const resume = edge.startsWith("resume");
+      const page = await at(
+        "/c/" + OPENED,
+        (resume) => {
+          document.querySelector(
+            '[data-chatgpt-search-unit-key$=":2:user"]',
+          ).dataset.chatgptSearchMessageIds = resume ? "q0" : "q1";
+          document.querySelector(
+            '[data-chatgpt-search-unit-key$=":3:assistant"]',
+          ).dataset.chatgptSearchMessageIds = "a1";
+        },
+        resume,
+      );
       try {
         const now = Date.now();
         await page.clock.install({ time: new Date(now) });
@@ -2803,7 +2810,18 @@ for (const edge of [
             .filter((m) => m.phase === "start")
             .map((m) => m.promptId);
         assert.deepEqual(await starts(), ["q2"]);
+        if (resume) {
+          await page.evaluate(() => {
+            const slot = document.getElementById("slot");
+            slot.type = "submit";
+            slot.setAttribute("aria-label", "发送");
+          });
+          await page.clock.runFor(300);
+        }
         const partial = await page.evaluate(() => {
+          document.querySelector(
+            '[data-chatgpt-search-unit-key$=":2:user"]',
+          ).dataset.chatgptSearchMessageIds = "q1";
           const main = document.querySelector("main");
           window.question754 = document.getElementById("q754");
           window.question754.remove();
@@ -2828,7 +2846,7 @@ for (const edge of [
             promptId: "q2",
             progress: { id: "a2", chars: 3 },
           });
-        if (edge === "visible conflict") {
+        if (resume || edge === "visible conflict") {
           await page.evaluate(() => {
             document.getElementById("room754").style.height = "0px";
             document.querySelector("main").style.cssText = "";
@@ -2837,7 +2855,15 @@ for (const edge of [
             await page.evaluate(() => window.PostPanePage.behind(document)),
             false,
           );
-          assert.equal((await check()).ok, false);
+          if (resume) {
+            await page.evaluate(() => {
+              const slot = document.getElementById("slot");
+              slot.type = "button";
+              slot.setAttribute("aria-label", "停止");
+            });
+            if (edge === "resume handover")
+              await page.addScriptTag({ path: scripts[1] });
+          } else assert.equal((await check()).ok, false);
           await page.clock.runFor(400);
         } else if (edge === "writing sample") await page.clock.runFor(400);
         else {
@@ -2881,7 +2907,7 @@ for (const edge of [
   );
 }
 
-for (const edge of ["early button", 600, 2600, "handover"]) {
+for (const edge of ["early button", "fast handover", 600, 2600, "handover"]) {
   test(
     "receipt 754: the next answer after an empty stop - " + edge,
     async () => {
@@ -2917,12 +2943,13 @@ for (const edge of ["early button", 600, 2600, "handover"]) {
         await tick(400);
         assert.deepEqual(await prompts("start"), ["q1"]);
         await page.evaluate(() => window.toggle754(false));
-        const writing = edge === "early button";
+        const fast = edge === "fast handover";
+        const writing = edge === "early button" || fast;
         if (writing) {
           // The next stop control is visible before its prompt.
-          await tick(2300);
+          await tick(fast ? 300 : 2300);
           await page.evaluate(() => window.toggle754(true));
-          await tick(500);
+          await tick(fast ? 100 : 500);
         } else {
           const at = edge === "handover" ? 600 : edge;
           await tick(at - 100);
@@ -2949,8 +2976,9 @@ for (const edge of ["early button", 600, 2600, "handover"]) {
         const stops = await prompts("stopped");
         await page.evaluate((text) => window.add754(2, text), tagged754);
         if (writing) {
-          await tick(400);
+          await tick(fast ? 50 : 400);
           await page.evaluate(() => window.toggle754(false));
+          if (fast) await page.addScriptTag({ path: scripts[1] });
         }
         await tick(3500);
         const natural = received754(await turns(page));
@@ -3024,6 +3052,9 @@ for (const view of [
   "handover",
   "id lost",
   "id changed",
+  "detached",
+  "detached handover",
+  "detached old prompt",
 ]) {
   test("receipt 754: a partial view cannot erase a cut - " + view, async () => {
     const page = await redraw754(false);
@@ -3045,28 +3076,39 @@ for (const view of [
           (m) => m.phase === "start" && m.promptId === "q2",
         ),
       );
-      if (view === "handover") await page.addScriptTag({ path: scripts[1] });
-      const behind = view !== "other prompt";
-      const partial = await page.evaluate((behind) => {
-        const main = document.querySelector("main");
-        window.current754 = document.getElementById("q754");
-        if (behind) {
-          main.style.cssText = "height:200px;overflow-y:auto";
-          main.insertAdjacentHTML(
-            "beforeend",
-            '<div id="room754" style="height:3000px"></div>',
-          );
-        } else window.current754.remove();
-        window.dispatchEvent(new Event("offline"));
-        window.toggle754(false);
-        const p = window.PostPanePage;
-        return [
-          p.behind(document),
-          p.lastPromptId(document),
-          p.lastReply(document).messageId,
-        ];
-      }, behind);
-      assert.deepEqual(partial, [behind, behind ? "q2" : "q1", "a2"]);
+      if (view.endsWith("handover"))
+        await page.addScriptTag({ path: scripts[1] });
+      const behind = view !== "other prompt" && view !== "detached old prompt";
+      const detached = view.startsWith("detached");
+      const partial = await page.evaluate(
+        ({ behind, detached }) => {
+          const main = document.querySelector("main");
+          window.current754 = document.getElementById("q754");
+          if (behind) {
+            main.style.cssText = "height:200px;overflow-y:auto";
+            main.insertAdjacentHTML(
+              "beforeend",
+              '<div id="room754" style="height:3000px"></div>',
+            );
+          } else window.current754.remove();
+          window.answer754 = document.getElementById("a754");
+          if (detached) window.answer754.remove();
+          window.dispatchEvent(new Event("offline"));
+          window.toggle754(false);
+          const p = window.PostPanePage;
+          return [
+            p.behind(document),
+            p.lastPromptId(document),
+            p.lastReply(document).messageId,
+          ];
+        },
+        { behind, detached },
+      );
+      assert.deepEqual(partial, [
+        behind,
+        behind ? "q2" : "q1",
+        detached ? "a1" : "a2",
+      ]);
       await page.clock.runFor(200);
       await page.evaluate(() => {
         window.dispatchEvent(new Event("online"));
@@ -3078,7 +3120,8 @@ for (const view of [
       await page.evaluate((id) => {
         document.querySelector("main").style.cssText = "";
         document.getElementById("room754")?.remove();
-        const answer = document.getElementById("a754");
+        const answer = window.answer754;
+        if (!answer.isConnected) document.querySelector("main").append(answer);
         if (!window.current754.isConnected) answer.before(window.current754);
         if (id) answer.dataset.chatgptSearchMessageIds = id;
         else delete answer.dataset.chatgptSearchMessageIds;
@@ -3107,16 +3150,17 @@ for (const view of [
 }
 
 for (const first of ["node", "key"]) {
-  for (const inject of [false, true]) {
+  for (const mode of ["usual", "handover", "prompt missing", "one batch"]) {
     test(
       "receipt 754: keep old ownership across two redraws - " +
         first +
-        (inject ? " handover" : ""),
+        " " +
+        mode,
       async () => {
         const page = await redraw754(true);
         try {
           await page.evaluate(
-            ({ text, first }) => {
+            ({ text, first, mode }) => {
               window.question754.dataset.chatgptSearchMessageIds = "q2";
               window.question754.querySelector(
                 "[data-user-message-bubble]",
@@ -3130,15 +3174,24 @@ for (const first of ["node", "key"]) {
                 '[data-chatgpt-search-message-ids="a1"]',
               ).dataset.chatgptSearchMessageIds;
               window.change754(first);
+              if (mode === "prompt missing")
+                delete window.question754.dataset.chatgptSearchMessageIds;
+              if (mode === "one batch") {
+                window.change754(first === "node" ? "key" : "node");
+                window.toggle754(false);
+              }
             },
-            { text: tagged754, first },
+            { text: tagged754, first, mode },
           );
           await page.clock.runFor(400);
-          if (inject) await page.addScriptTag({ path: scripts[1] });
-          await page.evaluate((first) => {
-            window.change754(first === "node" ? "key" : "node");
-            window.toggle754(false);
-          }, first);
+          if (mode === "handover")
+            await page.addScriptTag({ path: scripts[1] });
+          if (mode !== "one batch")
+            await page.evaluate((first) => {
+              window.question754.dataset.chatgptSearchMessageIds = "q2";
+              window.change754(first === "node" ? "key" : "node");
+              window.toggle754(false);
+            }, first);
           await page.clock.runFor(1100);
           await page.clock.resume();
           assert.deepEqual(
