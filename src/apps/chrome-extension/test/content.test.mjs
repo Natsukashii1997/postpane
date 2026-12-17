@@ -1995,3 +1995,61 @@ for (const change of ["label", "removed", "new prompt", "resumed"]) {
     },
   );
 }
+
+test("send 754: only the completed attempt can be read back, without consuming its retry", async () => {
+  const page = await at("/", () => {
+    document.querySelector("main").replaceChildren();
+    window.box754 = document.querySelector(".ProseMirror");
+    window.box754.remove();
+  });
+  const read = (trace) =>
+    page.evaluate((trace) => {
+      let value;
+      window.listener(
+        { op: "submitStatus", trace },
+        {},
+        (result) => (value = result),
+      );
+      return value;
+    }, trace);
+  const attempt = {
+    op: "submit",
+    text: "not public",
+    until: Date.now() + 15000,
+    conversation: null,
+    target: "https://chatgpt.com/",
+    retrySince: Date.now(),
+    trace: "step1",
+  };
+  await page.evaluate((attempt) => {
+    window.try754 = new Promise((resolve) =>
+      window.listener(attempt, {}, resolve),
+    );
+  }, attempt);
+  assert.equal(await read("step1"), null);
+  await page.evaluate(() => {
+    const box = window.box754;
+    box.addEventListener("focus", () => box.replaceWith(box.cloneNode(true)), {
+      once: true,
+    });
+    document.querySelector("form").prepend(box);
+  });
+  const first = await page.evaluate(() => window.try754);
+  assert.ok(first.retryTurn?.key);
+  assert.equal(await read("not ours"), null);
+  assert.deepEqual(await read("step1"), first);
+  assert.deepEqual(await read("step1"), first);
+  assert.ok(!JSON.stringify(first).includes(attempt.text));
+  const retry = await command(page, {
+    ...attempt,
+    retryTurn: first.retryTurn,
+    trace: "step2",
+    until: 0,
+  });
+  assert.equal(retry.reason, "timeout");
+  assert.equal(await read("step1"), null);
+  assert.deepEqual(await read("step2"), retry);
+  for (const path of scripts) await page.addScriptTag({ path });
+  assert.equal(await read("step2"), null);
+  await page.close();
+});
