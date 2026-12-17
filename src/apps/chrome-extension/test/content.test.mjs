@@ -3478,11 +3478,17 @@ for (const edge of ["verify", "reread", "stop", "history", "history reused"]) {
         await page.evaluate((history) => {
           const main = document.querySelector("main");
           main.style.cssText = "";
-          main.replaceChildren(...window.recent754);
+          // Remove the transient history. Leaving it in the first
+          // slot would put q2's key before q1 in conversation order.
+          main.replaceChildren(...window.recent754.slice(history ? 1 : 0));
           if (history)
             document.querySelector("#a754 p").textContent = "part done";
           window.toggle754(false);
         }, history);
+        assert.equal(
+          await page.evaluate(() => window.PostPanePage.lastPromptId(document)),
+          "q2",
+        );
         await page.clock.runFor(600);
         await page.clock.resume();
         const natural = received754(await turns(page));

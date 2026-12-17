@@ -169,18 +169,25 @@
   // missing. Several replacements can share one mutation batch, before
   // the next stream sample. Never read words or infer a prompt here.
   function redraws(records, visit) {
-    function inspect(node, before) {
-      if (!node.matches(SEL.assistant) || node.getAttribute(IDS)?.trim())
-        return;
-      if (before?.endsWith(":assistant")) visit({ node, unit: before });
-      visit(sourceOf(node));
+    function inspect(node, record) {
+      if (!node.matches(SEL.assistant)) return;
+      const source = sourceOf(node);
+      const last = (ids) => ids?.trim().split(/\s+/).at(-1);
+      // Preserve known ids before they disappear, even if the new
+      // element and key arrived before the observer could sample them.
+      if (record?.attributeName === IDS && record.oldValue)
+        visit({ ...source, messageId: last(record.oldValue) });
+      const messageId = last(node.getAttribute(IDS));
+      if (
+        record?.attributeName === UNIT &&
+        record.oldValue?.endsWith(":assistant")
+      )
+        visit({ node, unit: record.oldValue, messageId });
+      visit({ ...source, messageId });
     }
     for (const record of records) {
       if (record.attributeName === UNIT || record.attributeName === IDS)
-        inspect(
-          record.target,
-          record.attributeName === UNIT ? record.oldValue : null,
-        );
+        inspect(record.target, record);
       if (record.type !== "childList") continue;
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue;
