@@ -2388,30 +2388,45 @@ test("receipt 754: a confirmed empty stop releases only that prompt for the next
   await page.close();
 });
 
-for (const handover of [false, true]) {
+for (const scenario of [
+  "unchanged",
+  "handover",
+  "empty until reconnect",
+  "id on finish",
+]) {
   test(
     "receipt 754: a brief resume cannot clear a cut answer without new words - " +
-      handover,
+      scenario,
     async () => {
       const page = await at("/c/" + OPENED);
-      await page.evaluate((text) => {
-        document
-          .querySelector("main")
-          .insertAdjacentHTML(
-            "beforeend",
-            '<div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q1"><div data-user-message-bubble></div></div>' +
-              '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a1"><p data-d-component="text">part</p></div>',
+      await page.evaluate(
+        ({ text, scenario }) => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q1"><div data-user-message-bubble></div></div>' +
+                '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a1"><p data-d-component="text">part</p></div>',
+            );
+          document.querySelector(
+            '[data-chatgpt-search-message-ids="q1"] div',
+          ).textContent = text;
+          window.answer754 = document.querySelector(
+            '[data-chatgpt-search-message-ids="a1"]',
           );
-        document.querySelector(
-          '[data-chatgpt-search-message-ids="q1"] div',
-        ).textContent = text;
-        window.toggle754 = (writing) => {
-          const slot = document.getElementById("slot");
-          slot.type = writing ? "button" : "submit";
-          slot.setAttribute("aria-label", writing ? "停止" : "发送");
-        };
-        window.toggle754(true);
-      }, tagged754);
+          if (scenario === "empty until reconnect")
+            window.answer754.firstChild.textContent = "";
+          if (scenario === "id on finish")
+            window.answer754.removeAttribute("data-chatgpt-search-message-ids");
+          window.toggle754 = (writing) => {
+            const slot = document.getElementById("slot");
+            slot.type = writing ? "button" : "submit";
+            slot.setAttribute("aria-label", writing ? "停止" : "发送");
+          };
+          window.toggle754(true);
+        },
+        { text: tagged754, scenario },
+      );
       const started = (ms) =>
         ms.some((m) => m.phase === "start" && m.promptId === "q1");
       assert.ok(started(await turnsWhen(page, started, 3000)));
@@ -2421,12 +2436,17 @@ for (const handover of [false, true]) {
       });
       await page.waitForTimeout(200);
       await page.evaluate(() => {
+        window.answer754.firstChild.textContent = "part";
         window.dispatchEvent(new Event("online"));
         window.toggle754(true);
       });
-      if (handover) await page.addScriptTag({ path: scripts[1] });
+      if (scenario === "handover")
+        await page.addScriptTag({ path: scripts[1] });
       await page.waitForTimeout(50);
-      await page.evaluate(() => window.toggle754(false));
+      await page.evaluate(() => {
+        window.answer754.dataset.chatgptSearchMessageIds = "a1";
+        window.toggle754(false);
+      });
       const natural = received754(await turnsWhen(page, incoming754, 3000));
       const verified = await verify754(page);
       const read = await reread(page);
