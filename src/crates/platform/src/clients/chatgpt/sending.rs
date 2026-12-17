@@ -14,12 +14,53 @@ pub(super) enum Unasked {
     /// No answer: none in time, or the extension went away meanwhile.
     Silent(String),
 }
+impl super::State {
+    pub(super) fn finished(
+        &mut self,
+        id: &str,
+        reply: Result<Value, std::sync::mpsc::RecvTimeoutError>,
+    ) -> Result<Value, Unasked> {
+        use std::sync::mpsc::RecvTimeoutError;
+        self.pending.remove(id);
+        match reply {
+            Ok(reply) if reply["ok"] == true => Ok(reply),
+            Ok(reply) => Err(Unasked::Refused(reply)),
+            Err(RecvTimeoutError::Timeout) => {
+                self.progress.host(id, "host-timeout", super::now_ms());
+                Err(Unasked::Silent(refused("timeout")))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.progress.host(id, "host-disconnected", super::now_ms());
+                Err(Unasked::Silent(l10n::text(
+                    "等待回执时 ChatGPT 插件断开连接。若正在发送，请先核对 ChatGPT 页面，未查清前不要重发。",
+                    "The ChatGPT extension disconnected while waiting for a receipt. If sending, please check ChatGPT before considering a retry.",
+                )))
+            }
+        }
+    }
+}
+
 impl From<Unasked> for String {
     fn from(unasked: Unasked) -> String {
         match unasked {
             Unasked::Unposted(text) | Unasked::Silent(text) => text,
             Unasked::Refused(reply) => {
-                let text = refused(reply["reason"].as_str().unwrap_or("send-failed"));
+                let reason = reply["reason"].as_str().unwrap_or("send-failed");
+                // A stale or missing pressed flag cannot promise that the
+                // words never left the page, even if the reason suggests it.
+                let known_unsent = matches!(
+                    reason,
+                    "page-unavailable"
+                        | "other-conversation"
+                        | "draft"
+                        | "composer-mismatch"
+                        | "no-composer"
+                );
+                let text = if known_unsent && reply["pressed"] != false {
+                    refused("send-failed")
+                } else {
+                    refused(reason)
+                };
                 // Words the page put in the box and could not take out again
                 // (#507 review P2-03): said, so they are not sent by hand.
                 if reply["left"] == true {

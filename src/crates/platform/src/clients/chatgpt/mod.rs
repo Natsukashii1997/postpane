@@ -21,6 +21,7 @@ pub(crate) use commands::focus;
 pub mod files;
 mod manifest;
 mod presence;
+mod progress;
 mod self_check;
 mod sending;
 pub mod shadow;
@@ -152,6 +153,9 @@ struct Connection {
 struct State {
     connection: Option<Connection>,
     presence: presence::Presence,
+    // Diagnostics only. A progress frame cannot resolve a pending request
+    // or an opening, including when it describes a click or recovery.
+    progress: progress::Progress,
     next: u64,
     hello: Value,
     last_seen: Option<i64>,
@@ -228,6 +232,7 @@ impl Shared {
         }
         state.last_seen = Some(now_ms());
         match message["type"].as_str() {
+            Some("sendProgress") => state.progress.stage(&message),
             Some("hello") => state.hello = version::hello(&message),
             Some("tabs") => state.tabs = message["conversations"].clone(),
             Some("turn") if message["phase"] == "start" => {
@@ -328,15 +333,10 @@ impl Shared {
                 state.pending.remove(&id);
                 return Err(Unasked::Unposted(not_connected()));
             }
+            state.progress.posted(&self.data, &id, &message);
         }
         let reply = receiver.recv_timeout(timeout);
-        self.lock().pending.remove(&id);
-        match reply {
-            Ok(reply) if reply["ok"] == true => Ok(reply),
-            Ok(reply) => Err(Unasked::Refused(reply)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(Unasked::Silent(refused("timeout"))),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Unasked::Silent(not_connected())),
-        }
+        self.lock().finished(&id, reply)
     }
     fn status(&self) -> Value {
         let state = self.lock();
