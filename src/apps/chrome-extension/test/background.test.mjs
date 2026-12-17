@@ -7103,3 +7103,48 @@ test("opening 754: fifth proof after 90 seconds still reaches the waiting host",
   assert.equal(k.clock.now - 500000, 91000);
   assert.ok(k.clock.now - 500000 < limit);
 });
+
+test("opening 754: record a second actual click separately, require same request for visible copies", async () => {
+  for (const copies of [1, 2, null]) {
+    const k = open754({
+      answer: ({ listeners, msg, tab, show }) => {
+        const clicked = () =>
+          listeners.message(
+            { type: "sendStage", trace: msg.trace, stage: "clicked" },
+            { tab },
+          );
+        clicked();
+        if (copies === 2) clicked();
+        show(P(1));
+        return { ok: true, promptId: P(2) };
+      },
+    });
+    await k.run();
+    k.clock.now += 2000;
+    k.listeners.message(
+      {
+        type: "turn",
+        phase: "complete",
+        conversation: P(1),
+        promptId: P(2),
+        messageId: M(2),
+        reply: "reply",
+        webWritingAt: 500100,
+        webDoneAt: 500200,
+        prompt: copies ? k.input.text : "【驿窗送审 other】",
+        webCopies: copies ?? 1,
+      },
+      { tab: { id: 99 } },
+    );
+    const stages = k.trace().map((m) => m.phase);
+    assert.equal(stages.filter((s) => s === "clicked").length, 1);
+    assert.equal(stages.includes("extra-click"), copies === 2);
+    assert.equal(stages.includes("web-single"), copies === 1);
+    assert.equal(stages.includes("web-duplicate"), copies === 2);
+    assert.deepEqual(
+      k.results().map((r) => r.ok),
+      [true],
+      "diagnostics grant or revoke no receipts",
+    );
+  }
+});

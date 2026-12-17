@@ -1888,6 +1888,7 @@ for (const expire of ["writing", "clicking", "never"]) {
       }));
       const expected =
         expire === "writing" ? ["writing"] : ["writing", "clicking"];
+      if (expire === "never") expected.push("clicked");
       assert.deepEqual(
         state.stages,
         expected.map((stage) => ({ type: "sendStage", trace: "t754", stage })),
@@ -1911,6 +1912,7 @@ for (const expire of ["writing", "clicking", "never"]) {
 for (const change of [
   "label",
   "removed",
+  "second copy",
   "new prompt",
   "resumed",
   "brief resume",
@@ -1927,7 +1929,7 @@ for (const change of [
           .querySelector("main")
           .insertAdjacentHTML(
             "beforeend",
-            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q754"><div data-user-message-bubble>pending</div></div>' +
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q754"><div data-user-message-bubble>【驿窗送审 test~0】pending</div></div>' +
               '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a754"><p data-d-component="text">complete</p></div>',
           );
       });
@@ -1946,6 +1948,14 @@ for (const change of [
           window.setTimeout = (run, ms, ...rest) =>
             later(run, ms === 400 ? 30000 : ms, ...rest);
         const slot = document.getElementById("slot");
+        if (change === "second copy") {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "afterbegin",
+              '<div data-chatgpt-search-unit-key="x:0:user" data-chatgpt-search-message-ids="older"><div data-user-message-bubble>【驿窗送审 test~0】pending</div></div>',
+            );
+        }
         const chunk = Date.now();
         document.querySelector(
           '[data-chatgpt-search-message-ids="a754"] p',
@@ -2031,6 +2041,7 @@ for (const change of [
         const [reply] = done;
         assert.equal(reply.reply, "complete!");
         assert.equal(reply.promptId, "q754");
+        assert.equal(reply.webCopies, change === "second copy" ? 2 : 1);
         assert.ok(reply.webWritingAt >= start.at);
         assert.ok(reply.webWritingAt >= edge.chunk);
         assert.ok(reply.webWritingAt <= reply.webDoneAt);
