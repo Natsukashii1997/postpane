@@ -66,8 +66,12 @@
   // not any other page with no conversation. Projects may refresh their
   // human-readable slug, but retain their full 32-hex id.
   function openingTarget(href) {
-    if (!URL.canParse(href)) return null;
-    const url = new URL(href);
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
     if (url.origin !== "https://chatgpt.com") return null;
     if (url.pathname === "/") return "/";
     const project = /^\/g\/([\w%-]+)\/project\/?$/.exec(url.pathname)?.[1];

@@ -529,16 +529,22 @@
         reply({ ok: false, reason: "other-conversation", pressed: false });
         return false;
       }
-      // Receipt phase only. Require one tagged prompt, newest and whole,
-      // in this same conversation. Do not focus, edit or click.
-      if ("verify" in command) {
-        const text = command.verify;
-        const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(text)?.[1];
+      // A delayed write can arrive after the same request is visible.
+      // Even a partial or older occurrence permits only a receipt check.
+      const checking = "verify" in command;
+      const words = checking ? command.verify : command.text;
+      const request = /^【驿窗送审 ([^】\n]+)】(?:\n|$)/.exec(words)?.[1];
+      const matches =
+        (checking || traced) &&
+        request &&
+        page.marked(document, request).marked;
+      if (checking || matches?.length) {
         const id = page.lastPromptId(document);
-        const matches = request && page.marked(document, request).marked;
         const found =
           bound &&
           command.conversation &&
+          !stopped &&
+          !way.leaving &&
           !stale &&
           !page.cutOff(document) &&
           !page.broke(document) &&
@@ -550,7 +556,7 @@
           ((page.streaming(document) && writingFor() === id) ||
             (page.answered(document) &&
               !!page.lastReply(document)?.markdown.trim())) &&
-          page.matchesPrompt(document, text);
+          page.matchesPrompt(document, words);
         reply(
           found
             ? { ok: true, promptId: id }
