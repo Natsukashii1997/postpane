@@ -2467,6 +2467,7 @@ test("send 754: replacing the content script while waiting retires the old sende
       globalThis.pending754 = chrome.tabs.sendMessage(tabId, {
         op: "submit",
         text: "expired",
+        trace: "attempt754",
         conversation: id,
         until: Date.now() + 15000,
       });

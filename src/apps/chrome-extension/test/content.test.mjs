@@ -1908,7 +1908,13 @@ for (const expire of ["writing", "clicking", "never"]) {
 
 // Freeze only the ordinary 400ms sampling timer after a real start. The stop
 // mutation must initiate its own 600ms stability check, never bypass it.
-for (const change of ["label", "removed", "new prompt", "resumed"]) {
+for (const change of [
+  "label",
+  "removed",
+  "new prompt",
+  "resumed",
+  "brief resume",
+]) {
   test(
     "timing 754: bounded stop detection and same-turn evidence - " + change,
     async () => {
@@ -1953,13 +1959,13 @@ for (const change of ["label", "removed", "new prompt", "resumed"]) {
         return { before, after: Date.now() };
       }, change);
       assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
-      if (change === "resumed") {
+      if (change === "resumed" || change === "brief resume") {
         await page.evaluate(() => {
           const slot = document.getElementById("slot");
           slot.type = "button";
           slot.setAttribute("aria-label", "停止");
         });
-        await page.waitForTimeout(900);
+        await page.waitForTimeout(change === "resumed" ? 900 : 50);
         assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
         await page.evaluate(() => {
           const slot = document.getElementById("slot");
@@ -1985,8 +1991,10 @@ for (const change of ["label", "removed", "new prompt", "resumed"]) {
         assert.ok(reply.webWritingAt >= start.at);
         assert.ok(reply.webWritingAt <= reply.webDoneAt);
         assert.ok(reply.at >= reply.webDoneAt + 590);
-        if (change === "resumed") assert.ok(reply.webDoneAt > edge.after);
-        else
+        if (change === "resumed" || change === "brief resume") {
+          assert.ok(reply.webWritingAt >= edge.after);
+          assert.ok(reply.webDoneAt > edge.after);
+        } else
           assert.ok(
             reply.webDoneAt >= edge.before && reply.webDoneAt <= edge.after,
           );
