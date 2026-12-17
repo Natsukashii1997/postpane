@@ -198,7 +198,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let post = json!({"type":"open"});
         for index in 0..=RECENT {
-            progress.posted(temp.path(), &index.to_string(), &post);
+            progress.posted(&temp.path().join("data"), &index.to_string(), &post);
         }
         assert_eq!(progress.recent.len(), RECENT);
         assert!(progress.find("0", now_ms()).is_none());
