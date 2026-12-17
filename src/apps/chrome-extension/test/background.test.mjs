@@ -3089,13 +3089,13 @@ test("what a page read says is trusted only of a page data.js went into as it lo
     "doc-3": "conflict",
   });
   kit.complete(2, SHADOWED);
-  await settle();
+  await kit.readsDone();
   kit.complete(3, OTHER);
-  await settle();
+  await kit.readsDone();
   // The page in tab 2 loads again: data.js goes in as it loads.
   kit.docs[2] = "doc-2-again";
   kit.complete(2, SHADOWED, { promptId: P(2) });
-  await settle();
+  await kit.readsDone();
   assert.deepEqual(
     kit
       .shadows()
@@ -3113,11 +3113,11 @@ test("what a page read says is trusted only of a page data.js went into as it lo
   });
   await again.watch(true);
   again.complete(2, SHADOWED, { promptId: P(5) });
-  await settle();
+  await again.readsDone();
   assert.equal(again.shadows()[0].trusted, true);
   again.docs[2] = "doc-2";
   again.complete(2, SHADOWED, { promptId: P(6) });
-  await settle();
+  await again.readsDone();
   assert.equal(again.shadows()[1].trusted, false);
 });
 
@@ -3347,7 +3347,7 @@ test("a page is trusted only on evidence: mark.js's mark in that very document",
   });
   await again.watch(true);
   again.complete(2, SHADOWED, { promptId: P(1) });
-  await settle();
+  await again.readsDone();
   // Asked of that very document, in the extension's own world.
   assert.deepEqual(
     again.called.filter(([, name]) => name === "loadedWithData").at(-1),
@@ -3356,11 +3356,11 @@ test("a page is trusted only on evidence: mark.js's mark in that very document",
   // A page loaded since data.js was registered: marked, trusted.
   again.docs[2] = "doc-2-new";
   again.complete(2, SHADOWED, { promptId: P(2) });
-  await settle();
+  await again.readsDone();
   // No document named: not trusted.
   again.faults.noDocumentId = true;
   again.complete(2, SHADOWED, { promptId: P(3) });
-  await settle();
+  await again.readsDone();
   assert.deepEqual(
     again.shadows().map((told) => told.trusted),
     [false, true, false],
