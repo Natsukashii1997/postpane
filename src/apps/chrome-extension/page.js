@@ -743,14 +743,16 @@
       : null;
   }
 
-  async function waitFor(check, ms, doc = document) {
+  async function waitFor(check, ms, doc = document, signal) {
     const until = Date.now() + ms;
     const first = check();
     if (first) return first;
     if (ms <= 0) return null;
     return new Promise((resolve, reject) => {
       let timer;
+      const cancel = () => finish(null);
       const finish = (value, error) => {
+        signal?.removeEventListener("abort", cancel);
         observer.disconnect();
         clearTimeout(timer);
         if (error) reject(error);
@@ -778,6 +780,8 @@
         else finish(null);
       };
       timer = setTimeout(expire, ms);
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 
@@ -822,7 +826,14 @@
   /** Pastes `text` at the end of the box a piece at a time; paste keeps its
    * paragraphs. Whether each piece went in whole: the box grew by all of its
    * characters, spaces aside (the page takes a paste as typed, #429). */
-  async function paste(doc, box, text, wait = waitFor, timely = () => {}) {
+  async function paste(
+    doc,
+    box,
+    text,
+    wait = waitFor,
+    timely = () => {},
+    put = {},
+  ) {
     let written = "";
     for (const piece of pieces(text)) {
       timely();
@@ -844,9 +855,12 @@
       const selection = doc.getSelection();
       timely();
       selection.selectAllChildren(box);
+      timely();
       selection.collapseToEnd();
       timely();
       box.dispatchEvent(event);
+      put.box = box;
+      put.written = (put.written ?? "") + piece;
       if (
         !(await wait(
           () => bare(box.textContent).length >= written.length,
@@ -967,10 +981,10 @@
    * the conversation the words are for, the try ends the same way once it
    * does not (#507 review P1-03): the page may be moved to another
    * conversation while the words go in, and they are not sent into that
-   * one. What these put in the box by then is taken out again (`takeBack`,
-   * review P2-03), so the person does not send it there by hand; `left`
-   * when words stay in it that are not known to be these. Out of time in
-   * the conversation they are for, the box stays as it is. `own`: the words
+   * one. While still in time, only words proven to be ours in that very
+   * editor may be taken back (`takeBack`, #754). On a moved page, `left`
+   * reports a possible residue. Past the cutoff even cleanup is read-only.
+   * `own`: the words
    * PostPane put in here before, which may be emptied out; any others in the
    * box are Changhao's, and then nothing is put in (#669). `prints`: the
    * words open a conversation, from a new chat's page, where the words of
@@ -986,9 +1000,9 @@
     untouched = () => true,
     turn,
     stage = () => {},
+    signal,
   ) {
-    // Whether anything of `text` was put in the box.
-    const put = { begun: false, stage };
+    const put = { stage, area: area(doc) };
     const timely = () => {
       if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
@@ -1002,6 +1016,7 @@
         check,
         Math.max(0, Math.min(ms, until - Date.now())),
         doc,
+        signal,
       );
       timely();
       return got;
@@ -1012,12 +1027,17 @@
     } catch (error) {
       // The person may already have sent it. Do not undo their edit or
       // claim that no send occurred, even if our own click never ran.
-      if (error === INTERRUPTED) return { ok: false, reason: "busy" };
-      if (error !== LATE && error !== ELSEWHERE) throw error;
-      // Out of time, the page may show another conversation as well.
-      const left = put.begun && !shows() && takeBack(doc, text);
+      if (![INTERRUPTED, LATE, ELSEWHERE].includes(error)) throw error;
+      const moved = put.box && !shows();
+      const left =
+        moved &&
+        (error === ELSEWHERE
+          ? takeBack(doc, put, untouched, until)
+          : !!bare(doc.querySelector(SEL.composer)?.textContent ?? ""));
       const reason = error === LATE ? "timeout" : "other-conversation";
-      return { ...unsent(reason), ...(left && { left }) };
+      const result =
+        error === INTERRUPTED ? { ok: false, reason: "busy" } : unsent(reason);
+      return { ...result, ...(left && { left }) };
     }
   }
 
@@ -1026,17 +1046,52 @@
    * went (the host's `handoff/sending/book_unsure.rs`, `TAG_OPEN`). */
   const OWN = "【驿窗送审 ";
 
-  /** Empties the composer of words `submit` put in it for a conversation
-   * the page no longer shows (#507 review P2-03): only when all it holds is
-   * `text`, as `holdsOwn` tells, and it names its request. Anything else
-   * stays. Whether words stay. */
-  function takeBack(doc, text) {
-    const box = doc.querySelector(SEL.composer);
-    const held = box ? bare(box.textContent) : "";
-    if (!held) return false;
-    if (!named(text) || !holdsOwn(doc, text)) return true;
-    box.focus();
-    doc.execCommand("selectAll", false);
+  // A different project, including a move between home and a project,
+  // must never authorize a cleanup, even if the editor node was reused.
+  const area = (doc) =>
+    doc.location.origin +
+    doc.location.pathname.replace(/\/c\/[0-9a-f-]+\/?$/i, "");
+
+  // The exact submitted piece(s), preserving spaces and blank lines. A
+  // native insertText may draw the next lines as unstyled divs.
+  function putExactly(box, written) {
+    const plain = homeText(box);
+    if (plain !== null) return plain === written;
+    return (
+      [...box.querySelectorAll("*")].every(
+        (n) =>
+          (n.tagName === "DIV" || n.tagName === "BR") && !n.attributes.length,
+      ) && box.innerText === written + (written.endsWith("\n") ? "\n" : "")
+    );
+  }
+
+  function takeBack(doc, { box, written, area: original }, untouched, until) {
+    if (!bare(doc.querySelector(SEL.composer)?.textContent ?? "")) return false;
+    const ours = () =>
+      Date.now() < until &&
+      untouched() &&
+      doc.defaultView.document === doc &&
+      area(doc) === original &&
+      box.isConnected &&
+      doc.querySelectorAll(SEL.composer).length === 1 &&
+      doc.querySelector(SEL.composer) === box &&
+      !doc.querySelector(SEL.files) &&
+      !streaming(doc) &&
+      named(written) &&
+      putExactly(box, written) &&
+      Date.now() < until;
+    if (!ours()) return true;
+    box.focus({ preventScroll: true });
+    const selection = doc.getSelection();
+    if (!selection || doc.activeElement !== box || !ours()) return true;
+    selection.selectAllChildren(box);
+    if (
+      doc.activeElement !== box ||
+      !box.contains(selection.anchorNode) ||
+      !box.contains(selection.focusNode) ||
+      !ours()
+    )
+      return true;
     doc.execCommand("delete", false);
     return !!bare(box.textContent);
   }
@@ -1129,8 +1184,7 @@
     };
     if (!held) put.stage("writing");
     timely();
-    put.begun = true;
-    const pasted = await paste(doc, box, text, wait, timely);
+    const pasted = await paste(doc, box, text, wait, timely, put);
     const afterPaste = changed();
     if (afterPaste) return afterPaste;
     let button = pasted
@@ -1158,6 +1212,7 @@
         return { ok: false, reason: "busy" };
       timely();
       doc.execCommand("insertText", false, text);
+      put.written = text;
       button = await wait(() => sendReady(doc), 5000);
     }
     if (!button) return unsent("send-failed");

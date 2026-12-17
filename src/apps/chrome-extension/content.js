@@ -489,6 +489,7 @@
   // One read-only receipt per script. Losing the response channel does
   // not authorize another submission. Never cache exception text or words.
   let lastAttempt = null;
+  let writing = null;
   function onCommand(command, _sender, reply) {
     if (command.op === "submitStatus") {
       reply(
@@ -510,7 +511,6 @@
           respond(result);
         };
       }
-      globalThis.PostPaneHome?.abort();
       // Words for a conversation go into no other (#507 review P1-03): the
       // tab may show another since it was asked whether it is there. Looked
       // to here, and by page.js before each thing it does to the box. A
@@ -557,6 +557,17 @@
             (page.answered(document) &&
               !!page.lastReply(document)?.markdown.trim())) &&
           page.matchesPrompt(document, words);
+        // An independent receipt can win while the first command still
+        // waits for an editor. Retire only that write, even if its prompt
+        // is later scrolled out of the DOM. Never cancel another command.
+        if (
+          found &&
+          checking &&
+          command.cancelTrace &&
+          writing?.trace === command.cancelTrace &&
+          writing.request === request
+        )
+          writing.controller.abort();
         reply(
           found
             ? { ok: true, promptId: id }
@@ -564,7 +575,10 @@
         );
         return false;
       }
-      if (traced && !Number.isSafeInteger(command.until)) {
+      if (
+        traced &&
+        (!Number.isSafeInteger(command.until) || Date.now() >= command.until)
+      ) {
         reply({ ok: false, reason: "timeout", pressed: false });
         return false;
       }
@@ -573,8 +587,13 @@
       };
       // Keep this guard across awaits, reinjection and the gap between tries.
       const action = way.action;
+      const controller = new AbortController();
       const untouched = () =>
-        (!traced || !stopped) &&
+        (!traced ||
+          (!stopped &&
+            !controller.signal.aborted &&
+            // A delayed prompt body can arrive without a change of turn id.
+            (!request || !page.marked(document, request).marked.length))) &&
         way.listening &&
         !way.leaving &&
         way.action === action &&
@@ -607,6 +626,8 @@
       }
       if (!retry) previous?.close();
       const turn = retry ? previous : page.watchTurn(document, shows);
+      globalThis.PostPaneHome?.abort();
+      writing = { trace: command.trace, request, controller };
       way.draft = false;
       way.submitAction = action;
       way.going++;
@@ -626,9 +647,11 @@
           untouched,
           turn,
           reportStage,
+          controller.signal,
         )
         .then(
           (result) => {
+            writing = null;
             way.going--;
             if (result.ok || result.pressed !== false) way.at = Date.now();
             if (result.ok) {
@@ -662,6 +685,7 @@
           },
           (error) => {
             turn.close();
+            writing = null;
             way.going--;
             way.at = Date.now();
             reply({ ok: false, reason: "send-failed", detail: String(error) });

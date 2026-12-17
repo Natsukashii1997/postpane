@@ -2552,7 +2552,12 @@ test("send 754: an arriving write with its request already visible can only veri
 
 // The previous question already has an id and answer. Its bubble is drawn
 // later, without changing the turn watched by the pending sender.
-for (const mode of ["verified", "no probe", "during paste"]) {
+for (const mode of [
+  "verified",
+  "no probe",
+  "during paste",
+  "another request",
+]) {
   test(
     "repair 754: the same request appears while submitting - " + mode,
     async () => {
@@ -2592,22 +2597,24 @@ for (const mode of ["verified", "no probe", "during paste"]) {
         },
         { id, tabId, text },
       );
+      const other = mode === "another request";
+      const verify = other ? text.replace("send2", "send7") : text;
       if (mode !== "during paste")
         await page.evaluate(
           (text) => (window.lateBubble.textContent = text),
-          text,
+          verify,
         );
-      if (mode === "verified") {
+      if (mode === "verified" || other) {
         const proof = await worker.evaluate(
-          ({ id, tabId, text }) =>
+          ({ id, tabId, verify }) =>
             chrome.tabs.sendMessage(tabId, {
               op: "submit",
               conversation: id,
-              verify: text,
+              verify,
               until: 0,
               cancelTrace: "waiting754",
             }),
-          { id, tabId, text },
+          { id, tabId, verify },
         );
         assert.deepEqual(proof, { ok: true, promptId: "p2" });
         // The verified bubble scrolls out before the box appears. The old
@@ -2624,9 +2631,9 @@ for (const mode of ["verified", "no probe", "during paste"]) {
       });
       assert.deepEqual(
         await page.evaluate(() => window.actions754),
-        mode === "during paste" ? ["paste"] : [],
+        other ? ["paste", "click"] : mode === "during paste" ? ["paste"] : [],
       );
-      assert.equal(result.ok, false);
+      assert.equal(result.ok, other);
       assert.equal(result.pressed, undefined);
       assert.equal(result.retryTurn, undefined);
       await page.close();
@@ -2665,6 +2672,7 @@ test("repair 754: an independent receipt query leaves the home guard alone", asy
 
 for (const change of [
   "expired",
+  "during selection",
   "replaced",
   "project",
   "attachment",
@@ -2704,14 +2712,23 @@ for (const change of [
       const result = await worker.evaluate(
         async ({ tabId, id, text, change }) => {
           const until = Date.now() + 15000;
-          if (change === "expired")
+          if (change === "expired" || change === "during selection")
             await chrome.scripting.executeScript({
               target: { tabId },
-              args: [until],
-              func: (until) => {
+              args: [until, change],
+              func: (until, change) => {
                 document.addEventListener(
                   "paste",
-                  () => (Date.now = () => until),
+                  () => {
+                    const expire = () => (Date.now = () => until);
+                    if (change === "expired") return expire();
+                    const selection = document.getSelection();
+                    const select = selection.selectAllChildren.bind(selection);
+                    selection.selectAllChildren = (node) => {
+                      select(node);
+                      expire();
+                    };
+                  },
                   { once: true },
                 );
               },
