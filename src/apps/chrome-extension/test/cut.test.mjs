@@ -581,3 +581,24 @@ test("a page cut off and broken off says both; hands at it are known to a copy p
   assert.equal(await page.evaluate(() => window.reach), 0);
   await page.close();
 });
+
+test("recovery 754: offline before first writing sample cannot be cleared by that sample", async () => {
+  const page = await open();
+  await page.evaluate((half) => {
+    window.write(half);
+    window.dispatchEvent(new Event("offline"));
+  }, HALF);
+  await page.waitForFunction(() =>
+    window.told.some((m) => m.phase === "start" && m.promptId === "p3"),
+  );
+  await page.evaluate(() => window.halt());
+  await page.waitForFunction(() =>
+    window.told.some((m) => m.phase === "complete"),
+  );
+  assert.deepEqual(
+    (await told(page)).map((m) => [m.reply, m.cut, m.webDoneAt]),
+    [[HALF, true, undefined]],
+  );
+  assert.equal((await ask(page, { op: "reread" })).stale, true);
+  await page.close();
+});
