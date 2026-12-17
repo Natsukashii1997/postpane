@@ -52,6 +52,7 @@ impl From<Unasked> for String {
                     reason,
                     "page-unavailable"
                         | "other-conversation"
+                        | "busy"
                         | "draft"
                         | "composer-mismatch"
                         | "no-composer"

@@ -410,9 +410,29 @@ async function inspectAttempt(tabId, command, timing) {
       chrome.tabs.sendMessage(tabId, message),
     );
   const status = await check({ op: "submitStatus", trace });
-  if (typeof status?.ok === "boolean") {
+  if (status?.ok === false) {
     timing.mark("checking");
     return status;
+  }
+  // A cached "ok" may mean only that the button became disabled. Never
+  // authorize another click or trust a prompt prefix after losing the port.
+  if (status?.ok === true) {
+    timing.mark("checking");
+    const unknown = { ok: false, reason: "unconfirmed" };
+    if (!tagged(text))
+      return command.conversation
+        ? unknown
+        : { ...unknown, unverifiable: true };
+    if (!command.conversation) {
+      // openIn will wait for the address and require full page proof.
+      return { ...unknown, expectedPrompt: status.promptId };
+    }
+    const proof = await check(verify(command.conversation, text, trace));
+    return proof?.ok &&
+      proof.promptId &&
+      (!status.promptId || proof.promptId === status.promptId)
+      ? { ok: true, promptId: proof.promptId }
+      : unknown;
   }
   if (!tagged(text)) return;
   const page = await shown(tabId, Math.min(until, Date.now() + ALIVE_BY));
@@ -427,7 +447,7 @@ async function inspectAttempt(tabId, command, timing) {
   )
     return;
   timing.mark("checking");
-  const proof = await check(verify(conversation, text));
+  const proof = await check(verify(conversation, text, trace));
   if (proof?.ok && proof.promptId)
     return {
       ok: true,
@@ -437,7 +457,8 @@ async function inspectAttempt(tabId, command, timing) {
 }
 
 const tagged = (text) => /^【驿窗送审 [^】\n]+】(?:\n|$)/.test(text);
-const verify = (conversation, text) => ({
+const verify = (conversation, text, cancelTrace) => ({
+  ...(cancelTrace && { cancelTrace }),
   op: "submit",
   conversation,
   verify: text,
@@ -449,6 +470,7 @@ async function tryPage(tabId, ask, timing) {
   if (timing.closed || Date.now() >= until)
     return { ok: false, reason: "timeout", pressed: false };
   const trace = crypto.randomUUID();
+  timing.trace = trace;
   const command = { ...ask, trace };
   actions.set(trace, { tabId, mark: timing.mark });
   let timer;
@@ -474,10 +496,17 @@ async function tryPage(tabId, ask, timing) {
           Promise.resolve()
             .then(() => chrome.tabs.sendMessage(tabId, command))
             .then(
-              (value) =>
-                value == null
-                  ? inspect({ ok: false, reason: "timeout" })
-                  : resolve(value),
+              async (value) => {
+                if (value == null)
+                  return inspect({ ok: false, reason: "timeout" });
+                // The verified read can stop a pending writer. Its resulting
+                // refusal must not win a race with that same proof.
+                if (enquiry && !value.ok && value.pressed !== false) {
+                  const found = await enquiry;
+                  if (found?.ok) return resolve(found);
+                }
+                resolve(value);
+              },
               () => inspect({ ok: false, reason: "tab-closed" }),
             );
         }),
@@ -527,7 +556,7 @@ async function submit(tabId, text, timing, conversation, own, prints, target) {
     // send, no time to press even under an older copy of page.js.
     timing.mark("checking");
     const proof = await by(askUntil, () =>
-      chrome.tabs.sendMessage(tabId, verify(conversation, text)),
+      chrome.tabs.sendMessage(tabId, verify(conversation, text, timing.trace)),
     );
     return proof?.ok
       ? proof
@@ -609,7 +638,7 @@ async function openIn(tab, text, whole, timing, target) {
   // word for word, are emptied out (#728); these may come back as well.
   const prints = await openedPrints();
   await keepPrint(text);
-  const result = await submit(
+  const { expectedPrompt, unverifiable, ...result } = await submit(
     tab.id,
     text,
     timing,
@@ -619,7 +648,7 @@ async function openIn(tab, text, whole, timing, target) {
     target,
   );
   if (result.pressed === false) outOf(entry);
-  if (!result.ok && result.pressed === false) return result;
+  if (!result.ok && (result.pressed === false || unverifiable)) return result;
   // A clicked opening whose acknowledgement was lost may still get its
   // address. Only the existing proof of these words can turn it into success.
   // Pressed, and no address in time: the words may be in a new chat all the
@@ -639,10 +668,11 @@ async function openIn(tab, text, whole, timing, target) {
     tab.id,
     page.conversation,
     text,
-    result.promptId,
+    result.promptId ?? expectedPrompt,
     whole,
     PROVE_TRIES,
     uncertain,
+    timing.trace,
   );
   if (!state && uncertain) return result;
   if (!state) return { ok: false, reason: "unconfirmed", pressed: true };
@@ -694,6 +724,7 @@ async function proven(
   whole = false,
   tries = PROVE_TRIES,
   strict = false,
+  cancelTrace,
 ) {
   const ask = {
     op: "opened",
@@ -702,13 +733,23 @@ async function proven(
     ...(promptId && { promptId }),
     ...(whole && { whole }),
   };
-  const proofBy = Date.now() + 7500;
+  // OPEN_TIME covers 25s to press + 60s for the URL + 9s proof +
+  // 1.5s for ownership reads and 2s for tab bookkeeping. Neither read
+  // may start after the proof deadline or return a late success.
+  const proofBy = Date.now() + 9000;
+  const read = (message) =>
+    by(Math.min(proofBy, Date.now() + ALIVE_BY), () =>
+      chrome.tabs.sendMessage(tabId, message),
+    );
   for (let n = 0; n < tries && Date.now() < proofBy; n++) {
-    if (n) await new Promise((resolve) => setTimeout(resolve, PROVE_PAUSE));
-    const said = await pageSays(tabId, ask);
+    if (n) {
+      if (Date.now() + PROVE_PAUSE >= proofBy) break;
+      await new Promise((resolve) => setTimeout(resolve, PROVE_PAUSE));
+    }
+    const said = await read(ask);
     if (said?.ours === true) {
       if (!strict) return said;
-      const proof = await pageSays(tabId, verify(conversation, text));
+      const proof = await read(verify(conversation, text, cancelTrace));
       if (
         proof?.ok &&
         proof.promptId &&
@@ -717,7 +758,8 @@ async function proven(
       )
         return { ...said, promptId: proof.promptId };
     }
-    if (said && said.conversation !== conversation) return null;
+    if (said && said !== true && said.conversation !== conversation)
+      return null;
   }
   return null;
 }

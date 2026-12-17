@@ -54,7 +54,9 @@ pub const INBOUND_LIMIT: usize = 8 * 1024 * 1024;
 /// Chrome refuses a message to an extension above 1 MB.
 pub const OUTBOUND_LIMIT: usize = 1024 * 1024;
 /// How long a new conversation may take to open and send its first words.
-pub const OPEN_TIME: Duration = Duration::from_secs(90);
+/// Keep the original receiver alive through the last read-only page check
+/// (25 + 60 + 9s), bounded housekeeping (3.5s) and native return.
+pub const OPEN_TIME: Duration = Duration::from_secs(100);
 /// How long words may take to reach a conversation.
 pub const SEND_TIME: Duration = Duration::from_secs(30);
 
