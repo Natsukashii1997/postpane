@@ -3386,12 +3386,12 @@ for (const edge of [
     },
   );
 }
-for (const edge of ["verify", "reread", "stop", "history"]) {
+for (const edge of ["verify", "reread", "stop", "history", "history reused"]) {
   test(
     "receipt 754: a cut keeps only this turn's latest read - " + edge,
     async () => {
       const page = await redraw754(false);
-      const history = edge === "history";
+      const history = edge.startsWith("history");
       try {
         await page.evaluate((text) => {
           const main = document.querySelector("main");
@@ -3462,6 +3462,14 @@ for (const edge of ["verify", "reread", "stop", "history"]) {
           history ? [true, "q0", "a0"] : [true, "q2", "a1"],
         );
         await page.clock.runFor(200);
+        if (edge === "history reused")
+          await page.evaluate(() => {
+            const main = document.querySelector("main");
+            main.style.cssText = "";
+            main.querySelector(
+              '[data-chatgpt-search-unit-key$=":user"]',
+            ).dataset.chatgptSearchUnitKey = "x:4:user";
+          });
         await page.evaluate(() => {
           window.dispatchEvent(new Event("online"));
           window.toggle754(true);
@@ -3495,6 +3503,70 @@ for (const edge of ["verify", "reread", "stop", "history"]) {
             history ? "part done" : undefined,
             history,
           ],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "state",
+  "takeover",
+  "sample",
+  "continued writing",
+  "old page",
+  "old page takeover",
+  "old page growing",
+]) {
+  test(
+    "receipt 754: a stop control outlives its conversation - " + edge,
+    async () => {
+      const page = await at("/c/" + OPENED);
+      try {
+        const start = Date.now();
+        await page.clock.install({ time: new Date(start) });
+        await page.clock.pauseAt(new Date(start + 2000));
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+          window.pair754 = (id, n) => {
+            document.querySelector("main").innerHTML =
+              `<div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q${id}"><div data-user-message-bubble>test</div></div>` +
+              `<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a${id}"><p id="text754" data-d-component="text">${n}</p></div>`;
+          };
+          window.pair754(1, "unfinished");
+        });
+        await page.clock.runFor(400);
+        assert.ok(
+          (await turns(page)).some(
+            (m) => m.phase === "start" && m.promptId === "q1",
+          ),
+        );
+        await page.evaluate((edge) => {
+          history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-cd83363c9022");
+          if (!edge.startsWith("old page")) window.pair754(0, "history");
+        }, edge);
+        if (edge === "state") await command(page, { op: "state" });
+        if (edge.endsWith("takeover"))
+          await page.addScriptTag({ path: scripts[1] });
+        await page.clock.runFor(edge === "state" ? 100 : 500);
+        await page.evaluate(
+          (more) => {
+            if (more)
+              document.getElementById("text754").textContent += " continued";
+            const slot = document.getElementById("slot");
+            slot.type = "submit";
+            slot.setAttribute("aria-label", "发送");
+          },
+          edge === "continued writing" || edge === "old page growing",
+        );
+        await page.clock.runFor(1600);
+        assert.deepEqual(
+          received754(await turns(page)),
+          edge === "continued writing" ? [["q0", "a0", undefined]] : [],
         );
       } finally {
         await page.close();
