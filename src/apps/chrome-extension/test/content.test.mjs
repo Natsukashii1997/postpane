@@ -2476,3 +2476,172 @@ for (const scenario of [
     },
   );
 }
+
+for (const edge of ["verify", "stop", "empty stop"]) {
+  test("receipt 754: retain the first answer id seen at " + edge, async () => {
+    const page = await at(
+      "/c/" + OPENED,
+      ({ edge, text }) => {
+        const slot = document.getElementById("slot");
+        const main = document.querySelector("main");
+        window.start754 = () => {
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q1"><div data-user-message-bubble></div></div>',
+          );
+          document.getElementById("q754").firstChild.textContent = text;
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        };
+        if (edge !== "empty stop") window.start754();
+      },
+      { edge, text: tagged754 },
+    );
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now) });
+    await page.clock.pauseAt(new Date(now + 2000));
+    if (edge === "empty stop") {
+      await page.evaluate(() => window.start754());
+      await page.clock.runFor(400);
+      assert.ok(
+        (await turns(page)).some(
+          (m) => m.phase === "start" && m.promptId === "q1",
+        ),
+      );
+    } else await page.clock.runFor(100);
+    await page.evaluate((edge) => {
+      document
+        .querySelector("main")
+        .insertAdjacentHTML(
+          "beforeend",
+          '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a1"><p data-d-component="text"></p></div>',
+        );
+      if (edge !== "empty stop")
+        document.getElementById("a754").firstChild.textContent = "old";
+      window.stop754 = () => {
+        const slot = document.getElementById("slot");
+        slot.type = "submit";
+        slot.setAttribute("aria-label", "发送");
+      };
+      if (edge !== "verify") window.stop754();
+    }, edge);
+    if (edge === "verify") {
+      // The receipt sees a1 before the first 400 ms sample.
+      assert.deepEqual(await verify754(page), { ok: true, promptId: "q1" });
+    } else if (edge === "stop") {
+      // Change the prompt inside the stop edge's 600 ms stability window.
+      await page.clock.runFor(100);
+    } else {
+      await page.clock.runFor(2600);
+      assert.ok(
+        (await turns(page)).some(
+          (m) => m.phase === "stopped" && m.promptId === "q1",
+        ),
+      );
+    }
+    await page.evaluate(() => {
+      document.getElementById("q754").dataset.chatgptSearchMessageIds = "q2";
+      document.getElementById("a754").firstChild.textContent = "old";
+      window.stop754();
+    });
+    await page.clock.runFor(1100);
+    await page.clock.resume();
+    const natural = received754(await turns(page));
+    const verified = await verify754(page);
+    const read = await reread(page);
+    assert.deepEqual([natural, verified.ok, read.told], [[], false, false]);
+    await page.evaluate(() => {
+      const answer = document.getElementById("a754");
+      answer.dataset.chatgptSearchMessageIds = "a2";
+      answer.firstChild.textContent = "new";
+    });
+    assert.deepEqual(received754(await turnsWhen(page, incoming754, 3000)), [
+      ["q2", "a2", undefined],
+    ]);
+    assert.equal((await verify754(page)).ok, true);
+    assert.equal((await reread(page)).told, true);
+    await page.close();
+  });
+}
+
+for (const replacement of [null, "a2"]) {
+  test(
+    "receipt 754: a cut fragment remains suspect after losing its id - " +
+      (replacement ?? "missing"),
+    async () => {
+      const page = await at("/c/" + OPENED);
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 1000);
+      await page.evaluate((text) => {
+        document
+          .querySelector("main")
+          .insertAdjacentHTML(
+            "beforeend",
+            '<div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q1"><div data-user-message-bubble></div></div>' +
+              '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a1"><p data-d-component="text">part</p></div>',
+          );
+        document.querySelector(
+          '[data-chatgpt-search-message-ids="q1"] div',
+        ).textContent = text;
+        window.toggle754 = (writing) => {
+          const slot = document.getElementById("slot");
+          slot.type = writing ? "button" : "submit";
+          slot.setAttribute("aria-label", writing ? "停止" : "发送");
+        };
+        window.toggle754(true);
+      }, tagged754);
+      await page.clock.runFor(400);
+      assert.ok(
+        (await turns(page)).some(
+          (m) => m.phase === "start" && m.promptId === "q1",
+        ),
+      );
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("offline"));
+        window.toggle754(false);
+      });
+      await page.clock.runFor(200);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("online"));
+        window.toggle754(true);
+      });
+      await page.clock.runFor(50);
+      await page.evaluate((id) => {
+        const answer = document.getElementById("a754");
+        if (id) answer.dataset.chatgptSearchMessageIds = id;
+        else delete answer.dataset.chatgptSearchMessageIds;
+        window.toggle754(false);
+      }, replacement);
+      await page.clock.runFor(600);
+      const natural = received754(await turns(page));
+      await page.clock.resume();
+      const verified = await verify754(page);
+      const read = await reread(page);
+      assert.deepEqual(
+        [natural, verified.ok, read.told, read.stale],
+        [[["q1", replacement, true]], false, false, true],
+      );
+      await page.evaluate(() => {
+        const answer = document.getElementById("a754");
+        answer.dataset.chatgptSearchMessageIds = "a1";
+        answer.firstChild.textContent += " completed";
+        window.toggle754(true);
+      });
+      await page.waitForTimeout(700);
+      await page.evaluate(() => window.toggle754(false));
+      const all = await turnsWhen(
+        page,
+        (ms) => received754(ms).length === 2,
+        3000,
+      );
+      assert.deepEqual(received754(all), [
+        ["q1", replacement, true],
+        ["q1", "a1", undefined],
+      ]);
+      assert.equal((await verify754(page)).ok, true);
+      assert.equal((await reread(page)).told, true);
+      await page.close();
+    },
+  );
+}
