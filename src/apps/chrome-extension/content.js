@@ -1015,12 +1015,15 @@
           ...(undrawn && { undrawn }),
           ...(newest &&
             page.streaming(document) && {
-              progress: page.answered(document)
-                ? {
-                    id: seen?.messageId ?? null,
-                    chars: seen?.markdown.length ?? 0,
-                  }
-                : { id: null, chars: 0 },
+              // A fresh copy may never have seen the old owner. Do not
+              // export that owner's answer id as this prompt's progress.
+              progress:
+                page.answered(document) && belongs(newest, seen?.messageId)
+                  ? {
+                      id: seen?.messageId ?? null,
+                      chars: seen?.markdown.length ?? 0,
+                    }
+                  : { id: null, chars: 0 },
             }),
           ...shown,
         });
