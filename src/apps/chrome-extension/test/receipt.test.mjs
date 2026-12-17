@@ -1697,6 +1697,13 @@ for (const edge of [
   "id lost",
   "id changed",
   "continued",
+  "question lost",
+  "question lost takeover",
+  "question lost with answer id",
+  "question lost same answer id",
+  "question lost new node",
+  "question lost new unit",
+  "question lost continued",
 ]) {
   test(
     "receipt 754: the first fragment was drawn offscreen at disconnect - " +
@@ -1721,7 +1728,11 @@ for (const edge of [
           ),
         );
         await page.clock.runFor(50);
-        const partial = await page.evaluate(() => {
+        const missing = edge.startsWith("question lost");
+        const partial = await page.evaluate((missing) => {
+          if (missing)
+            delete document.getElementById("q754").dataset
+              .chatgptSearchMessageIds;
           const main = document.querySelector("main");
           main.style.cssText = "height:200px;overflow-y:auto";
           main.insertAdjacentHTML(
@@ -1736,20 +1747,32 @@ for (const edge of [
             p.lastPromptId(document),
             p.lastReply(document).messageId,
           ];
-        });
-        assert.deepEqual(partial, [true, "q2", "a2"]);
+        }, missing);
+        assert.deepEqual(partial, [true, missing ? null : "q2", "a2"]);
         await page.clock.runFor(200);
         await page.evaluate(() => {
           window.dispatchEvent(new Event("online"));
           window.toggle754(true);
         });
-        if (edge === "takeover") await page.addScriptTag({ path: scripts[1] });
+        if (edge.endsWith("takeover"))
+          await page.addScriptTag({ path: scripts[1] });
         await page.clock.runFor(50);
         const id =
-          edge === "id lost" ? null : edge === "id changed" ? "a3" : "a2";
-        const continued = edge === "continued";
+          edge === "id lost" || edge.endsWith("with answer id")
+            ? null
+            : edge === "id changed" ||
+                (missing && !edge.endsWith("same answer id"))
+              ? "a3"
+              : "a2";
+        const continued = edge.endsWith("continued");
         await page.evaluate(
-          ({ id, continued }) => {
+          ({ id, continued, edge }) => {
+            document.getElementById("q754").dataset.chatgptSearchMessageIds =
+              "q2";
+            const old = document.getElementById("a754");
+            if (edge.endsWith("new node")) old.replaceWith(old.cloneNode(true));
+            if (edge.endsWith("new unit"))
+              old.dataset.chatgptSearchUnitKey = "x:7:assistant";
             document.querySelector("main").style.cssText = "";
             document.getElementById("room754").remove();
             const answer = document.getElementById("a754");
@@ -1758,7 +1781,7 @@ for (const edge of [
             if (continued) answer.firstChild.textContent += " done";
             window.toggle754(false);
           },
-          { id, continued },
+          { id, continued, edge },
         );
         await page.clock.runFor(600);
         await page.clock.resume();
@@ -1779,6 +1802,226 @@ for (const edge of [
             continued,
             continued ? "part done" : undefined,
             continued,
+          ],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "delayed",
+  "handover",
+  "same batch",
+  "new answer",
+  "unnamed",
+  "unnamed handover",
+  "unnamed same batch",
+]) {
+  test(
+    "receipt 754: history survives a reused question slot - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      try {
+        const unnamed = edge.startsWith("unnamed");
+        const batch = edge.endsWith("same batch");
+        const fresh = edge === "new answer";
+        const tick = (ms) => page.clock.runFor(ms);
+        // The first pair is in the history but never sampled as the latest.
+        await page.evaluate(
+          ({ text, unnamed }) => {
+            const main = document.querySelector("main");
+            const pair = (n, key, words) => {
+              main.insertAdjacentHTML(
+                "beforeend",
+                `<div data-chatgpt-search-unit-key="x:${key}:user" data-chatgpt-search-message-ids="q${n}"><div data-user-message-bubble>prior</div></div>` +
+                  `<div data-chatgpt-search-unit-key="x:${key + 1}:assistant" data-chatgpt-search-message-ids="a${n}"><p data-d-component="text">${words}</p></div>`,
+              );
+              return [...main.children].slice(-2);
+            };
+            main.replaceChildren();
+            window.historyPair754 = pair(0, 0, "history");
+            if (unnamed)
+              window.historyPair754[0].removeAttribute(
+                "data-chatgpt-search-message-ids",
+              );
+            pair(1, 2, "prior");
+            window.current754 = pair(2, 4, "part");
+            window.current754[0].firstChild.textContent = text;
+            window.toggle754(true);
+          },
+          { text: tagged754, unnamed },
+        );
+        await tick(400);
+        assert.ok(
+          (await turns(page)).some(
+            (m) => m.phase === "start" && m.promptId === "q2",
+          ),
+        );
+        await page.evaluate(() => window.toggle754(false));
+        await tick(200);
+        await page.evaluate(
+          ({ unnamed, batch, fresh }) => {
+            const main = document.querySelector("main");
+            const [old, historyAnswer] = window.historyPair754;
+            const question = unnamed
+              ? old
+              : window.current754[0].cloneNode(true);
+            question.dataset.chatgptSearchUnitKey = "x:4:user";
+            question.dataset.chatgptSearchMessageIds = unnamed ? "q0" : "q3";
+            main.replaceChildren(question);
+            window.restore754 = () => {
+              const answer = fresh
+                ? historyAnswer.cloneNode(true)
+                : historyAnswer;
+              answer.dataset.chatgptSearchUnitKey = "x:5:assistant";
+              if (fresh) {
+                answer.dataset.chatgptSearchMessageIds = "a3";
+                answer.firstChild.textContent = "new";
+              }
+              main.append(answer);
+            };
+            if (batch) window.restore754();
+            window.toggle754(true);
+          },
+          { unnamed, batch, fresh },
+        );
+        if (edge.endsWith("handover"))
+          await page.addScriptTag({ path: scripts[1] });
+        await tick(50);
+        if (!batch) await page.evaluate(() => window.restore754());
+        const { progress } = await reread(page);
+        await page.evaluate((unnamed) => {
+          if (unnamed) {
+            document
+              .querySelector("main")
+              .replaceChildren(...window.current754);
+            window.current754[1].firstChild.textContent = "part done";
+          }
+          window.toggle754(false);
+        }, unnamed);
+        await tick(1500);
+        const seen = await turns(page);
+        await page.clock.resume();
+        const [verified, read, copy] = await Promise.all([
+          verify754(page),
+          reread(page),
+          reread(page, {
+            op: "rereadSame",
+            verifyOnly: true,
+            conversation: OPENED,
+            promptId: unnamed ? "q2" : "q3",
+            progress: { id: unnamed ? "a2" : fresh ? "a3" : "a0", chars: 3 },
+          }),
+        ]);
+        const expected = unnamed ? "a2" : fresh ? "a3" : undefined;
+        assert.deepEqual(
+          [
+            seen.some((m) => m.phase === "start" && m.promptId === "q0"),
+            progress?.id === "a0",
+            received754(seen),
+            verified.ok,
+            read.told,
+            copy.verified?.messageId,
+          ],
+          [
+            false,
+            false,
+            expected ? [[unnamed ? "q2" : "q3", expected, undefined]] : [],
+            !!expected,
+            !!expected,
+            expected,
+          ],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+for (const edge of ["before sample", "after sample", "takeover", "continued"]) {
+  test(
+    "receipt 754: a disconnect on returning to a known conversation - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      try {
+        await page.evaluate((text) => {
+          const main = document.querySelector("main");
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div>' +
+              '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text"></p></div>',
+          );
+          document.getElementById("q754").firstChild.textContent = text;
+          window.destination754 = location.pathname;
+        }, tagged754);
+        await page.clock.runFor(400);
+        await page.evaluate(
+          (other) => {
+            history.pushState({}, "", "/c/" + other);
+            const main = document.querySelector("main");
+            window.lastPair754 = Array.from(main.children);
+            main.innerHTML =
+              '<div data-chatgpt-search-unit-key="y:0:user" data-chatgpt-search-message-ids="q3"><div data-user-message-bubble>other</div></div>' +
+              '<div data-chatgpt-search-unit-key="y:1:assistant" data-chatgpt-search-message-ids="a3"><p data-d-component="text">history</p></div>';
+          },
+          OPENED.slice(0, -1) + "2",
+        );
+        await page.clock.runFor(400);
+        await page.evaluate(() => {
+          history.pushState({}, "", window.destination754);
+          document.querySelector("main").replaceChildren(...window.lastPair754);
+          document.querySelector("#a754 p").textContent = "part";
+          window.toggle754(true);
+        });
+        const late = edge === "after sample";
+        await page.clock.runFor(late ? 450 : 50);
+        assert.equal(
+          (await turns(page)).some(
+            (m) => m.phase === "start" && m.conversation === OPENED,
+          ),
+          late,
+        );
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("offline"));
+          window.toggle754(false);
+        });
+        await page.clock.runFor(200);
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("online"));
+          window.toggle754(true);
+        });
+        if (edge === "takeover") await page.addScriptTag({ path: scripts[1] });
+        await page.clock.runFor(400);
+        const continued = edge === "continued";
+        await page.evaluate((continued) => {
+          if (continued)
+            document.querySelector("#a754 p").textContent += " done";
+          window.toggle754(false);
+        }, continued);
+        await page.clock.runFor(600);
+        const natural = received754(await turns(page));
+        await page.clock.resume();
+        const [verified, read, copy] = await Promise.all([
+          verify754(page),
+          reread(page),
+          reread(page, {
+            op: "rereadSame",
+            verifyOnly: true,
+            conversation: OPENED,
+            promptId: "q2",
+            progress: { id: "a2", chars: 4 },
+          }),
+        ]);
+        assert.deepEqual(
+          [natural, verified.ok, read.told, copy.verified?.reply],
+          [
+            [["q2", "a2", continued ? undefined : true]],
+            continued,
+            continued,
+            continued ? "part done" : undefined,
           ],
         );
       } finally {
