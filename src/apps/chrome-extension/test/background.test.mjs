@@ -394,7 +394,7 @@ test("open timeout before sending reports pressed false", async () => {
   );
 });
 
-test("open without until uses PRESS_BY and omits the page deadline", async () => {
+test("opening 754: first command shares the worker deadline even for long text", async () => {
   const waits = [];
   const posted = [];
   let api;
@@ -425,8 +425,12 @@ test("open without until uses PRESS_BY and omits the page deadline", async () =>
     requestId: "open-long-send",
     text: "长文本".repeat(5000),
   });
-  assert.ok(waits.includes(pressBy()), `期限列表：${waits}`);
-  assert.equal(pageAsk.until, undefined);
+  assert.ok(
+    waits.some((ms) => ms > 0 && ms <= pressBy()),
+    `期限列表：${waits}`,
+  );
+  assert.equal(pageAsk.until, pageAsk.retrySince + pressBy());
+  assert.equal(pageAsk.target, "https://chatgpt.com/");
   assert.equal(
     posted.find((message) => message.type === "opened")?.reason,
     "timeout",
@@ -6101,7 +6105,7 @@ test("recovery 734: a fronted retry cannot restart the original opening budget",
     text: "a new check",
   });
   assert.equal(seen.length, 2);
-  assert.equal(seen[0].until, undefined);
+  assert.equal(seen[0].until, seen[0].retrySince + pressBy());
   assert.equal(seen[1].until, seen[0].retrySince + pressBy());
   assert.equal(seen[0].retrySince, seen[1].retrySince);
 });
@@ -6611,4 +6615,201 @@ test("restore 752: 401 still waits for a changed sign-in before verifying the fi
   assert.equal(kit.verify.length, 1);
   assert.equal(kit.reads().length, 2);
   assert.equal(kit.stored.shadowStops.paused, null);
+});
+
+// #754: isolate the native request, Chrome's delivery and the independently
+// changing page. A command with verify but no text can never press send.
+function open754({ report = true, answer, parked, ...options } = {}) {
+  const posted = [],
+    writes = [],
+    proofs = [];
+  const clock = { now: 500000 };
+  const project = "https://chatgpt.com/g/g-p-123/project";
+  const requestId = "test754~0";
+  const text = "【驿窗送审 test754~0】\nprivate test words";
+  const input = { type: "open", project, requestId, text };
+  let tab;
+  const show = (conversation) => {
+    if (conversation) tab.url = "https://chatgpt.com/c/" + conversation;
+    listeners.message({ type: "page", conversation, hidden: true }, { tab });
+  };
+  const { chrome, listeners } = load([], {
+    clock,
+    now: true,
+    posted,
+    parked,
+    ...options,
+    onCreate(t) {
+      tab = t;
+      if (report) setImmediate(() => show(null));
+    },
+  });
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op === "submit" && msg.text) {
+      writes.push(msg);
+      return (
+        answer?.({ msg, tab, show, clock, listeners }) ?? unsent("draft", false)
+      );
+    }
+    if (msg.op === "submit" && msg.verify) {
+      proofs.push(msg);
+      return { ok: true, promptId: P(1) };
+    }
+    return original(id, msg);
+  };
+  return {
+    chrome,
+    listeners,
+    posted,
+    writes,
+    proofs,
+    show,
+    clock,
+    input,
+    run: () => listeners.port(input),
+    results: () => posted.filter((m) => m.type === "opened"),
+    trace: () => posted.filter((m) => m.type === "sendProgress"),
+  };
+}
+
+test("opening 754: an alive page recovers a lost initial report without a second tab", async () => {
+  const k = open754({ report: false });
+  await k.run();
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.writes[0].target, k.input.project);
+  assert.equal(k.writes[0].until, 500000 + pressBy());
+  assert.equal(k.results()[0].reason, "draft");
+});
+
+test("opening 754: a dead page is explicitly unsent before dispatch", async () => {
+  const k = open754({ report: false, dead: new Set([99]) });
+  await k.run();
+  assert.equal(k.writes.length, 0);
+  assert.equal(k.results()[0].pressed, false);
+  assert.equal(k.results()[0].reason, "page-unavailable");
+});
+
+test("opening 754: address and full prompt recover a hung submit without waiting for its timeout", async () => {
+  const k = open754({
+    parked: [pressBy()],
+    answer: ({ show }) => {
+      show(P(4));
+      return never();
+    },
+  });
+  const done = k.run();
+  for (let i = 0; i < 100 && !k.results().length; i++) await tick();
+  assert.equal(k.proofs.length, 1);
+  await done;
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.proofs[0].until, 0);
+  assert.equal(k.results()[0].promptId, P(1));
+  assert.equal(k.results()[0].conversation, P(4));
+  assert.ok(k.trace().some((m) => m.phase === "recovered"));
+});
+
+test("opening 754: early unknown retains one read-only late proof for exactly this request", async () => {
+  const k = open754({
+    parked: [60000],
+    answer: ({ clock }) => {
+      clock.now += pressBy();
+      return never();
+    },
+  });
+  const done = k.run();
+  for (let i = 0; i < 80 && !k.results().length; i++) await tick();
+  assert.equal(k.results().length, 1);
+  assert.equal(k.results()[0].ok, false);
+  assert.notEqual(k.results()[0].pressed, false);
+  k.show(P(2));
+  await done;
+  assert.equal(k.writes.length, 1);
+  assert.deepEqual(
+    k.results().map((m) => [m.requestId, m.ok]),
+    [
+      [k.input.requestId, false],
+      [k.input.requestId, true],
+    ],
+  );
+  assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.results()[1].conversation, P(2));
+});
+
+test("opening 754: a partial prompt cannot confirm a lost receipt", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(3));
+      return { ok: false, reason: "timeout" };
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  k.chrome.tabs.sendMessage = (id, msg) =>
+    msg.verify ? Promise.resolve({ ok: false }) : original(id, msg);
+  await k.run();
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.results().length, 1);
+  assert.equal(k.results()[0].ok, false);
+  assert.notEqual(k.results()[0].pressed, false);
+});
+
+test("opening 754: same request in flight, one submission and only its own stages", async () => {
+  const k = open754({
+    answer: ({ msg, tab, listeners, show }) => {
+      const mark = (stage, t = tab, trace = msg.trace) =>
+        listeners.message({ type: "sendStage", stage, trace }, { tab: t });
+      mark("clicking", { id: 12 });
+      mark("writing", tab, "another");
+      mark("unexpected");
+      mark("writing");
+      mark("writing");
+      mark("clicking");
+      show(P(1));
+      return { ok: true, promptId: P(2) };
+    },
+  });
+  await Promise.all([k.run(), k.run()]);
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.results().length, 1);
+  const phases = () => k.trace().map((m) => m.phase);
+  assert.deepEqual(phases(), [
+    "opening",
+    "ready",
+    "submitting",
+    "writing",
+    "clicking",
+    "confirming",
+    "confirmed",
+  ]);
+  const complete = {
+    type: "turn",
+    phase: "complete",
+    conversation: P(1),
+    promptId: P(2),
+    messageId: M(1),
+    reply: "private reply",
+    webWritingAt: 500150,
+    webDoneAt: 500200,
+  };
+  k.clock.now += 1100;
+  const emit = (extra) =>
+    k.listeners.message({ ...complete, ...extra }, { tab: { id: 99 } });
+  emit({ promptId: P(4) });
+  emit({ reread: true });
+  assert.ok(!phases().includes("web-done"));
+  emit({});
+  emit({});
+  assert.deepEqual(
+    k
+      .trace()
+      .filter((x) => x.phase.startsWith("web-"))
+      .map((x) => [x.phase, x.observedAt]),
+    [
+      ["web-writing", 500150],
+      ["web-done", 500200],
+      ["web-received", 501100],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(k.trace()), /private|https:|unexpected/);
 });
