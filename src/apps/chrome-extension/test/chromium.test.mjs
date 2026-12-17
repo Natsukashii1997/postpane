@@ -2349,3 +2349,145 @@ test("restore 752: the first permitted read after 429 verifies an unloaded page 
     );
   }
 });
+
+// The worker's first result goes back to the real content script. Navigation
+// in the page is programmatic, with no trusted user event to invalidate it.
+for (const change of [
+  "before arrival",
+  "home to project",
+  "another project",
+  "another and back",
+  "reload",
+  "same project",
+]) {
+  test(
+    "send 754: bind a fresh send to the original target - " + change,
+    async () => {
+      const page = await context.newPage();
+      const home = "https://chatgpt.com/";
+      const project = home + "g/g-p-0123456789abcdef0123456789abcdef";
+      const target =
+        change === "home to project" ? home : project + "-first/project";
+      const other =
+        home + "g/g-p-0123456789abcdef0123456789abcdee-other/project";
+      const actual = change === "before arrival" ? other : target;
+      await page.goto(actual);
+      const tabId = await worker.evaluate(async (url) => {
+        const [tab] = await chrome.tabs.query({ url, active: true });
+        return (await ready(tab.id, 4000)) && tab.id;
+      }, actual);
+      assert.ok(tabId);
+      await page.evaluate((redraw) => {
+        document.querySelector("main").replaceChildren();
+        if (!redraw) return;
+        const box = document.querySelector(".ProseMirror");
+        box.addEventListener(
+          "focus",
+          () => {
+            const next = box.cloneNode(true);
+            box.replaceWith(next);
+            next.addEventListener("paste", (e) => {
+              e.preventDefault();
+              next.textContent = e.clipboardData.getData("text/plain");
+              document.getElementById("slot").disabled = false;
+            });
+          },
+          { once: true },
+        );
+      }, change !== "before arrival");
+      const retrySince = await worker.evaluate(() => Date.now());
+      const send = (retryTurn) =>
+        worker.evaluate(
+          ({ tabId, request }) => chrome.tabs.sendMessage(tabId, request),
+          {
+            tabId,
+            request: {
+              op: "submit",
+              conversation: null,
+              text: "pending",
+              target,
+              retrySince,
+              until: retrySince + 15000,
+              retryTurn,
+            },
+          },
+        );
+      let retry;
+      if (change !== "before arrival") {
+        const first = await send();
+        assert.equal(first.pressed, false);
+        assert.ok(first.retryTurn?.key);
+        if (change === "reload") await page.reload();
+        else
+          await page.evaluate(
+            ({ target, project, change, other }) => {
+              if (change === "same project") {
+                history.replaceState(
+                  {},
+                  "",
+                  project + "-renamed/project/?tab=chats#latest",
+                );
+              } else {
+                history.pushState({}, "", other);
+                if (change === "another and back")
+                  history.replaceState({}, "", target);
+              }
+            },
+            { target, project, change, other },
+          );
+        retry = first.retryTurn;
+      }
+      await page.evaluate(() => {
+        window.clicks754 = 0;
+        document
+          .getElementById("slot")
+          .addEventListener("click", () => window.clicks754++);
+      });
+      const result = await send(retry);
+      const sent = change === "same project";
+      assert.equal(await page.evaluate(() => window.clicks754), sent ? 1 : 0);
+      assert.equal(result.ok, sent);
+      assert.equal(
+        await page.locator(".ProseMirror").textContent(),
+        sent ? "pending" : "",
+      );
+      await page.close();
+    },
+  );
+}
+
+test("send 754: replacing the content script while waiting retires the old sender", async () => {
+  const { page, tabId, id } = await open(754);
+  await page.evaluate(() => {
+    window.editor754 = document.querySelector(".ProseMirror");
+    window.editor754.remove();
+  });
+  await worker.evaluate(
+    async ({ tabId, id }) => {
+      globalThis.pending754 = chrome.tabs.sendMessage(tabId, {
+        op: "submit",
+        text: "expired",
+        conversation: id,
+        until: Date.now() + 15000,
+      });
+      await chrome.tabs.sendMessage(tabId, { op: "alive" });
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ["content.js"],
+      });
+    },
+    { tabId, id },
+  );
+  await page.evaluate(() =>
+    document.querySelector("form").prepend(window.editor754),
+  );
+  const result = await worker.evaluate(async () => {
+    const result = await pending754;
+    delete globalThis.pending754;
+    return result;
+  });
+  assert.equal(await page.evaluate(() => window.sent), undefined);
+  assert.equal(await page.locator(".ProseMirror").textContent(), "");
+  assert.equal(result.ok, false);
+  await page.close();
+});

@@ -1847,3 +1847,151 @@ test("relay recovery: a stale or broken page during the stability wait never rep
   assert.equal(result.told, false);
   assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
 });
+
+for (const expire of ["writing", "clicking", "never"]) {
+  test(
+    "send 754: progress contains no words and grants no extra time - " + expire,
+    async () => {
+      const page = await at("/", () => {
+        const box = document.querySelector(".ProseMirror");
+        window.limit754 = Date.now() + 20000;
+        window.pastes754 = 0;
+        box.addEventListener("paste", (e) => {
+          window.pastes754++;
+          e.preventDefault();
+          box.textContent = e.clipboardData.getData("text/plain");
+        });
+        document.getElementById("slot").addEventListener("click", () => {
+          history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-cd83363c9021");
+        });
+      });
+      const until = await page.evaluate((expire) => {
+        const send = chrome.runtime.sendMessage;
+        chrome.runtime.sendMessage = (message) => {
+          if (message.stage === expire) Date.now = () => window.limit754;
+          return send(message);
+        };
+        return window.limit754;
+      }, expire);
+      const reply = await command(page, {
+        op: "submit",
+        conversation: null,
+        text: "private",
+        target: "https://chatgpt.com/",
+        trace: "t754",
+        until,
+      });
+      const state = await page.evaluate(() => ({
+        stages: window.told.filter((m) => m.type === "sendStage"),
+        sent: window.sent,
+        pastes: window.pastes754,
+      }));
+      const expected =
+        expire === "writing" ? ["writing"] : ["writing", "clicking"];
+      assert.deepEqual(
+        state.stages,
+        expected.map((stage) => ({ type: "sendStage", trace: "t754", stage })),
+      );
+      assert.equal(state.pastes, expire === "writing" ? 0 : 1);
+      assert.equal(state.sent, expire === "never" ? "private" : undefined);
+      if (expire !== "never")
+        assert.deepEqual(reply, {
+          ok: false,
+          reason: "timeout",
+          pressed: false,
+        });
+      else assert.equal(reply.ok, true);
+      await page.close();
+    },
+  );
+}
+
+// Freeze only the ordinary 400ms sampling timer after a real start. The stop
+// mutation must initiate its own 600ms stability check, never bypass it.
+for (const change of ["label", "removed", "new prompt", "resumed"]) {
+  test(
+    "timing 754: bounded stop detection and same-turn evidence - " + change,
+    async () => {
+      const page = await at("/c/" + OPENED);
+      await page.evaluate(() => {
+        const slot = document.getElementById("slot");
+        slot.type = "button";
+        slot.setAttribute("aria-label", "停止");
+        document
+          .querySelector("main")
+          .insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q754"><div data-user-message-bubble>pending</div></div>' +
+              '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a754"><p data-d-component="text">complete</p></div>',
+          );
+      });
+      const starts = await turnsWhen(
+        page,
+        (ms) => ms.some((m) => m.promptId === "q754"),
+        3000,
+      );
+      const start = starts.find(
+        (m) => m.phase === "start" && m.promptId === "q754",
+      );
+      assert.ok(start);
+      const edge = await page.evaluate(async (change) => {
+        const later = window.setTimeout;
+        if (change !== "resumed")
+          window.setTimeout = (run, ms, ...rest) =>
+            later(run, ms === 400 ? 30000 : ms, ...rest);
+        const slot = document.getElementById("slot");
+        const before = Date.now();
+        if (change === "removed") slot.remove();
+        else {
+          if (change === "new prompt")
+            document.getElementById("q754").dataset.chatgptSearchMessageIds =
+              "other";
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        }
+        await new Promise((resolve) => later(resolve, 0));
+        return { before, after: Date.now() };
+      }, change);
+      assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+      if (change === "resumed") {
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        });
+        await page.waitForTimeout(900);
+        assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        });
+      }
+      const all = await turnsWhen(
+        page,
+        (ms) => ms.some((m) => m.phase === "complete"),
+        2500,
+      );
+      const done = all.filter((m) => m.phase === "complete");
+      if (change === "new prompt") {
+        assert.ok(
+          done.every((m) => !("webWritingAt" in m || "webDoneAt" in m)),
+        );
+      } else {
+        assert.equal(done.length, 1);
+        const [reply] = done;
+        assert.equal(reply.reply, "complete");
+        assert.equal(reply.promptId, "q754");
+        assert.ok(reply.webWritingAt >= start.at);
+        assert.ok(reply.webWritingAt <= reply.webDoneAt);
+        assert.ok(reply.at >= reply.webDoneAt + 590);
+        if (change === "resumed") assert.ok(reply.webDoneAt > edge.after);
+        else
+          assert.ok(
+            reply.webDoneAt >= edge.before && reply.webDoneAt <= edge.after,
+          );
+      }
+      await page.close();
+    },
+  );
+}

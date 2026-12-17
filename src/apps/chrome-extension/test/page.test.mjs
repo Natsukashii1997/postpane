@@ -1640,3 +1640,30 @@ test("recovery 734: another draft restoring as the old one clears is not pasted 
     await fresh.close();
   }
 });
+
+// Time can run out in the last DOM and full-text comparisons, too.
+test("send 754: the final send-button check cannot extend the deadline", async () => {
+  const fresh = await composer();
+  const result = await fresh.evaluate(async () => {
+    const button = document.getElementById("slot");
+    const get = button.getAttribute.bind(button);
+    const now = Date.now;
+    const until = now() + 20000;
+    let checks = 0;
+    button.getAttribute = (name) => {
+      if (name === "aria-disabled" && !button.disabled && ++checks === 2)
+        Date.now = () => now() + 20000;
+      return get(name);
+    };
+    const reply = await PostPanePage.submit(document, "pending", until);
+    return { reply, sent: window.sent, checks };
+  });
+  assert.ok(result.checks >= 2);
+  assert.equal(result.sent, undefined);
+  assert.deepEqual(result.reply, {
+    ok: false,
+    reason: "timeout",
+    pressed: false,
+  });
+  await fresh.close();
+});
