@@ -315,6 +315,42 @@
     return ids[ids.length - 1] || null;
   }
 
+  // Capture existing turns at a beginning. A historical answer may
+  // later move after the new question or lose its id while offline.
+  // A new explicit id remains independent of the node it reuses.
+  function priorTurns(doc, prompt) {
+    const questions = new Set();
+    for (const node of doc.querySelectorAll(SEL.prompt)) {
+      const id = promptIdOf(node);
+      if (id) questions.add(id);
+    }
+    const ids = new Set(),
+      keys = new Set(),
+      nodes = new WeakSet();
+    const current = writingAnswer(doc, prompt);
+    for (const node of doc.querySelectorAll(SEL.assistant)) {
+      const unit = node.getAttribute(UNIT);
+      const id = node.getAttribute(IDS)?.trim().split(/\s+/).at(-1);
+      if (
+        current &&
+        (node === current.node ||
+          unit === current.unit ||
+          (id && id === current.messageId))
+      )
+        continue;
+      nodes.add(node);
+      if (unit) keys.add(unit);
+      if (id) ids.add(id);
+    }
+    return {
+      questions,
+      answer: (reply) =>
+        reply?.messageId
+          ? ids.has(reply.messageId)
+          : nodes.has(reply?.node) || keys.has(reply?.unit),
+    };
+  }
+
   function lastPromptId(doc) {
     return promptIdOf(newestPrompt(doc)?.node);
   }
@@ -1581,6 +1617,7 @@
     hasPrompt,
     lastPromptId,
     followsPrompt,
+    priorTurns,
     promptUnit,
     redraws,
     writingAnswer,

@@ -36,6 +36,7 @@
   let pendingUnit = kept?.pendingUnit;
   let fragment = kept?.fragment;
   let hiddenAtLoss = kept?.hiddenAtLoss;
+  let earlier = kept?.earlier;
   // A stop control can outlive its conversation. Until a fresh cycle,
   // an unchanged history answer on the destination isn't new writing.
   let crossing =
@@ -46,8 +47,10 @@
     return !!owner && owner !== page.conversationId(location.href);
   }
   function locate(prompt) {
-    if (!prompt || !conversation || promptPages.has(prompt)) return;
-    promptPages.set(prompt, conversation);
+    const here = page.conversationId(location.href);
+    if (!prompt || !here || here !== conversation || promptPages.has(prompt))
+      return;
+    promptPages.set(prompt, here);
     if (promptPages.size > 64)
       promptPages.delete(promptPages.keys().next().value);
   }
@@ -58,6 +61,7 @@
     (wasStreaming && kept?.wasStreaming === false && pendingPrompt);
   function pending(id) {
     if (pendingPrompt !== id) {
+      earlier = id ? page.priorTurns(document, id) : null;
       restarted = null;
       hiddenAtLoss = null;
     }
@@ -77,6 +81,7 @@
     JSON.stringify([page.conversationId(location.href), reply.unit]);
 
   function knownOwner(reply) {
+    if (earlier?.answer(reply)) return false;
     if (reply?.messageId) return answerPrompts.get(reply.messageId);
     const node = byNode.get(reply?.node);
     const unit = byUnit.get(unitOf(reply));
@@ -93,7 +98,12 @@
   }
 
   function remember(prompt, reply) {
-    if (stopped || !reply) return;
+    if (
+      stopped ||
+      !reply ||
+      (conversation && conversation !== page.conversationId(location.href))
+    )
+      return;
     const id = reply.messageId;
     // A rejected answer can still be the bridge between two redraws.
     // Carry forward an existing exclusion even in a partial view. Never
@@ -273,10 +283,20 @@
     if (fragment) markCut(fragment.prompt, fragment.messageId, fragment.length);
     if (!reply) return;
     const owner = knownOwner(reply);
-    // An unknown historical answer says nothing about the current prompt.
-    // In a partial view only a known id can add to its own floor.
-    if (owner && (!pendingPrompt || owner === pendingPrompt))
-      markCut(owner, reply.messageId, size(reply));
+    // An unpaired fragment can veto that answer, never establish its
+    // ownership. Only retain a question floor when the waiting question
+    // itself is visible before it. Never borrow another turn's length.
+    const visible = answeredPrompt();
+    if (owner === false || (owner && pendingPrompt && owner !== pendingPrompt))
+      return;
+    const matches =
+      pendingPrompt &&
+      visible === pendingPrompt &&
+      (!fragment?.messageId ||
+        !reply.messageId ||
+        fragment.messageId === reply.messageId);
+    const prompt = owner === undefined ? (matches ? visible : null) : owner;
+    markCut(prompt, reply.messageId, size(reply));
   }
   function incomplete(reply) {
     if (!reply || !cutSizes.size) return false;
@@ -289,6 +309,12 @@
 
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
+    if (
+      stopped ||
+      way.leaving ||
+      (conversation && conversation !== page.conversationId(location.href))
+    )
+      return;
     // A long idle interval alone may predate a completely new answer.
     // Only an actual offline event gives us the DOM at the moment of loss.
     if (
@@ -495,6 +521,32 @@
     }, 1000);
   }
 
+  function advances(id) {
+    if (
+      !id ||
+      id === pendingPrompt ||
+      id === done ||
+      foreign(id) ||
+      promptPages.has(id) ||
+      earlier?.questions.has(id) ||
+      page.behind(document)
+    )
+      return false;
+    if (page.followsPrompt(document, pendingPrompt)) return true;
+    if (
+      restarted !== pendingPrompt ||
+      id === hiddenAtLoss ||
+      !pendingUnit ||
+      pendingUnit !== page.promptUnit(document)
+    )
+      return false;
+    // In a reused slot an old answer can linger until the next id is
+    // drawn. A known third turn (even under a changed question id) is
+    // history, not a replacement. Its control cannot take over our wait.
+    const owner = knownOwner(page.writingAnswer(document, id));
+    return owner === undefined || owner === pendingPrompt;
+  }
+
   function settle() {
     if (stopped) return;
     beat();
@@ -542,20 +594,7 @@
     if (streaming && !wasStreaming) restarted = pendingPrompt;
     if (pendingPrompt && expecting) {
       const id = page.lastPromptId(document);
-      if (
-        id &&
-        id !== pendingPrompt &&
-        id !== done &&
-        !foreign(id) &&
-        !page.behind(document) &&
-        (page.followsPrompt(document, pendingPrompt) ||
-          // A replacement in the same question slot can begin a new
-          // generation. A redraw of a previous slot cannot.
-          (restarted === pendingPrompt &&
-            id !== hiddenAtLoss &&
-            pendingUnit &&
-            pendingUnit === page.promptUnit(document)))
-      ) {
+      if (advances(id)) {
         pending(id);
         cancelStop();
       }
@@ -1233,18 +1272,22 @@
         return false;
       }
       afterPause((stable) => {
-        const now = readReply();
-        const told =
+        // A read records ownership and length, so invalidate an old
+        // callback before inspecting the successor page, not afterwards.
+        const current =
           stable &&
           !stopped &&
           !way.leaving &&
+          here === page.conversationId(location.href) &&
+          newest === page.lastPromptId(document);
+        const now = current ? readReply() : null;
+        const told =
+          current &&
           !stale &&
           navigator.onLine !== false &&
           !page.cutOff(document) &&
           !page.broke(document) &&
-          here === page.conversationId(location.href) &&
           !page.behind(document) &&
-          newest === page.lastPromptId(document) &&
           belongs(newest, now) &&
           !incomplete(now) &&
           ready() &&
@@ -1411,6 +1454,7 @@
       promptPages,
       crossing,
       hiddenAtLoss,
+      earlier,
       emptyStop,
       lostAtStart,
       answerPrompts,
