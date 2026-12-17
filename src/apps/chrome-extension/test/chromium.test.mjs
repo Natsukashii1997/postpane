@@ -1149,6 +1149,18 @@ test("relay recovery: a second live tab can confirm the same reply, never a diff
       ].at(-1);
       unit.setAttribute("data-chatgpt-search-message-ids", id);
     }, message);
+    // The sibling already observed this answer under "other". Changing
+    // only the prompt must not transfer ownership, even with matching ids.
+    assert.equal((await read()).outcome, "streaming");
+    // Both tabs now show the same fresh answer to p2.
+    for (const target of [page, sibling]) {
+      await target.evaluate(() => {
+        const unit = document.querySelector(
+          '[data-chatgpt-search-unit-key$=":3:assistant"]',
+        );
+        unit.setAttribute("data-chatgpt-search-message-ids", "fresh-p2");
+      });
+    }
     const answer = await read();
     assert.equal(answer.outcome, "told");
     assert.equal(answer.promptId, "p2");

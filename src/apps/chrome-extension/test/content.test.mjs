@@ -2645,3 +2645,38 @@ for (const replacement of [null, "a2"]) {
     },
   );
 }
+
+test("receipt 754: a known old answer cannot vouch for a fresh copy in another tab", async () => {
+  const page = await at("/c/" + OPENED, () => {
+    const turn = document.querySelector(
+      '[data-chatgpt-search-unit-key$=":2:user"]',
+    );
+    turn.dataset.chatgptSearchMessageIds = "old";
+  });
+  try {
+    await page.evaluate(() => {
+      const turn = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      );
+      turn.dataset.chatgptSearchMessageIds = "new";
+      const slot = document.getElementById("slot");
+      slot.type = "button";
+      slot.setAttribute("aria-label", "停止");
+    });
+    const untrusted = await reread(page);
+    assert.equal(untrusted.streaming, true);
+    assert.equal(untrusted.promptId, "new");
+    assert.deepEqual(untrusted.progress, { id: null, chars: 0 });
+    await page.evaluate(() => {
+      const reply = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":3:assistant"]',
+      );
+      reply.dataset.chatgptSearchMessageIds = "fresh";
+    });
+    const fresh = await reread(page);
+    assert.equal(fresh.progress.id, "fresh");
+    assert.ok(fresh.progress.chars > 0);
+  } finally {
+    await page.close();
+  }
+});
