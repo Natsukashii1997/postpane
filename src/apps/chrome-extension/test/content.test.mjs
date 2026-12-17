@@ -3209,3 +3209,296 @@ for (const first of ["node", "key"]) {
     );
   }
 }
+
+for (const order of ["nki", "kni", "nik", "kin"]) {
+  for (const batch of [false, true]) {
+    test(
+      "receipt 754: losing the old answer id during redraw - " +
+        order +
+        (batch ? " one batch" : ""),
+      async () => {
+        const page = await redraw754(true);
+        try {
+          await page.evaluate((text) => {
+            window.question754.dataset.chatgptSearchMessageIds = "q2";
+            window.question754.firstChild.textContent = text;
+            window.change754 = (sequence) => {
+              for (const key of sequence) {
+                const answer = document.getElementById("old754");
+                if (key === "n") answer.replaceWith(answer.cloneNode(true));
+                if (key === "k")
+                  answer.dataset.chatgptSearchUnitKey = "x:7:assistant";
+                if (key === "i") delete answer.dataset.chatgptSearchMessageIds;
+              }
+            };
+          }, tagged754);
+          for (const step of batch ? [order] : [...order]) {
+            await page.evaluate((step) => window.change754(step), step);
+            await page.clock.runFor(50);
+          }
+          await page.evaluate(() => window.toggle754(false));
+          await page.clock.runFor(1100);
+          await page.clock.resume();
+          assert.deepEqual(
+            [
+              received754(await turns(page)),
+              (await verify754(page)).ok,
+              (await reread(page)).told,
+            ],
+            [[], false, false],
+          );
+        } finally {
+          await page.close();
+        }
+      },
+    );
+  }
+}
+
+for (const edge of [
+  "button first",
+  "same batch",
+  "button last",
+  "handover",
+  "route",
+  "route handover",
+  "home",
+]) {
+  test(
+    "receipt 754: a fresh pair replaces a pending turn - " + edge,
+    async () => {
+      const route = edge.startsWith("route");
+      const home = edge === "home";
+      const page = await at(
+        home ? "/" : "/c/" + (route ? OPENED.slice(0, -1) + "2" : OPENED),
+      );
+      try {
+        const now = Date.now();
+        await page.clock.install({ time: new Date(now) });
+        await page.clock.pauseAt(new Date(now + 2000));
+        const tick = (ms) => page.clock.runFor(ms);
+        await page.evaluate((text) => {
+          const slot = document.getElementById("slot");
+          window.writing754 = (on) => {
+            slot.type = on ? "button" : "submit";
+            slot.setAttribute("aria-label", on ? "停止" : "发送");
+          };
+          window.pair754 = (n, reuse = false) => {
+            if (!reuse) {
+              document
+                .querySelector("main")
+                .insertAdjacentHTML(
+                  "beforeend",
+                  `<div data-chatgpt-search-unit-key="x:${4 + 2 * n}:user"><div data-user-message-bubble></div></div>` +
+                    `<div data-chatgpt-search-unit-key="x:${5 + 2 * n}:assistant"><p data-d-component="text"></p></div>`,
+                );
+              window.answer754 =
+                document.querySelector("main").lastElementChild;
+            }
+            const q = window.answer754.previousElementSibling;
+            q.dataset.chatgptSearchMessageIds = "q" + n;
+            q.firstChild.textContent = n === 2 ? text : "earlier";
+            window.answer754.dataset.chatgptSearchMessageIds = "a" + n;
+            window.answer754.firstChild.textContent = ["history", "", "new"][n];
+          };
+        }, tagged754);
+        if (!home) {
+          await page.evaluate(() => {
+            window.pair754(1);
+            window.writing754(true);
+          });
+          await tick(400);
+          assert.ok(
+            (await turns(page)).some(
+              (m) => m.phase === "start" && m.promptId === "q1",
+            ),
+          );
+          await page.evaluate(() => window.writing754(false));
+          await tick(200);
+          if (edge === "button first")
+            await page.evaluate(() => window.writing754(true));
+          await tick(100);
+        }
+        if (route) {
+          await page.evaluate((id) => {
+            history.pushState({}, "", "/c/" + id);
+            window.answer754.previousElementSibling.remove();
+            window.answer754.remove();
+            window.pair754(0);
+          }, OPENED);
+          if (edge === "route handover")
+            await page.addScriptTag({ path: scripts[1] });
+          await tick(1500);
+          assert.deepEqual(received754(await turns(page)), []);
+        }
+        await page.evaluate(
+          ({ reuse, late }) => {
+            window.pair754(2, reuse);
+            if (!late) window.writing754(true);
+          },
+          { reuse: !route && !home, late: edge === "button last" },
+        );
+        if (edge === "button last") {
+          await tick(50);
+          await page.evaluate(() => window.writing754(true));
+        }
+        if (edge === "handover") await page.addScriptTag({ path: scripts[1] });
+        await tick(500);
+        if (home) {
+          await page.evaluate((id) => {
+            history.pushState({}, "", "/c/" + id);
+            window.answer754.firstChild.textContent = "new";
+          }, OPENED);
+          await tick(400);
+        }
+        await page.evaluate(() => window.writing754(false));
+        await tick(3500);
+        const natural = received754(await turns(page));
+        await page.clock.resume();
+        const check = async (id) => {
+          const [verified, read, copy] = await Promise.all([
+            verify754(page),
+            reread(page),
+            reread(page, {
+              op: "rereadSame",
+              verifyOnly: true,
+              conversation: OPENED,
+              promptId: "q2",
+              progress: { id, chars: 3 },
+            }),
+          ]);
+          return [verified.ok, read.told, copy.verified?.messageId];
+        };
+        const arrived = await check("a2");
+        if (!home) {
+          await page.evaluate(() => {
+            window.answer754.dataset.chatgptSearchMessageIds = "a1";
+          });
+          assert.deepEqual(await check("a1"), [false, false, undefined]);
+        }
+        assert.deepEqual(
+          [natural, arrived],
+          [[["q2", "a2", undefined]], [true, true, "a2"]],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+for (const edge of ["verify", "reread", "stop", "history"]) {
+  test(
+    "receipt 754: a cut keeps only this turn's latest read - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      const history = edge === "history";
+      try {
+        await page.evaluate((text) => {
+          const main = document.querySelector("main");
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div>' +
+              '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div>',
+          );
+          document.getElementById("q754").firstChild.textContent = text;
+          window.toggle754(true);
+        }, tagged754);
+        await page.clock.runFor(400);
+        assert.ok(
+          (await turns(page)).some(
+            (m) => m.phase === "start" && m.promptId === "q2",
+          ),
+        );
+        await page.clock.runFor(50);
+        if (!history) {
+          await page.evaluate(
+            () =>
+              (document.querySelector("#a754 p").textContent =
+                "part continued"),
+          );
+          if (edge === "verify")
+            assert.deepEqual(await verify754(page), {
+              ok: true,
+              promptId: "q2",
+            });
+          if (edge === "reread")
+            assert.deepEqual((await reread(page)).progress, {
+              id: "a2",
+              chars: 14,
+            });
+          if (edge === "stop")
+            await page.evaluate(() => window.toggle754(false));
+        }
+        const visible = await page.evaluate((history) => {
+          const main = document.querySelector("main");
+          window.recent754 = Array.from(main.children);
+          if (history) {
+            main.replaceChildren(main.firstElementChild);
+            main.querySelector(
+              '[data-chatgpt-search-unit-key$=":user"]',
+            ).dataset.chatgptSearchMessageIds = "q0";
+            const old = main.querySelector(
+              '[data-chatgpt-search-unit-key$=":assistant"]',
+            );
+            old.dataset.chatgptSearchMessageIds = "a0";
+            old.querySelector("p").textContent = "0".repeat(18);
+          } else document.getElementById("a754").remove();
+          main.style.cssText = "height:200px;overflow-y:auto";
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div style="height:3000px"></div>',
+          );
+          window.dispatchEvent(new Event("offline"));
+          window.toggle754(false);
+          const p = window.PostPanePage;
+          return [
+            p.behind(document),
+            p.lastPromptId(document),
+            p.lastReply(document).messageId,
+          ];
+        }, history);
+        assert.deepEqual(
+          visible,
+          history ? [true, "q0", "a0"] : [true, "q2", "a1"],
+        );
+        await page.clock.runFor(200);
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("online"));
+          window.toggle754(true);
+        });
+        await page.clock.runFor(50);
+        await page.evaluate((history) => {
+          const main = document.querySelector("main");
+          main.style.cssText = "";
+          main.replaceChildren(...window.recent754);
+          if (history)
+            document.querySelector("#a754 p").textContent = "part done";
+          window.toggle754(false);
+        }, history);
+        await page.clock.runFor(600);
+        await page.clock.resume();
+        const natural = received754(await turns(page));
+        const verified = await verify754(page);
+        const copy = await reread(page, {
+          op: "rereadSame",
+          verifyOnly: true,
+          conversation: OPENED,
+          promptId: "q2",
+          progress: { id: "a2", chars: 4 },
+        });
+        const read = await reread(page);
+        assert.deepEqual(
+          [natural, verified.ok, copy.verified?.reply, read.told],
+          [
+            [["q2", "a2", history ? undefined : true]],
+            history,
+            history ? "part done" : undefined,
+            history,
+          ],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
