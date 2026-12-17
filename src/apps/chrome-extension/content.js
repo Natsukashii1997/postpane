@@ -60,14 +60,20 @@
   // A copy that stepped aside knew which reply it told last, and whether
   // one is due (words it sent, not answered yet): with those, a page that
   // was only slow to answer loses no reply to the script put in again.
+  // When first injected mid-answer, done deliberately suppresses the
+  // start's prompt id. It does not erase the visible answer's owner.
+  const initial = page.lastReply(document);
+  remember(answeredPrompt(), initial?.messageId);
   let reported = kept
     ? kept.reported
     : wasStreaming
       ? null
-      : (page.lastReply(document)?.messageId ?? null);
+      : (initial?.messageId ?? null);
   // How long that reply was as told: the same one written on since, its end
   // seen again, is told again, whole (#669).
-  let reportedChars = kept ? (kept.reportedChars ?? Infinity) : shownChars();
+  let reportedChars = kept
+    ? (kept.reportedChars ?? Infinity)
+    : (initial?.markdown.length ?? 0);
   let expecting = wasStreaming || !!kept?.expecting;
   // This page is not to be gone by until it is loaded again (#669): it says
   // itself that it was cut off; or the machine slept or the network went
@@ -146,8 +152,27 @@
   let begunAt = 0;
   let timer = null;
 
-  function shownChars() {
-    return page.lastReply(document)?.markdown.length ?? 0;
+  // A new stop control restarts the stability clock, not the interrupted
+  // answer. Keep a per-document lower bound across reinjection. No words.
+  const cutSizes = kept?.cutSizes ?? new Map();
+  const size = (reply) => reply.markdown.replace(/\s/g, "").length;
+  function rememberCut(reply) {
+    if (!reply || !page.answered(document)) return;
+    // A cut fragment can be drawn before its answer id. Keep the
+    // prompt's floor until we can identify an answer.
+    const prompt = page.lastPromptId(document);
+    if (!reply.messageId && !prompt) return;
+    const id = reply.messageId ? "a:" + reply.messageId : "q:" + prompt;
+    cutSizes.set(id, Math.max(cutSizes.get(id) ?? 0, size(reply)));
+    if (cutSizes.size > 32) cutSizes.delete(cutSizes.keys().next().value);
+  }
+  function incomplete(reply) {
+    if (!reply || !cutSizes.size) return false;
+    const limit = Math.max(
+      cutSizes.get("a:" + reply.messageId) ?? -1,
+      cutSizes.get("q:" + page.lastPromptId(document)) ?? -1,
+    );
+    return limit >= 0 && size(reply) <= limit;
   }
 
   /** The way to ChatGPT was lost for a while. */
@@ -159,8 +184,10 @@
       ((event?.type === "offline" && page.streaming(document)) || onTheWay())
     )
       lostAtStart = true;
-    if (lostAtStart || wasStreaming || expecting || way.going || way.at)
+    if (lostAtStart || wasStreaming || expecting || way.going || way.at) {
       stale = true;
+      rememberCut(page.lastReply(document));
+    }
   }
   function beat() {
     const now = Date.now();
@@ -270,11 +297,14 @@
    * the answer was stopped before a word of it (#526, owner 2026-11-24).
    * Told so, PostPane holds no words back for it; nothing else hears it. */
   function watchStop(prompt) {
+    const here = page.conversationId(location.href);
     const cycle = writingCycle;
     const newest = page.lastPromptId(document);
     const same = () =>
       !stopped &&
       cycle === writingCycle &&
+      here === page.conversationId(location.href) &&
+      (!prompt || prompt === newest) &&
       !wasStreaming &&
       unwritten() &&
       page.lastPromptId(document) === newest;
@@ -282,6 +312,9 @@
       if (!same()) return;
       setTimeout(() => {
         if (!same()) return;
+        // Only this empty prompt stopped. Keep its answer ids and keep
+        // listening: the next turn may complete between ordinary samples.
+        if (newest && pendingPrompt === newest) pendingPrompt = null;
         tell({
           type: "turn",
           phase: "stopped",
@@ -329,12 +362,26 @@
       // name: tell it again now that it has one.
       if (now && streaming && wasStreaming) tellStart();
     }
-    if (streaming) expecting = true;
+    if (streaming) {
+      // Before the first cut receipt settles, a fragment may have filled
+      // an empty shell. A reappearing button cannot vouch for that text.
+      if (
+        !wasStreaming &&
+        stale &&
+        expecting &&
+        (pendingPrompt || begun || done) === page.lastPromptId(document)
+      )
+        rememberCut(page.lastReply(document));
+      expecting = true;
+    }
+    const seen = streaming ? null : page.lastReply(document);
     if (!expecting && !streaming) {
-      const id = page.lastReply(document)?.messageId ?? reported;
-      if (id !== reported) reportedChars = shownChars();
+      const id = seen?.messageId ?? reported;
+      if (id !== reported) reportedChars = seen?.markdown.length ?? 0;
       reported = id;
-      done = answeredPrompt() ?? done;
+      const answered = answeredPrompt();
+      remember(answered, seen?.messageId);
+      done = answered ?? done;
     }
     // Written from here on as the page sees it.
     if (streaming && !wasStreaming) {
@@ -353,6 +400,10 @@
     const cut = !streaming && (page.cutOff(document) || ended);
     if (back) sentWords = null;
     if (back || cut) stale = true;
+    if (!streaming && (wasStreaming || expecting)) {
+      if (stale) rememberCut(seen);
+      else if (incomplete(seen)) stale = true;
+    }
     if (back || (cut && !alarmed)) tell({ type: "stale", conversation: now });
     alarmed = cut;
     const writing = streaming ? writingFor() : null;
@@ -363,8 +414,11 @@
     else if (writing && writing !== begun)
       tellStart({ again: true, at: begunAt });
     if (streaming) {
-      const answer = writing && page.writingAnswer(document, writing);
-      remember(writing, answer?.id);
+      // A script injected during writing can see the answer id only
+      // later; even a start that names no prompt must retain this pair.
+      const visible = writing || page.lastPromptId(document);
+      const answer = visible && page.writingAnswer(document, visible);
+      remember(visible, answer?.id);
       observation =
         now &&
         begun &&
@@ -385,13 +439,10 @@
     // A finished turn is a stop button that went away, or a reply this page has
     // not reported yet: a background tab may never be sampled mid-stream.
     const fresh =
-      expecting &&
-      !streaming &&
-      (page.lastReply(document)?.messageId ?? null) !== reported;
+      expecting && !streaming && (seen?.messageId ?? null) !== reported;
     // Stopped before a word was written (#526): no end comes of it.
     if (!streaming && wasStreaming) watchStop(begun);
     if (!streaming && (wasStreaming || fresh)) {
-      const seen = page.lastReply(document);
       const prompt = page.lastPromptId(document);
       const ended = wasStreaming;
       const observed = observation;
@@ -444,6 +495,7 @@
           if (!alarmed) tell({ type: "stale", conversation: now });
           alarmed = true;
         }
+        if (stale) rememberCut(reply);
         const { webWritingAt, webDoneAt } = observed ?? {};
         tellComplete(
           reply,
@@ -629,6 +681,7 @@
         page.marked(document, request).marked;
       if (checking || matches?.length) {
         const id = page.lastPromptId(document);
+        const answer = page.answered(document) && page.lastReply(document);
         const found =
           bound &&
           command.conversation &&
@@ -643,10 +696,9 @@
           matches?.length === 1 &&
           matches[0] === id &&
           // A prompt alone can be an optimistic echo while offline (#669).
+          (!answer || (belongs(id, answer.messageId) && !incomplete(answer))) &&
           ((page.streaming(document) && writingFor() === id) ||
-            (page.answered(document) &&
-              belongs(id, page.lastReply(document)?.messageId) &&
-              !!page.lastReply(document)?.markdown.trim())) &&
+            !!answer?.markdown?.trim()) &&
           page.matchesPrompt(document, words);
         // An independent receipt can win while the first command still
         // waits for an editor. Retire only that write, even if its prompt
@@ -915,7 +967,11 @@
         reply({ ok: false });
         return false;
       }
-      if (page.cutOff(document)) stale = true;
+      if (
+        page.cutOff(document) ||
+        (incomplete(seen) && !page.streaming(document))
+      )
+        stale = true;
       if (stale && !page.streaming(document)) {
         reply({
           ok: true,
@@ -990,6 +1046,7 @@
           !page.behind(document) &&
           newest === page.lastPromptId(document) &&
           belongs(newest, now?.messageId) &&
+          !incomplete(now) &&
           ready() &&
           matches(now) &&
           now?.messageId === seen.messageId &&
@@ -1147,6 +1204,7 @@
       pendingPrompt,
       lostAtStart,
       answerPrompts,
+      cutSizes,
       reported,
       reportedChars,
       expecting,
