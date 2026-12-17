@@ -1942,7 +1942,7 @@ for (const change of [
       assert.ok(start);
       const edge = await page.evaluate(async (change) => {
         const later = window.setTimeout;
-        if (change !== "resumed")
+        if (change !== "resumed" && change !== "new prompt")
           window.setTimeout = (run, ms, ...rest) =>
             later(run, ms === 400 ? 30000 : ms, ...rest);
         const slot = document.getElementById("slot");
@@ -1987,6 +1987,44 @@ for (const change of [
       if (change === "new prompt") {
         assert.ok(
           done.every((m) => !("webWritingAt" in m || "webDoneAt" in m)),
+        );
+        assert.deepEqual(
+          done,
+          [],
+          "the old answer cannot belong to another prompt",
+        );
+        assert.equal((await reread(page)).told, false);
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        });
+        const other = await turnsWhen(page, (ms) =>
+          ms.some((m) => m.phase === "start" && m.promptId === "other"),
+        );
+        assert.ok(
+          other.some((m) => m.phase === "start" && m.promptId === "other"),
+        );
+        await page.evaluate(() => {
+          const answer = document.querySelector(
+            '[data-chatgpt-search-message-ids="a754"]',
+          );
+          answer.dataset.chatgptSearchMessageIds = "another";
+          answer.querySelector("p").textContent = "new answer";
+          const slot = document.getElementById("slot");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        });
+        const again = await turnsWhen(
+          page,
+          (ms) => ms.some((m) => m.phase === "complete"),
+          3000,
+        );
+        assert.deepEqual(
+          again
+            .filter((m) => m.phase === "complete")
+            .map((m) => [m.promptId, m.messageId, m.reply]),
+          [["other", "another", "new answer"]],
         );
       } else {
         assert.equal(done.length, 1);
@@ -2082,3 +2120,133 @@ test("send 754: validate a project on a browser without URL.canParse", async () 
   );
   await page.close();
 });
+
+// Pause the existing 400ms sampler and 600ms stability callbacks separately,
+// so each mutation can be placed after sampling and before certification.
+async function stopping754(handover = false) {
+  const page = await at("/c/" + OPENED);
+  await page.evaluate(() => {
+    const slot = document.getElementById("slot");
+    slot.type = "button";
+    slot.setAttribute("aria-label", "停止");
+    document
+      .querySelector("main")
+      .insertAdjacentHTML(
+        "beforeend",
+        '<div data-content-search-turn-key="q"><div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q754"><div data-user-message-bubble>pending</div></div>' +
+          '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a754"><p data-d-component="text">text</p></div></div>',
+      );
+  });
+  const start = await turnsWhen(
+    page,
+    (ms) => ms.some((m) => m.phase === "start" && m.promptId === "q754"),
+    3000,
+  );
+  assert.ok(start.some((m) => m.promptId === "q754"));
+  if (handover) await page.addScriptTag({ path: scripts[1] });
+  await page.evaluate(() => {
+    const later = window.setTimeout;
+    const queues = { 400: [], 600: [] };
+    window.setTimeout = (run, ms, ...args) => {
+      if (!queues[ms]) return later(run, ms, ...args);
+      queues[ms].push(() => run(...args));
+      return -1;
+    };
+    window.take754 = (ms) => queues[ms].splice(0);
+    const slot = document.getElementById("slot");
+    slot.type = "submit";
+    slot.setAttribute("aria-label", "发送");
+  });
+  const pending = await page.evaluate(() => {
+    for (const run of window.take754(400)) run();
+    window.first754 = window.take754(600);
+    return window.first754.length;
+  });
+  assert.ok(pending >= 2);
+  return page;
+}
+
+for (const fault of ["cut", "error", "offline"]) {
+  test(
+    "stability 754: the last read catches a late " +
+      fault +
+      " before any ordinary sample",
+    async () => {
+      const page = await stopping754();
+      await page.evaluate((fault) => {
+        if (fault === "offline") window.dispatchEvent(new Event("offline"));
+        else
+          document
+            .querySelector("[data-content-search-turn-key]")
+            .insertAdjacentHTML(
+              "beforeend",
+              fault === "cut"
+                ? '<i class="text-chatgpt-recovery"></i>'
+                : '<aside role="alert">error</aside>',
+            );
+        for (const run of window.first754) run();
+      }, fault);
+      const done = (await turns(page)).filter((m) => m.phase === "complete");
+      assert.deepEqual(
+        done.map((m) => [m.messageId, m.cut, m.webDoneAt]),
+        [["a754", true, undefined]],
+      );
+      const check = await reread(page);
+      assert.equal(check.told, false);
+      assert.equal(check.stale, true);
+      await page.close();
+    },
+  );
+}
+
+for (const pulse of ["label", "test id", "temporary", "handover"]) {
+  test(
+    "stability 754: one batch of resumed writing cancels the first read - " +
+      pulse,
+    async () => {
+      const page = await stopping754(pulse === "handover");
+      await page.evaluate((pulse) => {
+        const slot = document.getElementById("slot");
+        window.listener(
+          { op: "reread" },
+          {},
+          (status) => (window.reread754 = status),
+        );
+        window.first754.push(...window.take754(600));
+        if (pulse === "temporary") {
+          const stop = document.createElement("button");
+          stop.dataset.testid = "stop-button";
+          slot.after(stop);
+          stop.remove();
+        } else if (pulse === "test id") {
+          slot.dataset.testid = "stop-button";
+          delete slot.dataset.testid;
+        } else {
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        }
+      }, pulse);
+      const told = await page.evaluate(() => {
+        for (const run of window.first754) run();
+        return window.reread754?.told;
+      });
+      assert.deepEqual(
+        (await turns(page)).filter((m) => m.phase === "complete"),
+        [],
+      );
+      assert.equal(told, false);
+      await page.evaluate(() => {
+        for (const run of window.take754(400)) run();
+        for (const run of window.take754(600)) run();
+      });
+      const done = (await turns(page)).filter((m) => m.phase === "complete");
+      assert.deepEqual(
+        done.map((m) => [m.promptId, m.messageId, m.webDoneAt]),
+        [["q754", "a754", undefined]],
+      );
+      await page.close();
+    },
+  );
+}
