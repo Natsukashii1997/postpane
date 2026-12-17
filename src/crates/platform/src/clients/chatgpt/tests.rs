@@ -589,6 +589,75 @@ impl Peer for Sink {
 }
 
 #[test]
+fn cut_754_only_a_reliable_answer_reaches_the_inbox_and_listener() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let shared = Shared::new(data.clone());
+    let peer = shared.attach(Box::new(Sink));
+    let mut frame = json!({"type":"turn","phase":"complete","conversation":"68a1",
+        "prompt":"【驿窗送审 h1~0】\n审核","promptId":"p1","messageId":"m1",
+        "reply":"断线残文","cut":true});
+    // The page can report a turn before the opening is acknowledged and
+    // before anyone listens. Neither place may remember a partial reply.
+    shared.inbound(peer, frame.clone());
+    frame["prompt"] = Value::Null;
+    frame["unreadable"] = json!(true);
+    shared.inbound(peer, frame.clone());
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let into = heard.clone();
+    shared.listening.listen(Arc::new(move |message| {
+        if message["type"] == "turn" {
+            into.lock().unwrap().push(message.clone());
+        }
+    }));
+    shared.inbound(
+        peer,
+        json!({"type":"opened","requestId":"h1~0","ok":true,
+        "conversation":"68a1","title":"审核"}),
+    );
+    frame["prompt"] = json!("审核");
+    frame.as_object_mut().unwrap().remove("unreadable");
+    shared.inbound(peer, frame.clone());
+    let inbox = data.join("hooks").join("inbox");
+    assert!(!fs::read_dir(&inbox).is_ok_and(|mut it| it.next().is_some()));
+    assert!(heard.lock().unwrap().is_empty());
+
+    // Older copies omit cut altogether on the good answer.
+    frame.as_object_mut().unwrap().remove("cut");
+    frame["reply"] = json!("重新读取后的完整回答");
+    shared.inbound(peer, frame.clone());
+    assert_eq!(*heard.lock().unwrap(), [frame]);
+    let files: Vec<_> = fs::read_dir(inbox).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    let bytes = fs::read(files[0].as_ref().unwrap().path()).unwrap();
+    let hook: agent_hud_agents::HookEvent = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(hook.data["message"], "重新读取后的完整回答");
+    assert_eq!(hook.data["review"], true);
+}
+
+#[test]
+fn cut_754_a_personal_chat_still_reports_to_the_sidebar_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let shared = Shared::new(data.clone());
+    let peer = shared.attach(Box::new(Sink));
+    shared.inbound(
+        peer,
+        json!({"type":"turn","phase":"complete","conversation":"68a2",
+        "prompt":"规划两天行程","reply":"沿湖走","messageId":"m2","cut":true}),
+    );
+    shared
+        .listening
+        .listen(Arc::new(|_| panic!("a cut must not reach a handoff")));
+    let inbox = data.join("hooks").join("inbox");
+    let event = fs::read_dir(inbox).unwrap().next().unwrap().unwrap();
+    let hook: agent_hud_agents::HookEvent =
+        serde_json::from_slice(&fs::read(event.path()).unwrap()).unwrap();
+    assert_eq!(hook.data["message"], "沿湖走");
+    assert_eq!(hook.data["review"], false);
+}
+
+#[test]
 fn a_new_connection_has_no_version_until_it_says_hello() {
     let temp = tempfile::tempdir().unwrap();
     let shared = Shared::new(temp.path().join("data"));

@@ -29,6 +29,98 @@ fn kind_count(handoff: &Handoff, kind: StepKind) -> usize {
     handoff.steps.iter().filter(|s| s.kind == kind).count()
 }
 
+// An old extension can report a disconnected page before 'opened' reaches
+// the listener. Even convincing last lines are not a completed review.
+#[test]
+fn cut_754_before_opening_is_not_saved_for_catch_up() {
+    let (temp, desk) = desk();
+    let desk = std::rc::Rc::new(desk);
+    let listener = desk.clone();
+    let lines = Fake {
+        asked_as: RefCell::new(Some("p1".into())),
+        on_open: Some(Box::new(move || {
+            let mut cut = answered("审查出口：通过\n结论：通过", "m1", "p1");
+            cut["prompt"] = json!(asked());
+            cut["cut"] = json!(true);
+            assert!(!listener.observe(&cut, 2));
+        })),
+        ..Default::default()
+    };
+    let handoff = opened(&desk, &lines);
+    let data = temp.path().join("data");
+    desk.drive(&lines, 3);
+    assert!(lines.prompts.borrow().is_empty());
+    assert_eq!(kind_count(&kept(&desk), StepKind::Reply), 0);
+    assert_eq!(book::archived(&data, &handoff.id, 1), None);
+    // The first reliable read of this same message is the only answer.
+    let mut whole = answered(WHOLE, "m1", "p1");
+    whole["reread"] = json!(true);
+    assert!(desk.observe(&whole, 4));
+    assert!(!desk.observe(&whole, 5));
+    desk.drive(&lines, 6);
+    assert_eq!(
+        book::archived(&data, &handoff.id, 1).as_deref(),
+        Some(WHOLE)
+    );
+    assert_eq!(kind_count(&kept(&desk), StepKind::Reply), 1);
+    assert_eq!(sent_as(&lines, "reply").len(), 1);
+    assert!(sent_as(&lines, "reply")[0].1.contains("其余没有问题"));
+}
+
+#[test]
+fn cut_754_does_not_evict_a_good_early_answer() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let Started::Opening { handoff, .. } = desk
+        .start(&lines, "s1", None, "t", None, "brief", false, 1)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut whole = answered(WHOLE, "m1", "p1");
+    whole["prompt"] = json!("brief");
+    assert!(!desk.observe(&whole, 2));
+    let mut cut = answered(HALF, "m2", "p2");
+    cut["cut"] = json!(true);
+    cut["conversation"] = json!("other");
+    for _ in 0..EARLY_KEPT {
+        assert!(!desk.observe(&cut, 3));
+    }
+    desk.open(&lines, &handoff.id, "brief", None, || 4).unwrap();
+    assert_eq!(kept(&desk).answer(), WHOLE);
+}
+
+#[test]
+fn cut_754_after_opening_neither_ends_the_turn_nor_overwrites_a_full_answer() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p1".into());
+    let handoff = opened(&desk, &lines);
+    let data = temp.path().join("data");
+    let start = json!({"type":"turn","phase":"start","conversation":"c-new","promptId":"p1"});
+    desk.observe(&start, 3);
+    let mut cut = answered(HALF, "m1", "p1");
+    cut["cut"] = json!(true);
+    assert!(!desk.observe(&cut, 4));
+    assert!(kept(&desk).writing(4));
+    assert_eq!(book::archived(&data, &handoff.id, 1), None);
+    let mut whole = answered(WHOLE, "m1", "p1");
+    whole["cut"] = json!(false);
+    assert!(desk.observe(&whole, 5));
+    assert!(!kept(&desk).writing(5));
+    cut["reply"] = json!(format!("{WHOLE}\n过期残文"));
+    assert!(!desk.observe(&cut, 6));
+    assert_eq!(
+        book::archived(&data, &handoff.id, 1).as_deref(),
+        Some(WHOLE)
+    );
+    desk.drive(&lines, 7);
+    let sent = sent_as(&lines, "reply");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("其余没有问题"));
+    assert!(!sent[0].1.contains("过期残文"));
+}
+
 /// A review asked as prompt p1, its first half taken at 3 as answer m1, and
 /// the ask to mend it gone, as far as was known, as prompt p2 at 4.
 fn halved(desk: &Desk, lines: &Fake) -> Handoff {
