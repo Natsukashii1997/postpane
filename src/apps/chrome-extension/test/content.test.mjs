@@ -2680,3 +2680,203 @@ test("receipt 754: a known old answer cannot vouch for a fresh copy in another t
     await page.close();
   }
 });
+
+for (const mode of ["same node", "same unit", "changed key", "new unit"]) {
+  test("receipt 754: a missing answer id on the " + mode, async () => {
+    const page = await at(
+      "/c/" + OPENED,
+      (text) => {
+        document
+          .querySelector("main")
+          .insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q1"><div data-user-message-bubble></div></div>',
+          );
+        document.getElementById("q754").firstChild.textContent = text;
+        const slot = document.getElementById("slot");
+        slot.type = "button";
+        slot.setAttribute("aria-label", "停止");
+        window.stop754 = () => {
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        };
+      },
+      tagged754,
+    );
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now) });
+    await page.clock.pauseAt(new Date(now + 2000));
+    await page.clock.runFor(100);
+    await page.evaluate((mode) => {
+      document
+        .querySelector("main")
+        .insertAdjacentHTML(
+          "beforeend",
+          '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a1"><p data-d-component="text">old</p></div>',
+        );
+      if (mode === "same unit") window.stop754();
+    }, mode);
+    // The first read is either the stop edge or a receipt before sampling.
+    if (mode === "same unit") await page.clock.runFor(100);
+    else assert.deepEqual(await verify754(page), { ok: true, promptId: "q1" });
+    await page.evaluate(() => {
+      document.getElementById("q754").dataset.chatgptSearchMessageIds = "q2";
+    });
+    assert.equal((await verify754(page)).ok, false);
+    await page.evaluate((mode) => {
+      const old = document.getElementById("a754");
+      if (mode === "new unit") {
+        old.outerHTML =
+          '<div data-chatgpt-search-unit-key="x:7:assistant"><p data-d-component="text">new</p></div>';
+      } else {
+        old.removeAttribute("data-chatgpt-search-message-ids");
+        if (mode === "changed key")
+          old.dataset.chatgptSearchUnitKey = "x:9:assistant";
+        if (mode === "same unit") old.replaceWith(old.cloneNode(true));
+      }
+      window.stop754();
+    }, mode);
+    await page.clock.runFor(1100);
+    await page.clock.resume();
+    const check = async () => [
+      received754(await turns(page)),
+      (await verify754(page)).ok,
+      (await reread(page)).told,
+    ];
+    if (mode === "new unit") {
+      assert.deepEqual(await check(), [[["q2", null, undefined]], true, true]);
+    } else {
+      assert.deepEqual(await check(), [[], false, false]);
+      await page.evaluate(() => {
+        document.getElementById("a754").dataset.chatgptSearchMessageIds = "a1";
+      });
+      await page.waitForTimeout(1100);
+      assert.deepEqual(await check(), [[], false, false]);
+      await page.evaluate(() => {
+        const answer = document.getElementById("a754");
+        answer.dataset.chatgptSearchMessageIds = "a2";
+        answer.firstChild.textContent = "new";
+      });
+      await turnsWhen(page, incoming754, 3000);
+      assert.deepEqual(await check(), [[["q2", "a2", undefined]], true, true]);
+    }
+    await page.close();
+  });
+}
+
+for (const edge of [
+  "failed read",
+  "handover",
+  "writing sample",
+  "visible conflict",
+]) {
+  test(
+    "receipt 754: a partial redraw cannot steal the pending answer - " + edge,
+    async () => {
+      const page = await at("/c/" + OPENED, () => {
+        document.querySelector(
+          '[data-chatgpt-search-unit-key$=":2:user"]',
+        ).dataset.chatgptSearchMessageIds = "q1";
+        document.querySelector(
+          '[data-chatgpt-search-unit-key$=":3:assistant"]',
+        ).dataset.chatgptSearchMessageIds = "a1";
+      });
+      try {
+        const now = Date.now();
+        await page.clock.install({ time: new Date(now) });
+        await page.clock.pauseAt(new Date(now + 2000));
+        await page.evaluate((text) => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div>',
+            );
+          document.getElementById("q754").firstChild.textContent = text;
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        }, tagged754);
+        await page.clock.runFor(400);
+        const starts = async () =>
+          (await turns(page))
+            .filter((m) => m.phase === "start")
+            .map((m) => m.promptId);
+        assert.deepEqual(await starts(), ["q2"]);
+        const partial = await page.evaluate(() => {
+          const main = document.querySelector("main");
+          window.question754 = document.getElementById("q754");
+          window.question754.remove();
+          main.style.cssText = "height:200px;overflow-y:auto";
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div id="a754" data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text"></p></div><div id="room754" style="height:3000px"></div>',
+          );
+          const p = window.PostPanePage;
+          return [
+            p.behind(document),
+            p.lastPromptId(document),
+            p.lastReply(document)?.messageId,
+          ];
+        });
+        assert.deepEqual(partial, [true, "q1", "a2"]);
+        const check = () =>
+          reread(page, {
+            op: "rereadSame",
+            verifyOnly: true,
+            conversation: OPENED,
+            promptId: "q2",
+            progress: { id: "a2", chars: 3 },
+          });
+        if (edge === "visible conflict") {
+          await page.evaluate(() => {
+            document.getElementById("room754").style.height = "0px";
+            document.querySelector("main").style.cssText = "";
+          });
+          assert.equal(
+            await page.evaluate(() => window.PostPanePage.behind(document)),
+            false,
+          );
+          assert.equal((await check()).ok, false);
+          await page.clock.runFor(400);
+        } else if (edge === "writing sample") await page.clock.runFor(400);
+        else {
+          assert.equal((await check()).ok, false);
+          if (edge === "handover")
+            await page.addScriptTag({ path: scripts[1] });
+        }
+        await page.clock.runFor(100);
+        assert.ok(!(await starts()).includes("q1"));
+        await page.evaluate(() => {
+          const answer = document.getElementById("a754");
+          answer.before(window.question754);
+          answer.firstChild.textContent = "new";
+          document.getElementById("room754").remove();
+          document.querySelector("main").style.cssText = "";
+          const slot = document.getElementById("slot");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        });
+        await page.clock.runFor(1100);
+        await page.clock.resume();
+        const natural = received754(await turns(page));
+        const verified = await verify754(page);
+        const copy = (await check()).verified;
+        const read = await reread(page);
+        assert.deepEqual(
+          [
+            natural,
+            verified.ok,
+            read.told,
+            copy?.promptId,
+            copy?.messageId,
+            copy?.reply,
+          ],
+          [[["q2", "a2", undefined]], true, true, "q2", "a2", "new"],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
