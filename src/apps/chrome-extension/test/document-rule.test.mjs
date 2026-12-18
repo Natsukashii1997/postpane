@@ -548,8 +548,13 @@ test("P1-43 754: lost as a reread waits out its pause, the read goes to a fresh 
 // Words sent after an idle outage are on their way for half a minute: an
 // older turn's answer drawn again in that time, told cut, does not end it
 // (PP754-P1-42). Real timers, as page.js sends.
-for (const redraw of ["renumbered", "same id"]) {
-  test(`P1-42 754: an older answer ${redraw} just after the words went keeps them on their way`, async () => {
+for (const [redraw, outage] of [
+  ["renumbered", true],
+  ["same id", true],
+  ["renumbered", false],
+  ["same id", false],
+]) {
+  test(`P1-42 754: an older answer ${redraw} just after the words went keeps them on their way${outage ? "" : " - no outage"}`, async () => {
     const page = await at("/c/" + OPENED, () => {
       const q = document.querySelector(
         '[data-chatgpt-search-unit-key$=":2:user"]',
@@ -566,15 +571,17 @@ for (const redraw of ["renumbered", "same id"]) {
       window.asleep = (ms) => (slept += ms);
     });
     try {
-      await page.evaluate(() => {
-        window.dispatchEvent(new Event("offline"));
-        window.dispatchEvent(new Event("online"));
+      await page.evaluate((outage) => {
+        if (outage) {
+          window.dispatchEvent(new Event("offline"));
+          window.dispatchEvent(new Event("online"));
+        }
         window.reach = 0;
         window.fetch = async () => {
           window.reach++;
           throw new TypeError("Failed to fetch");
         };
-      });
+      }, outage);
       const words = "【驿窗送审 h754~p142】\nreview";
       const sent = await command(page, {
         op: "submit",
@@ -631,5 +638,174 @@ test("754: a document shown again from the back/forward cache", async () => {
     assert.deepEqual(await fresh(t), [true, true, "part done"]);
   } finally {
     await t.page.close();
+  }
+});
+
+// Round 7 review (head 440c0e28): what the round-6 fixes rest on, each
+// with a case that fails without it (PP754-P2-05/06/07).
+const sentNow = (t, ago = 0) =>
+  t.page.evaluate((ago) => (globalThis.PostPaneWay.at = Date.now() - ago), ago);
+
+test("P1-41 754: a reread's pause slept through with words just sent, nothing drawn since", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    const before = told(await turns(t.page));
+    // Words just went, their prompt not drawn yet; no change wakes a sample.
+    await sentNow(t);
+    await t.page.evaluate(() =>
+      window.listener({ op: "reread", conversation: null }, {}, (x) => {
+        window.read = x;
+      }),
+    );
+    await t.asleep(91000);
+    await t.tick(700);
+    const read = await t.page.evaluate(() => window.read);
+    assert.deepEqual([read.told, read.stale], [false, true]);
+    assert.deepEqual(told(await turns(t.page)), before);
+  } finally {
+    await t.page.close();
+  }
+});
+
+test("P1-41 754: a strict check right after a sleep with words just sent", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    await sentNow(t);
+    await t.asleep(91000);
+    const strict = await command(t.page, {
+      op: "submit",
+      verify: tagged,
+      conversation: OPENED,
+      until: 0,
+    });
+    assert.equal(strict.ok, false);
+  } finally {
+    await t.page.close();
+  }
+});
+
+test("P1-42 754: words sent in the very millisecond of the loss are on their way", async () => {
+  const t = await open();
+  try {
+    const same = await t.page.evaluate(() => {
+      window.reach = 0;
+      window.fetch = async () => {
+        window.reach++;
+        throw new TypeError("Failed to fetch");
+      };
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      globalThis.PostPaneWay.at = Date.now();
+      return globalThis.PostPaneWay.at === globalThis.PostPaneWay.lostAt;
+    });
+    assert.equal(same, true);
+    const reload = await command(t.page, {
+      op: "reload",
+      conversation: OPENED,
+      own: "x",
+    });
+    assert.deepEqual(reload, { reload: false, why: "sending" });
+    assert.equal(await t.page.evaluate(() => window.reach), 0);
+  } finally {
+    await t.page.close();
+  }
+});
+
+for (const ago of [60000, 10000]) {
+  test(`P2-07 754: an idle sleep with words last sent ${ago} ms before the last beat`, async () => {
+    const t = await open();
+    try {
+      await completedA(t);
+      await sentNow(t, ago);
+      await t.tick(20000);
+      await t.asleep(91000);
+      await t.tick(20000);
+      // Long gone, they were not on their way as it slept: it still vouches.
+      assert.deepEqual(
+        await t.paths(OPENED, "q2", "a2"),
+        ago > 30000
+          ? { strict: true, reread: true, copy: "part done" }
+          : refused,
+      );
+    } finally {
+      await t.page.close();
+    }
+  });
+}
+
+// An answer to words sent after an idle outage, done within half a minute:
+// told cut, its page not loaded again while they are on their way, it asks
+// to be read again once they are not (PP754-P2-05).
+test("P2-05 754: refused as words are on their way, the page asks again once they are not", async () => {
+  const page = await at("/c/" + OPENED, () => {
+    const q = document.querySelector(
+      '[data-chatgpt-search-unit-key$=":2:user"]',
+    );
+    const a = document.querySelector(
+      '[data-chatgpt-search-unit-key$=":3:assistant"]',
+    );
+    q.dataset.chatgptSearchMessageIds = "q1";
+    a.dataset.chatgptSearchMessageIds = "a1";
+    a.innerHTML = '<p data-d-component="text">old</p>';
+    const now = Date.now;
+    let slept = 0;
+    Date.now = () => now() + slept;
+    window.asleep = (ms) => (slept += ms);
+  });
+  try {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      window.reach = 0;
+      window.fetch = async () => {
+        window.reach++;
+        throw new TypeError("Failed to fetch");
+      };
+    });
+    const words = "【驿窗送审 h754~p205】\nreview";
+    const sent = await command(page, {
+      op: "submit",
+      text: words,
+      conversation: OPENED,
+    });
+    assert.equal(sent.ok, true, JSON.stringify(sent));
+    await page.evaluate((words) => {
+      const main = document.querySelector("main");
+      main.insertAdjacentHTML(
+        "beforeend",
+        '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">answer</p></div>',
+      );
+      main.querySelector(
+        '[data-chatgpt-search-message-ids="q2"]',
+      ).firstChild.textContent = words;
+    }, words);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      const slot = document.getElementById("slot");
+      slot.type = "submit";
+      slot.setAttribute("aria-label", "发送");
+      document.querySelector(
+        '[data-chatgpt-search-message-ids="a2"]',
+      ).firstChild.textContent = "answer, whole";
+    });
+    await page.waitForTimeout(1500);
+    assert.deepEqual(received(await turns(page)), [[OPENED, "q2", "a2", true]]);
+    const stales = () =>
+      page.evaluate(() => window.told.filter((m) => m.type === "stale").length);
+    const reload = () =>
+      command(page, { op: "reload", conversation: OPENED, own: words });
+    assert.deepEqual(await reload(), { reload: false, why: "sending" });
+    const asked = await stales();
+    await page.waitForTimeout(1500);
+    assert.equal(await stales(), asked, "not while on their way");
+    await page.evaluate(() => window.asleep(31000));
+    await page.waitForTimeout(1500);
+    assert.equal(await stales(), asked + 1, "asked again once they are not");
+    await reload();
+    assert.equal(await page.evaluate(() => window.reach), 1);
+  } finally {
+    await page.close();
   }
 });

@@ -371,6 +371,8 @@
   // Changhao may be at the page.
   const since = kept ? Date.now() : 0;
   const way = (globalThis.PostPaneWay ??= { going: 0, at: since, used: since });
+  // The timer of `readLater` (PP754-P2-05).
+  let later = null;
   // Words sent after the document lost its standing are still on their
   // way: the loss does not make it safe to load the page again under them.
   const onTheWay = () =>
@@ -609,7 +611,7 @@
       expecting ||
       lostAtStart ||
       way.going ||
-      way.at ||
+      sentLately() ||
       page.streaming(document) ||
       onTheWay()
     )
@@ -649,7 +651,7 @@
       ((event?.type === "offline" && page.streaming(document)) || onTheWay())
     )
       lostAtStart = true;
-    if (lostAtStart || wasStreaming || expecting || way.going || way.at) {
+    if (lostAtStart || wasStreaming || expecting || way.going || sentLately()) {
       doubt();
       if (pendingPrompt && page.behind(document))
         hiddenAtLoss = page.lastPromptId(document);
@@ -660,6 +662,10 @@
       else rememberCut(readReply());
     }
   }
+  // Words still on their way at the last beat before a silence: sent no
+  // more than `ON_ITS_WAY` before it, or after it. Words sent long before,
+  // whose answer was never told as theirs, are not (PP754-P2-07).
+  const sentLately = () => !!way.at && way.beaten - way.at < ON_ITS_WAY;
   function beat() {
     const now = Date.now();
     if (now - way.beaten > SLEPT) lost();
@@ -1263,6 +1269,25 @@
             ? "draft"
             : null;
 
+  // Not loaded again only because words are on their way, a page that
+  // vouches for nothing asks to be read again as soon as they are not: else
+  // nothing comes back to it before the host's own reread, minutes later
+  // (PP754-P2-05).
+  const readLater = () => {
+    if (later || !stale || stopped) return;
+    const check = () => {
+      later = null;
+      if (stopped || way.leaving) return;
+      if (onTheWay()) later = setTimeout(check, 1000);
+      else
+        tell({
+          type: "stale",
+          conversation: page.conversationId(location.href),
+        });
+    };
+    later = setTimeout(check, 1000);
+  };
+
   /** Whether ChatGPT can be reached now: loaded again without it, the page
    * would be lost to an error page no script runs in (#669). Any answer
    * will do; nothing of the sign-in goes with the question. */
@@ -1807,6 +1832,7 @@
     if (command.op === "reload") {
       const why = inUse() ? "in-use" : busyWith(command);
       if (why) {
+        if (why === "sending") readLater();
         reply({ reload: false, why });
         return false;
       }
@@ -1818,6 +1844,7 @@
             : inUse()
               ? "in-use"
               : busyWith(command);
+        if (why === "sending") readLater();
         reply(why ? { reload: false, why } : true);
         if (!why) location.reload();
       });
@@ -1858,6 +1885,7 @@
 
   function stop() {
     stopped = true;
+    clearTimeout(later);
     way.listening = false;
     observer.disconnect();
     clearTimeout(timer);
