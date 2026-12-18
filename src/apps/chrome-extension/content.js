@@ -371,16 +371,18 @@
   // Changhao may be at the page.
   const since = kept ? Date.now() : 0;
   const way = (globalThis.PostPaneWay ??= { going: 0, at: since, used: since });
+  // Words sent after the document lost its standing are still on their
+  // way: the loss does not make it safe to load the page again under them.
   const onTheWay = () =>
-    way.going > 0 || (!stale && Date.now() - way.at < ON_ITS_WAY);
+    way.going > 0 ||
+    ((!stale || (way.doubted && way.at > way.lostAt)) &&
+      Date.now() - way.at < ON_ITS_WAY);
   // A document that lost its connection (or slept with an answer on its
-  // way) vouches for nothing it showed then: those words, their owner and
-  // their completeness are read again from a freshly loaded document of
-  // the conversation (PP754-P1-37/38). Only a writing cycle seen to begin
-  // online after the loss vouches for its own answer again (#669). One
-  // that moved on from a conversation to another vouches for nothing
-  // until it is loaded again (PP754-P1-39). Shared by every copy put into
-  // this document; a new document starts clean.
+  // way), or moved on from one conversation to another, vouches for
+  // nothing it shows from then on: the words, their owner and whether they
+  // are whole are read again from a freshly loaded document of the
+  // conversation (PP754-P1-37/38/39). Shared by every copy put into this
+  // document; only a new document starts clean.
   const doubt = () => {
     way.doubted = true;
     way.lostAt = Date.now();
@@ -390,24 +392,8 @@
     way.moved = true;
     doubt();
   };
-  /** Whether the writing now under way began online after the loss: then
-   * it vouches for its own answer again (#669). */
-  const liveAgain = () => {
-    if (
-      way.doubted &&
-      !way.moved &&
-      way.stopSeen?.online &&
-      way.stopSeen.at > way.lostAt
-    )
-      way.doubted = false;
-    return !way.doubted;
-  };
   if (prior?.conversation && prior.conversation !== conversation) move();
-  else if (way.doubted)
-    stale =
-      wasStreaming && liveAgain()
-        ? lostAtStart || navigator.onLine === false
-        : true;
+  else if (way.doubted) stale = true;
   // Changhao at the page just now: it is not loaded again under his hands.
   const IN_USE = 60000;
   const using = (event) => {
@@ -994,7 +980,7 @@
     if (streaming && !wasStreaming) {
       cancelStop();
       writingCycle++;
-      stale = !liveAgain() || lostAtStart || navigator.onLine === false;
+      stale = !!way.doubted || lostAtStart || navigator.onLine === false;
       lostAtStart = false;
     }
     // Cut off, as the page says; or words drawn as a prompt as send was
@@ -1142,11 +1128,7 @@
     );
     if (promptChanged) observeOrder();
     if (unresolved.size) observeRestart();
-    if (appeared && page.streaming(document)) {
-      starting ??= startView();
-      // When the newest writing cycle began, and whether online then.
-      way.stopSeen = { at: Date.now(), online: navigator.onLine !== false };
-    }
+    if (appeared && page.streaming(document)) starting ??= startView();
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
     // was just redrawn, keep the ordinary sampling rate.
@@ -1204,6 +1186,15 @@
   window.addEventListener("pagehide", left);
   window.addEventListener("pageshow", back);
   window.addEventListener("offline", lost);
+  // The address can leave a conversation and come back between two
+  // samples (A to B to A): every move counts, not only the one a sample
+  // happens to see.
+  const moving = (event) => {
+    if (stopped || !conversation) return;
+    const to = page.conversationId(event.destination?.url ?? "");
+    if (to !== conversation) move();
+  };
+  globalThis.navigation?.addEventListener("navigate", moving);
 
   /** Whether this page shows `conversation`, writes nothing and holds no
    * words of Changhao's in hand: loading it again or closing it loses
@@ -1830,6 +1821,7 @@
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
     window.removeEventListener("offline", lost);
+    globalThis.navigation?.removeEventListener("navigate", moving);
     window.removeEventListener("input", edited, true);
     for (const name of HANDS)
       window.removeEventListener(name, using, { capture: true });

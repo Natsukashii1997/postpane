@@ -149,14 +149,10 @@ async function completedA(t, interrupted = false) {
   await t.tick(50);
   await t.control(false);
   await t.tick(1300);
-  // Cut off once, then writing began again online: that writing's own
-  // answer is told in place, as #669 has it.
-  assert.deepEqual(received(await turns(t.page)), [[OPENED, "q2", "a2", null]]);
-  assert.deepEqual(await t.paths(OPENED, "q2", "a2"), {
-    strict: true,
-    reread: true,
-    copy: "part done",
-  });
+  // Cut off once: told as cut, read again from a fresh document.
+  assert.deepEqual(received(await turns(t.page)), [[OPENED, "q2", "a2", true]]);
+  assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+  assert.deepEqual(await fresh(t), [true, true, "part done"]);
 }
 const fresh = (t, promptId = "q2", id = "a2") =>
   freshRead(t.page, { verify: tagged, promptId, id });
@@ -320,3 +316,53 @@ for (const gap of [590, 599, 600, 601, 610]) {
     },
   );
 }
+
+// Round 6 review, found while the reply was still being written: a stop
+// control drawn offline and only relabelled online, and a move from A to B
+// and back between two samples. Neither may vouch for anything in place.
+test("P1-38 754: a stop control drawn offline and relabelled online", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    const before = told(await turns(t.page));
+    await t.network("offline");
+    await t.tick(40);
+    await t.control(true);
+    await t.tick(40);
+    await t.network("online");
+    await t.page.evaluate(() =>
+      document.getElementById("slot").setAttribute("aria-label", "停止"),
+    );
+    await paint(t, "part d");
+    await t.tick(400);
+    await t.control(false);
+    await t.tick(1300);
+    assert.deepEqual(told(await turns(t.page)), before);
+    assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+  } finally {
+    await t.page.close();
+  }
+});
+
+test("P1-39 754: A to B and back to A between two samples", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    const before = told(await turns(t.page));
+    await t.page.evaluate((b) => {
+      history.pushState({}, "", "/c/" + b);
+      document.querySelector("main").innerHTML =
+        '<div data-chatgpt-search-unit-key="c:4:user" data-chatgpt-search-message-ids="q3"><div data-user-message-bubble>other</div></div><div data-chatgpt-search-unit-key="c:5:assistant" data-chatgpt-search-message-ids="a3"><p data-d-component="text">b answer</p></div>';
+      window.control(true);
+    }, B);
+    await t.route(OPENED);
+    await t.tick(400);
+    await t.control(false);
+    await t.tick(1300);
+    // Nothing of B's is told for A in place.
+    assert.deepEqual(told(await turns(t.page)), before);
+    assert.deepEqual(await t.paths(OPENED, "q3", "a3"), refused);
+  } finally {
+    await t.page.close();
+  }
+});

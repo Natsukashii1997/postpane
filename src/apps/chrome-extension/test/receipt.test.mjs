@@ -248,8 +248,11 @@ for (const state of ["streaming", "history", "drawn later"]) {
         answer.dataset.chatgptSearchMessageIds = "a2";
         answer.firstChild.textContent = "new";
       });
-      assert.equal((await verify754(page)).ok, true);
-      assert.equal((await reread(page)).told, true);
+      const now754 = [(await verify754(page)).ok, (await reread(page)).told];
+      if (await anomaly754(page)) {
+        assert.deepEqual(now754, [false, false]);
+        assert.deepEqual((await recovered754(page)).slice(0, 2), [true, true]);
+      } else assert.deepEqual(now754, [true, true]);
       assert.ok(
         received754(await turns(page)).every(
           ([q, a]) => q === "q2" && a === "a2",
@@ -392,11 +395,17 @@ for (const scenario of [
         (ms) => received754(ms).length === 2,
         3000,
       );
-      assert.deepEqual(received754(all), [
-        ["q1", "a1", true],
-        ["q1", "a1", undefined],
-      ]);
-      assert.equal((await verify754(page)).ok, true);
+      await expect754(
+        page,
+        [received754(all)],
+        [
+          [
+            ["q1", "a1", true],
+            ["q1", "a1", undefined],
+          ],
+        ],
+      );
+      assert.equal((await verify754(page)).ok, !(await anomaly754(page)));
       await page.close();
     },
   );
@@ -560,12 +569,19 @@ for (const replacement of [null, "a2"]) {
         (ms) => received754(ms).length === 2,
         3000,
       );
-      assert.deepEqual(received754(all), [
-        ["q1", replacement, true],
-        ["q1", "a1", undefined],
-      ]);
-      assert.equal((await verify754(page)).ok, true);
-      assert.equal((await reread(page)).told, true);
+      await expect754(
+        page,
+        [received754(all)],
+        [
+          [
+            ["q1", replacement, true],
+            ["q1", "a1", undefined],
+          ],
+        ],
+      );
+      const in754 = !(await anomaly754(page));
+      assert.equal((await verify754(page)).ok, in754);
+      assert.equal((await reread(page)).told, in754);
       await page.close();
     },
   );
@@ -1510,7 +1526,8 @@ for (const edge of [
           progress: { id: "a2", chars: 4 },
         });
         const read = await reread(page);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, copy.verified?.reply, read.told],
           [
             [["q2", "a2", history ? undefined : true]],
@@ -1680,7 +1697,8 @@ for (const edge of [
             progress: { id: "a2", chars: 8 },
           }),
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [
             seen.some((m) => m.phase === "start" && m.promptId === "q0"),
             received754(seen),
@@ -1922,7 +1940,8 @@ for (const edge of [
           progress: { id: id ?? "a2", chars: 4 },
         });
         const read = await reread(page);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, copy.verified?.reply, read.told],
           [
             [["q2", id, continued ? undefined : true]],
@@ -1930,6 +1949,7 @@ for (const edge of [
             continued ? "part done" : undefined,
             continued,
           ],
+          ["q2", id],
         );
       } finally {
         await page.close();
@@ -2542,7 +2562,8 @@ for (const edge of [
             progress: { id, chars: 4 },
           }),
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, read.told, copy.verified?.reply],
           [
             [["q2", id, continued ? undefined : true]],
@@ -2550,6 +2571,7 @@ for (const edge of [
             continued,
             continued ? "part done" : undefined,
           ],
+          ["q2", id],
         );
       } finally {
         await page.close();
@@ -3034,7 +3056,8 @@ for (const edge of [
           window.copy754,
           window.read754,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [
             events.some((m) => m.phase === "start" && m.promptId === "q0"),
             received754(events),
@@ -3624,7 +3647,8 @@ for (const edge of [
         window.read754,
         window.copy754,
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [
           events.some((m) => m.phase === "start" && m.promptId === "q0"),
           received754(events),
@@ -3639,6 +3663,7 @@ for (const edge of [
           !cut,
           cut ? undefined : result,
         ],
+        [promptId, id],
       );
     } finally {
       await page.close();
@@ -4507,6 +4532,7 @@ for (const edge of [
             growing,
             growing ? result : undefined,
           ],
+          ["q2", id],
         );
       } finally {
         await page.close();

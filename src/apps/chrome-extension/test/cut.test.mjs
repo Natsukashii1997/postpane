@@ -107,7 +107,10 @@ test("an answer the machine slept through is told cut off, and not again until t
   await page.close();
 });
 
-test("an answer written while the network went is told cut off; the next one, whole", async () => {
+// #754 document rule: a document that lost its network vouches for nothing
+// it shows from then on, the answer it picks up by itself included. Told cut
+// off, that answer is read whole from the page loaded again.
+test("an answer written while the network went is told cut off; the next one too, till the page is loaded again", async () => {
   const page = await open();
   await page.evaluate((half) => window.write(half), HALF);
   await pause(page, 600);
@@ -126,13 +129,15 @@ test("an answer written while the network went is told cut off; the next one, wh
     (await told(page)).map((m) => [m.messageId, m.reply, m.cut]),
     [
       ["m3", HALF, true],
-      ["m3", WHOLE, undefined],
+      ["m3", WHOLE, true],
     ],
   );
+  const said = await ask(page, { op: "reread" });
+  assert.deepEqual([said.told, said.stale], [false, true]);
   await page.close();
 });
 
-test("a network gone while nothing is written cuts nothing off", async () => {
+test("a network gone while nothing is written leaves the next answer to a page loaded again", async () => {
   const page = await open();
   await page.evaluate(() => {
     window.dispatchEvent(new Event("offline"));
@@ -145,8 +150,39 @@ test("a network gone while nothing is written cuts nothing off", async () => {
   await pause(page);
   assert.deepEqual(
     (await told(page)).map((m) => [m.reply, m.cut]),
-    [[WHOLE, undefined]],
+    [[WHOLE, true]],
   );
+  const said = await ask(page, { op: "reread" });
+  assert.deepEqual([said.told, said.stale], [false, true]);
+  await page.close();
+});
+
+// #754 round 6: an outage with nothing on its way does not lift the
+// protection of words sent after it.
+test("words sent after an idle outage are still on their way", async () => {
+  const page = await open();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    window.reach = 0;
+    window.fetch = async () => {
+      window.reach++;
+      throw new TypeError("Failed to fetch");
+    };
+  });
+  const reload = () =>
+    ask(page, { op: "reload", conversation: null, own: WORDS });
+  const asks = () => page.evaluate(() => window.reach);
+  const sending = ask(page, { op: "submit", text: WORDS });
+  await reload();
+  assert.equal(await asks(), 0, "as they go in");
+  assert.equal((await sending).ok, true);
+  await page.evaluate(() => window.halt());
+  await reload();
+  assert.equal(await asks(), 0, "just gone, no stop button yet");
+  await page.evaluate(() => window.asleep(31000));
+  await reload();
+  assert.equal(await asks(), 1, "half a minute on, it may");
   await page.close();
 });
 

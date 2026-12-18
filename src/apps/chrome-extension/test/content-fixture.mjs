@@ -110,14 +110,12 @@ async function at(path, before = () => {}, arg = null) {
   await page.evaluate(before, arg);
   // The #754 document rule, kept by the fixture apart from content.js
   // (`anomaly754`): a move from one conversation to another leaves the
-  // document vouching for nothing until it is loaded again; an offline
-  // event, until a stop control appears while online after it.
+  // document vouching for nothing until it is loaded again, and so does an
+  // offline event.
   await page.evaluate(() => {
     const id = () => /\/c\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null;
     let moved = false;
     let lost = false;
-    let lostAt = -1;
-    let stopping = false;
     const update = () => (window.anomaly754 = moved || lost);
     update();
     for (const name of ["pushState", "replaceState"]) {
@@ -134,30 +132,10 @@ async function at(path, before = () => {}, arg = null) {
     window.dispatchEvent = (event) => {
       if (event.type === "offline") {
         lost = true;
-        lostAt = performance.now();
         update();
       }
       return dispatch(event);
     };
-    new MutationObserver(() => {
-      const now = !!document.querySelector(
-        'button[aria-label="停止"], [data-testid="stop-button"]',
-      );
-      if (
-        now &&
-        !stopping &&
-        lost &&
-        navigator.onLine !== false &&
-        performance.now() > lostAt
-      )
-        lost = false;
-      stopping = now;
-      update();
-    }).observe(document, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-    });
   });
   await page.evaluate(() => {
     window.told = [];
@@ -215,20 +193,39 @@ async function freshRead(page, { verify, promptId, id, chars = 1 }) {
   ).finally(() => (freshening = false));
   try {
     const conversation = path.split("/").pop();
-    const strict = await command(fresh, {
-      op: "submit",
-      verify,
-      conversation,
-      until: 0,
-    });
-    const copy = await reread(fresh, {
-      op: "rereadSame",
-      verifyOnly: true,
-      conversation,
-      promptId,
-      progress: { id, chars },
-    });
-    const read = await reread(fresh, { conversation });
+    // As PostPane does after loading a page again: once the page reported
+    // itself, read; what is not there yet is read again for a while.
+    await fresh.waitForFunction(() =>
+      window.told.some((m) => m.type === "page"),
+    );
+    const until = async (ask, done) => {
+      const by = Date.now() + 3000;
+      let said = await ask();
+      while (!done(said) && Date.now() < by) {
+        await fresh.waitForTimeout(200);
+        said = await ask();
+      }
+      return said;
+    };
+    const strict = await until(
+      () => command(fresh, { op: "submit", verify, conversation, until: 0 }),
+      (x) => x.ok,
+    );
+    const copy = await until(
+      () =>
+        reread(fresh, {
+          op: "rereadSame",
+          verifyOnly: true,
+          conversation,
+          promptId,
+          progress: { id, chars },
+        }),
+      (x) => x.verified,
+    );
+    const read = await until(
+      () => reread(fresh, { conversation }),
+      (x) => x.told,
+    );
     return [
       strict.ok,
       read.told,
