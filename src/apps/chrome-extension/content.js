@@ -80,7 +80,8 @@
     if (!here) return;
     let anchor;
     for (const slot of page.promptOrder(document)) {
-      // Never extend an outgoing page's chain onto the new route.
+      // An inferred relationship only propagates on its original route.
+      // This also covers a new history painted before its URL changes.
       // Test every id against earlier slots before advancing the anchor.
       let local = false;
       let other;
@@ -88,10 +89,16 @@
         const known = promptPages.get(id) ?? preceded.get(id);
         if (known) {
           if (known === here) local = true;
-          else other = known;
+          else if (!preceded.has(id)) other = known;
           continue;
         }
-        if (!anchor || overlap.has(id)) continue;
+        if (!anchor) continue;
+        if (overlap.has(id)) {
+          // Returning to the original route can supply new, independent
+          // evidence: the earlier slot and its successor are here again.
+          if (anchor !== here || overlap.get(id) !== here) continue;
+          overlap.delete(id);
+        }
         const order = anchor === here ? preceded : overlap;
         order.set(id, anchor);
         if (order.size > 64) order.delete(order.keys().next().value);
@@ -169,6 +176,10 @@
     }
     if (!id && !keepHistory) earlier = null;
     locate(id);
+    // A named generation on this route is independent evidence. It
+    // must still exclude the outgoing turn when the URL changes first.
+    if (id && !crossing && promptPages.get(id) === conversation)
+      preceded.delete(id);
     pendingPrompt = id;
     pendingUnit = id ? page.promptUnit(document) : null;
     if (fragment?.prompt !== id) fragment = null;
@@ -564,12 +575,25 @@
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
     if (stopped || way.leaving) return;
-    // A second interruption starts a distinct cycle. The previous
-    // stop and restart cannot certify it; the recorded lengths survive.
-    if (unresolved.size && event?.type === "offline") {
-      const prompt = page.lastPromptId(document);
-      const previous = unresolved.get(prompt);
-      if (previous) unresolved.set(prompt, { id: previous.id, ended: false });
+    // The current question can be absent or replaced with history at
+    // disconnect. Invalidate the restart evidence of every unfinished
+    // wait, independently of what the list happens to display.
+    if (event?.type === "offline" && unresolved.size) {
+      const here = page.conversationId(location.href);
+      const active =
+        page.streaming(document) ||
+        (here === conversation && (wasStreaming || expecting));
+      for (const [prompt, previous] of unresolved) {
+        // Preserve only an already delivered id on an idle or unrelated
+        // page. A new generation of the same question starts from zero.
+        const finished = previous.finished;
+        const keep = finished && (!active || finished.here !== here);
+        unresolved.set(prompt, {
+          id: previous.id,
+          ended: false,
+          ...(keep && { finished, resumed: new Set([finished.id]) }),
+        });
+      }
     }
     if (conversation !== page.conversationId(location.href)) {
       // URL and DOM need not move together. Capture only a negative
@@ -656,6 +680,24 @@
     way.at = 0;
     const prompt = page.lastPromptId(document);
     remember(prompt, reply);
+    // A stable, delivered replacement can be read again after an idle
+    // outage. Keep rejecting its displaced placeholder. A later active
+    // interruption is still subject to the ordinary cut checks.
+    const lost = unresolved.get(prompt);
+    if (!stale && lost?.resumed?.has(reply.messageId)) {
+      lost.finished = {
+        here: page.conversationId(location.href),
+        id: reply.messageId,
+      };
+      lost.resumed = new Set([reply.messageId]);
+    }
+    if (
+      !stale &&
+      !extra.reread &&
+      prompt &&
+      promptPages.get(prompt) === conversation
+    )
+      preceded.delete(prompt);
     pending(null);
     crossing = null;
     cancelStop();
