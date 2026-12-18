@@ -137,7 +137,10 @@ pub(super) fn notice_text(handoff: &Handoff, trouble: &Trouble) -> String {
     let what = match trouble {
         // The extension may still report it opened (`opened_late`), and the
         // handoff carries on: not told there will be no answer (P2-01).
-        Trouble::NotOpened(error) => format!("驿窗没能确认 ChatGPT 审核会话已打开（{error}），这次送审目前记为失败，先别等它的回信。Chrome 插件之后若报来打开成功，驿窗会接回这次接力，回信照常转回这里。先不要再调用 relay_to_chatgpt：常浩可以在驿窗接力卡上点「重试」，重试成功后回信也照常转回这里；常浩让你重送时再调用。请向常浩说明送审目前没发出去。"),
+        Trouble::NotOpened(error) => format!(
+            "驿窗没能确认 ChatGPT 审核会话已打开（{error}）。先用 relay_list 核对接力 {}。已重试、接力不在列表或阶段已离开 failed 时，忽略这条旧通知。仅凭打开失败无法判断是否已发送。插件若稍后确认打开成功，驿窗会接回这次接力，回信照常转回这里。先不要再调用 relay_to_chatgpt。请向常浩说明当时的情况，只有确认未发，常浩才可以在驿窗接力卡上点「重试」。",
+            handoff.id
+        ),
         Trouble::NoAnswer(waited) => format!(
             "{}，驿窗的自动往返已经停下，这次接力交常浩处理。{}ChatGPT 之后回信，驿窗仍会收下：{}。先不要再调用 relay_to_chatgpt 重送。",
             waited.why(),

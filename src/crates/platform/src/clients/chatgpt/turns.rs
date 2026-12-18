@@ -61,6 +61,18 @@ pub fn started(message: &Value, watched: Option<&Watched>, now: i64) -> Option<H
 /// and its way back. None for a turn that names no conversation.
 pub fn completion(message: &Value, watched: Option<&Watched>, now: i64) -> Option<HookEvent> {
     let (conversation, at) = turn_at(message, now)?;
+    // Before 'opened', a relay can still look like a personal chat. Keep
+    // the personal sidebar report only for a readable, untagged question.
+    if message["cut"] == true {
+        let prompt = message["prompt"].as_str().unwrap_or("").trim();
+        if watched.is_some()
+            || message["unreadable"] == true
+            || prompt.is_empty()
+            || prompt.starts_with("【驿窗送审 ")
+        {
+            return None;
+        }
+    }
     let turn = message["messageId"]
         .as_str()
         .filter(|id| !id.is_empty())

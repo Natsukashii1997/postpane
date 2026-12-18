@@ -50,9 +50,6 @@
     "Stop generating",
     "Stop streaming",
   ];
-  /** The attributes whose change on the page may start or end an answer:
-   * the stop button is the send button with another label. */
-  const WATCHED = ["aria-label"];
 
   /** `/c/<id>` or `/g/<project>/c/<id>`. */
   function conversationId(url) {
@@ -62,11 +59,55 @@
     return match ? match[1] : null;
   }
 
-  function streaming(doc) {
-    return [...doc.querySelectorAll(SEL.stop)].some(
-      (button) =>
-        button.matches('[data-testid="stop-button"]') ||
-        STOP_LABELS.includes(button.getAttribute("aria-label")),
+  // A new conversation has no id yet. Bind to the requested entry page,
+  // not any other page with no conversation. Projects may refresh their
+  // human-readable slug, but retain their full 32-hex id.
+  function openingTarget(href) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    if (url.origin !== "https://chatgpt.com") return null;
+    if (url.pathname === "/") return "/";
+    const project = /^\/g\/([\w%-]+)\/project\/?$/.exec(url.pathname)?.[1];
+    return /^g-p-[\da-f]{32}(?=-|$)/.exec(project)?.[0] ?? project ?? null;
+  }
+
+  const isStop = (button) =>
+    button.matches('[data-testid="stop-button"]') ||
+    (button.matches("form button[type=button]") &&
+      STOP_LABELS.includes(button.getAttribute("aria-label")));
+  const stopControl = (doc) => [...doc.querySelectorAll(SEL.stop)].find(isStop);
+  const streaming = (doc) => !!stopControl(doc);
+  // A button can enter and leave the writing state before the observer
+  // runs. Its final DOM state alone loses that pulse.
+  function addedStop(record) {
+    if (record.type === "attributes") {
+      const { target, attributeName, oldValue } = record;
+      return (
+        isStop(target) ||
+        (attributeName === "data-testid" && oldValue === "stop-button") ||
+        (attributeName === "aria-label" &&
+          target.matches("button") &&
+          STOP_LABELS.includes(oldValue)) ||
+        (attributeName === "type" &&
+          oldValue === "button" &&
+          target.matches("button") &&
+          STOP_LABELS.includes(target.getAttribute("aria-label")))
+      );
+    }
+    return (
+      record.type === "childList" &&
+      [...record.addedNodes].some(
+        (node) =>
+          node.nodeType === 1 &&
+          (isStop(node) ||
+            streaming(node) ||
+            (node.matches("button") &&
+              STOP_LABELS.includes(node.getAttribute("aria-label")))),
+      )
     );
   }
 
@@ -96,6 +137,8 @@
   const UNIT = "data-chatgpt-search-unit-key";
   const IDS = "data-chatgpt-search-message-ids";
 
+  const WATCHED = ["aria-label", "data-testid", "type", UNIT, IDS];
+
   /** The newest of `selector`'s messages, by conversation order, and where
    * it stands in that order. A node outside any unit is a message of its own. */
   function newest(doc, selector, shows = () => true) {
@@ -118,14 +161,60 @@
     return found;
   }
 
-  function lastReply(doc) {
+  // Only the observer requests these document-local references. Keep
+  // them out of the public answer shape and all messages to the worker.
+  const sourceOf = (node) => ({ node, unit: node.getAttribute(UNIT) });
+
+  // Keep the connections between answer slots while their ids are
+  // missing. Several replacements can share one mutation batch, before
+  // the next stream sample. Never read words or infer a prompt here.
+  function redraws(records, visit) {
+    let promptChanged = false;
+    function inspect(node, record) {
+      if (node.matches(SEL.prompt)) promptChanged = true;
+      if (!node.matches(SEL.assistant)) return;
+      const source = sourceOf(node);
+      const last = (ids) => ids?.trim().split(/\s+/).at(-1);
+      // Preserve known ids before they disappear, even if the new
+      // element and key arrived before the observer could sample them.
+      if (record?.attributeName === IDS && record.oldValue)
+        visit({ ...source, messageId: last(record.oldValue) });
+      const messageId = last(node.getAttribute(IDS));
+      if (
+        record?.attributeName === UNIT &&
+        record.oldValue?.endsWith(":assistant")
+      )
+        visit({ node, unit: record.oldValue, messageId });
+      visit({ ...source, messageId });
+    }
+    for (const record of records) {
+      if (record.attributeName === UNIT || record.attributeName === IDS)
+        inspect(record.target, record);
+      if (record.type !== "childList") continue;
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        inspect(node);
+        for (const child of node.querySelectorAll(
+          SEL.assistant + ", " + SEL.prompt,
+        ))
+          inspect(child);
+      }
+    }
+    return promptChanged;
+  }
+
+  function lastReply(doc, withSource = false) {
     const node = newest(doc, SEL.assistant)?.node;
     if (!node) return null;
     const ids = (node.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     // A writing block whose text cannot be found: no answer is read, as one
     // not written yet, and the page check says why (#707 review P1-02).
     const markdownOf = unreadWriting(node) ? "" : markdown(node);
-    return { messageId: ids[ids.length - 1] || null, markdown: markdownOf };
+    return {
+      messageId: ids[ids.length - 1] || null,
+      markdown: markdownOf,
+      ...(withSource && sourceOf(node)),
+    };
   }
 
   /** The writing blocks in `node` (itself, or its widget's), each its text. */
@@ -225,11 +314,149 @@
 
   /** ChatGPT's message id of the newest prompt (#410): the one thing that
    * ties an answer to the words it answers however the page draws them. */
-  function lastPromptId(doc) {
-    const node = newestPrompt(doc)?.node;
+  function promptIdOf(node) {
     const turn = node?.closest(`[${UNIT}]`);
     const ids = (turn?.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     return ids[ids.length - 1] || null;
+  }
+
+  // Capture existing turns at a beginning. A historical answer may
+  // later move after the new question or lose its id while offline.
+  // A new explicit id remains independent of the node it reuses.
+  function priorTurns(doc, prompt, prior) {
+    // A replacement can precede the next answer by several paints.
+    // Preserve exclusions while a turn is unresolved, even if the
+    // entire historical page is temporarily absent from the DOM.
+    const questions = prior?.questions ?? new Set();
+    const unnamed = prior?.unnamed ?? new WeakSet();
+    const original = prior?.original ?? new WeakMap();
+    const unnamedText = prior?.unnamedText ?? new Set();
+    for (const node of doc.querySelectorAll(SEL.prompt)) {
+      const id = promptIdOf(node);
+      if (id) questions.add(id);
+      else {
+        const slot = node.closest(`[${UNIT}]`) ?? node;
+        unnamed.add(slot);
+        if (node.matches(SEL.user) && node.textContent.trim()) {
+          unnamedText.add(node.textContent.trim());
+          if (!original.has(slot)) original.set(slot, slot.getAttribute(UNIT));
+        }
+      }
+    }
+    const ids = prior?.ids ?? new Set(),
+      keys = prior?.keys ?? new Set(),
+      nodes = prior?.nodes ?? new WeakSet();
+    const current = writingAnswer(doc, prompt);
+    for (const node of doc.querySelectorAll(SEL.assistant)) {
+      const unit = node.getAttribute(UNIT);
+      const id = node.getAttribute(IDS)?.trim().split(/\s+/).at(-1);
+      if (
+        current &&
+        (node === current.node ||
+          unit === current.unit ||
+          (id && id === current.messageId))
+      )
+        continue;
+      nodes.add(node);
+      if (unit) keys.add(unit);
+      if (id) ids.add(id);
+    }
+    return {
+      questions,
+      unnamed,
+      original,
+      unnamedText,
+      // Reusing a historical element is not reusing its question. The
+      // caller additionally requires order and a distinct, new answer.
+      recycled: (doc) => {
+        const slot = newestPrompt(doc)?.node.closest(`[${UNIT}]`);
+        const before = original.get(slot);
+        const unit = slot?.getAttribute(UNIT);
+        const text = lastPrompt(doc);
+        return !!(
+          before &&
+          unit &&
+          before !== unit &&
+          text &&
+          !unnamedText.has(text)
+        );
+      },
+      oldQuestion: (doc) => {
+        const node = newestPrompt(doc)?.node;
+        return (
+          unnamed.has(node?.closest(`[${UNIT}]`) ?? node) ||
+          unnamedText.has(lastPrompt(doc))
+        );
+      },
+      ids,
+      keys,
+      nodes,
+      answer: (reply) =>
+        reply?.messageId
+          ? ids.has(reply.messageId)
+          : nodes.has(reply?.node) || keys.has(reply?.unit),
+    };
+  }
+
+  function lastPromptId(doc) {
+    return promptIdOf(newestPrompt(doc)?.node);
+  }
+
+  // A turn and its bubble occupy a single place. Keep every known id
+  // during a redraw, without imposing order within a duplicated slot.
+  function promptOrder(doc) {
+    const slots = new Map();
+    for (const node of doc.querySelectorAll(SEL.prompt)) {
+      const id = promptIdOf(node);
+      if (!id) continue;
+      const slot = node.closest(`[${UNIT}]`).getAttribute(UNIT);
+      if (!slot) continue;
+      if (!slots.has(slot)) slots.set(slot, new Set());
+      slots.get(slot).add(id);
+    }
+    return slots.values();
+  }
+
+  // An earlier turn may temporarily be the last one drawn. Only move
+  // forward if both prompts are present in distinct conversation slots.
+  function followsPrompt(doc, previous) {
+    const earlier = newest(
+      doc,
+      SEL.prompt,
+      (node) => promptIdOf(node) === previous,
+    );
+    const latest = newestPrompt(doc);
+    return !!earlier && !!latest && earlier.place < latest.place;
+  }
+
+  const promptUnit = (doc) =>
+    newestPrompt(doc)?.node.closest(`[${UNIT}]`)?.getAttribute(UNIT);
+
+  // Cache only during a sampled generation. A text mutation can refine
+  // the writing time without walking the conversation for every token.
+  function writingAnswer(doc, promptId) {
+    const prompt = newestPrompt(doc);
+    const turn = prompt?.node.closest(`[${UNIT}]`);
+    if (turn?.getAttribute(IDS)?.trim().split(/\s+/).at(-1) !== promptId)
+      return null;
+    const reply = newest(doc, SEL.assistant);
+    if (!reply || reply.place <= prompt.place) return null;
+    const question = turn.getAttribute(IDS);
+    const answer = reply.node.getAttribute(IDS);
+    return {
+      ...sourceOf(reply.node),
+      read: () => markdown(reply.node),
+      messageId: answer?.trim().split(/\s+/).at(-1),
+      updates: (records) =>
+        turn.isConnected &&
+        turn.getAttribute(IDS) === question &&
+        reply.node.isConnected &&
+        reply.node.getAttribute(IDS) === answer &&
+        records.some(
+          (record) =>
+            record.type !== "attributes" && reply.node.contains(record.target),
+        ),
+    };
   }
 
   /** Whether the newest reply comes after the newest prompt: one sent but not
@@ -699,14 +926,16 @@
       : null;
   }
 
-  async function waitFor(check, ms, doc = document) {
+  async function waitFor(check, ms, doc = document, signal) {
     const until = Date.now() + ms;
     const first = check();
     if (first) return first;
     if (ms <= 0) return null;
     return new Promise((resolve, reject) => {
       let timer;
+      const cancel = () => finish(null);
       const finish = (value, error) => {
+        signal?.removeEventListener("abort", cancel);
         observer.disconnect();
         clearTimeout(timer);
         if (error) reject(error);
@@ -734,6 +963,8 @@
         else finish(null);
       };
       timer = setTimeout(expire, ms);
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 
@@ -778,7 +1009,14 @@
   /** Pastes `text` at the end of the box a piece at a time; paste keeps its
    * paragraphs. Whether each piece went in whole: the box grew by all of its
    * characters, spaces aside (the page takes a paste as typed, #429). */
-  async function paste(doc, box, text, wait = waitFor, timely = () => {}) {
+  async function paste(
+    doc,
+    box,
+    text,
+    wait = waitFor,
+    timely = () => {},
+    put = {},
+  ) {
     let written = "";
     for (const piece of pieces(text)) {
       timely();
@@ -800,9 +1038,12 @@
       const selection = doc.getSelection();
       timely();
       selection.selectAllChildren(box);
+      timely();
       selection.collapseToEnd();
       timely();
       box.dispatchEvent(event);
+      put.box = box;
+      put.written = (put.written ?? "") + piece;
       if (
         !(await wait(
           () => bare(box.textContent).length >= written.length,
@@ -828,7 +1069,7 @@
   // Capture before waiting for the editor. A stop button may come and go
   // entirely while the worker is bringing the tab forward. Keep observing
   // until the retry ends, including a pulse within one mutation batch.
-  function watchTurn(doc) {
+  function watchTurn(doc, shows = () => true) {
     const prompt = lastPromptId(doc);
     const latest = () => newest(doc, SEL.assistant)?.node;
     const answerId = (node) =>
@@ -866,6 +1107,15 @@
         }
       }
     };
+    // Even a trip to another project and back may redraw the composer
+    // without changing a prompt or triggering a trusted input event.
+    const view = doc.defaultView;
+    const leave = () => (changed = true);
+    const moved = () => {
+      if (!shows()) leave();
+    };
+    view.navigation?.addEventListener("currententrychange", moved);
+    view.addEventListener("pagehide", leave);
     const observer = new MutationObserver(observe);
     observer.observe(doc.documentElement, {
       childList: true,
@@ -885,13 +1135,18 @@
         observe(observer.takeRecords());
         return (
           !changed &&
+          shows() &&
           !streaming(doc) &&
           lastPromptId(doc) === prompt &&
           answerId(latest()) === answer &&
           (!empty || (!hasPrompt(doc) && !latest()))
         );
       },
-      close: () => observer.disconnect(),
+      close() {
+        observer.disconnect();
+        view.navigation?.removeEventListener("currententrychange", moved);
+        view.removeEventListener("pagehide", leave);
+      },
     };
   }
 
@@ -909,10 +1164,10 @@
    * the conversation the words are for, the try ends the same way once it
    * does not (#507 review P1-03): the page may be moved to another
    * conversation while the words go in, and they are not sent into that
-   * one. What these put in the box by then is taken out again (`takeBack`,
-   * review P2-03), so the person does not send it there by hand; `left`
-   * when words stay in it that are not known to be these. Out of time in
-   * the conversation they are for, the box stays as it is. `own`: the words
+   * one. While still in time, only words proven to be ours in that very
+   * editor may be taken back (`takeBack`, #754). On a moved page, `left`
+   * reports a possible residue. Past the cutoff even cleanup is read-only.
+   * `own`: the words
    * PostPane put in here before, which may be emptied out; any others in the
    * box are Changhao's, and then nothing is put in (#669). `prints`: the
    * words open a conversation, from a new chat's page, where the words of
@@ -927,20 +1182,24 @@
     prints = [],
     untouched = () => true,
     turn,
+    stage = () => {},
+    signal,
   ) {
-    // Whether anything of `text` was put in the box.
-    const put = { begun: false };
+    const put = { stage, area: area(doc) };
     const timely = () => {
       if (!untouched()) throw INTERRUPTED;
       if (Date.now() >= until) throw LATE;
       if (!shows()) throw ELSEWHERE;
       if (turn && !turn.same()) throw INTERRUPTED;
+      // The last DOM scan itself can cross the cutoff.
+      if (Date.now() >= until) throw LATE;
     };
     const wait = async (check, ms) => {
       const got = await waitFor(
         check,
         Math.max(0, Math.min(ms, until - Date.now())),
         doc,
+        signal,
       );
       timely();
       return got;
@@ -951,12 +1210,17 @@
     } catch (error) {
       // The person may already have sent it. Do not undo their edit or
       // claim that no send occurred, even if our own click never ran.
-      if (error === INTERRUPTED) return { ok: false, reason: "busy" };
-      if (error !== LATE && error !== ELSEWHERE) throw error;
-      // Out of time, the page may show another conversation as well.
-      const left = put.begun && !shows() && takeBack(doc, text);
+      if (![INTERRUPTED, LATE, ELSEWHERE].includes(error)) throw error;
+      const moved = put.box && !shows();
+      const left =
+        moved &&
+        (error === ELSEWHERE
+          ? takeBack(doc, put, untouched, until)
+          : !!bare(doc.querySelector(SEL.composer)?.textContent ?? ""));
       const reason = error === LATE ? "timeout" : "other-conversation";
-      return { ...unsent(reason), ...(left && { left }) };
+      const result =
+        error === INTERRUPTED ? { ok: false, reason: "busy" } : unsent(reason);
+      return { ...result, ...(left && { left }) };
     }
   }
 
@@ -965,17 +1229,52 @@
    * went (the host's `handoff/sending/book_unsure.rs`, `TAG_OPEN`). */
   const OWN = "【驿窗送审 ";
 
-  /** Empties the composer of words `submit` put in it for a conversation
-   * the page no longer shows (#507 review P2-03): only when all it holds is
-   * `text`, as `holdsOwn` tells, and it names its request. Anything else
-   * stays. Whether words stay. */
-  function takeBack(doc, text) {
-    const box = doc.querySelector(SEL.composer);
-    const held = box ? bare(box.textContent) : "";
-    if (!held) return false;
-    if (!named(text) || !holdsOwn(doc, text)) return true;
-    box.focus();
-    doc.execCommand("selectAll", false);
+  // A different project, including a move between home and a project,
+  // must never authorize a cleanup, even if the editor node was reused.
+  const area = (doc) =>
+    doc.location.origin +
+    doc.location.pathname.replace(/\/c\/[0-9a-f-]+\/?$/i, "");
+
+  // The exact submitted piece(s), preserving spaces and blank lines. A
+  // native insertText may draw the next lines as unstyled divs.
+  function putExactly(box, written) {
+    const plain = homeText(box);
+    if (plain !== null) return plain === written;
+    return (
+      [...box.querySelectorAll("*")].every(
+        (n) =>
+          (n.tagName === "DIV" || n.tagName === "BR") && !n.attributes.length,
+      ) && box.innerText === written + (written.endsWith("\n") ? "\n" : "")
+    );
+  }
+
+  function takeBack(doc, { box, written, area: original }, untouched, until) {
+    if (!bare(doc.querySelector(SEL.composer)?.textContent ?? "")) return false;
+    const ours = () =>
+      Date.now() < until &&
+      untouched() &&
+      doc.defaultView.document === doc &&
+      area(doc) === original &&
+      box.isConnected &&
+      doc.querySelectorAll(SEL.composer).length === 1 &&
+      doc.querySelector(SEL.composer) === box &&
+      !doc.querySelector(SEL.files) &&
+      !streaming(doc) &&
+      named(written) &&
+      putExactly(box, written) &&
+      Date.now() < until;
+    if (!ours()) return true;
+    box.focus({ preventScroll: true });
+    const selection = doc.getSelection();
+    if (!selection || doc.activeElement !== box || !ours()) return true;
+    selection.selectAllChildren(box);
+    if (
+      doc.activeElement !== box ||
+      !box.contains(selection.anchorNode) ||
+      !box.contains(selection.focusNode) ||
+      !ours()
+    )
+      return true;
     doc.execCommand("delete", false);
     return !!bare(box.textContent);
   }
@@ -1020,12 +1319,15 @@
       !doc.querySelector(SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {
+      put.stage("writing");
       timely();
       // What is emptied is the box just looked at (round 3).
       box.focus();
+      timely();
       doc.execCommand("selectAll", false);
       timely();
       if (!ours() || streaming(doc)) return unsent("composer-mismatch");
+      timely();
       doc.execCommand("delete", false);
       await wait(() => !sendReady(doc), 2000);
     }
@@ -1063,8 +1365,9 @@
       }
       return files() ? unsent("composer-mismatch") : null;
     };
-    put.begun = true;
-    const pasted = await paste(doc, box, text, wait, timely);
+    if (!held) put.stage("writing");
+    timely();
+    const pasted = await paste(doc, box, text, wait, timely, put);
     const afterPaste = changed();
     if (afterPaste) return afterPaste;
     let button = pasted
@@ -1090,7 +1393,9 @@
         !bare(text).startsWith(bare(box.textContent))
       )
         return { ok: false, reason: "busy" };
+      timely();
       doc.execCommand("insertText", false, text);
+      put.written = text;
       button = await wait(() => sendReady(doc), 5000);
     }
     if (!button) return unsent("send-failed");
@@ -1112,7 +1417,10 @@
     if (beforeClick) return beforeClick;
     if (sendReady(doc) !== button || !holding())
       return unsent("composer-mismatch");
+    put.stage("clicking");
+    timely();
     button.click();
+    put.stage("clicked");
     const started = await waitFor(
       () => streaming(doc) || !sendReady(doc),
       5000,
@@ -1357,6 +1665,10 @@
     shape,
     snapshot,
     conversationId,
+    openingTarget,
+    isStop,
+    addedStop,
+    stopControl,
     streaming,
     cutOff,
     broke,
@@ -1366,6 +1678,12 @@
     matchesPrompt,
     hasPrompt,
     lastPromptId,
+    promptOrder,
+    followsPrompt,
+    priorTurns,
+    promptUnit,
+    redraws,
+    writingAnswer,
     answered,
     marked,
     opened,

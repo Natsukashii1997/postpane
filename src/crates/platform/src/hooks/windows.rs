@@ -43,17 +43,10 @@ impl Server {
                     if !active.load(Ordering::Acquire) {
                         break None;
                     }
-                    match ticket.response.recv_timeout(Duration::from_millis(100)) {
+                    match super::decision::poll(&requests, &ticket) {
                         Ok(response) => break response,
                         Err(RecvTimeoutError::Disconnected) => break None,
-                        Err(RecvTimeoutError::Timeout) => {
-                            if requests
-                                .deadline(&ticket.id)
-                                .is_none_or(|at| now_ms() >= at)
-                            {
-                                break None;
-                            }
-                        }
+                        Err(RecvTimeoutError::Timeout) => continue,
                     }
                 };
                 requests.cancel(&ticket.id);

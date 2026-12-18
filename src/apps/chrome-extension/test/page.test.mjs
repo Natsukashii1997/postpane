@@ -738,8 +738,8 @@ test("moved to another conversation before send is pressed, it is not pressed", 
     pressed: false,
   });
   assert.equal(await boxOf(drafted), "另一个会话的草稿");
-  // Out of time and moved at once: told as out of time, and the piece that
-  // went in is taken out of the other conversation's box all the same.
+  // Out of time and moved at once: even taking back the first piece would
+  // be a write after the agreed cutoff (#754). Keep it and report it.
   const both = await composer();
   const lateToo = await both.evaluate((text) => {
     const until = Date.now() + 20000;
@@ -751,8 +751,18 @@ test("moved to another conversation before send is pressed, it is not pressed", 
     document.addEventListener("paste", moved, { once: true });
     return PostPanePage.submit(document, text, until, () => shows);
   }, text);
-  assert.deepEqual(lateToo, { ok: false, reason: "timeout", pressed: false });
-  assert.equal(await boxOf(both), "");
+  assert.deepEqual(lateToo, {
+    ok: false,
+    reason: "timeout",
+    pressed: false,
+    left: true,
+  });
+  assert.equal(await both.evaluate(() => window.pastes.length), 1);
+  assert.equal(
+    (await boxOf(both)).replace(/\s/g, ""),
+    (await both.evaluate(() => window.pastes[0])).replace(/\s/g, ""),
+  );
+  assert.equal(await both.evaluate(() => window.sent), undefined);
   await fresh.close();
   await never.close();
   await last.close();
@@ -1639,4 +1649,31 @@ test("recovery 734: another draft restoring as the old one clears is not pasted 
   } finally {
     await fresh.close();
   }
+});
+
+// Time can run out in the last DOM and full-text comparisons, too.
+test("send 754: the final send-button check cannot extend the deadline", async () => {
+  const fresh = await composer();
+  const result = await fresh.evaluate(async () => {
+    const button = document.getElementById("slot");
+    const get = button.getAttribute.bind(button);
+    const now = Date.now;
+    const until = now() + 20000;
+    let checks = 0;
+    button.getAttribute = (name) => {
+      if (name === "aria-disabled" && !button.disabled && ++checks === 2)
+        Date.now = () => now() + 20000;
+      return get(name);
+    };
+    const reply = await PostPanePage.submit(document, "pending", until);
+    return { reply, sent: window.sent, checks };
+  });
+  assert.ok(result.checks >= 2);
+  assert.equal(result.sent, undefined);
+  assert.deepEqual(result.reply, {
+    ok: false,
+    reason: "timeout",
+    pressed: false,
+  });
+  await fresh.close();
 });

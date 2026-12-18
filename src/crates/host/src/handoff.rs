@@ -1141,6 +1141,11 @@ impl Desk {
         if message["phase"] == "start" {
             return self.change_if(|book| book.working(conversation, at), |changed| *changed);
         }
+        // Never let a disconnected page revise even an existing answer
+        // with the same message id, including when draining early turns.
+        if message["cut"] == true {
+            return false;
+        }
         if message["unreadable"] == true {
             return self.unreadable_prompt(conversation, at);
         }
@@ -1201,6 +1206,9 @@ impl Desk {
     pub(crate) fn observe(&self, message: &Value, now: i64) -> bool {
         let conversation = message["conversation"].as_str().unwrap_or("");
         match (message["type"].as_str(), message["phase"].as_str()) {
+            // Before 'opened', old extensions may report a broken answer
+            // as complete. It cannot end the pen or occupy an early slot.
+            (Some("turn"), Some("complete")) if message["cut"] == true => false,
             // Stopped before a word was written (#526): only its pen ends.
             (Some("turn"), Some("stopped")) => {
                 self.lock().heard_writing(conversation, message, now);

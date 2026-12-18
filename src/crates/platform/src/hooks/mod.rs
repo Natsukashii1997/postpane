@@ -1,6 +1,5 @@
 //! Public, per-user client callbacks. Constructing this owner neither installs
 //! hooks nor starts a collector. Only an explicit configure(true) opens IPC.
-use agent_hud_agents::HookEvent;
 use agent_hud_core::requests::Requests;
 use std::{
     path::{Path, PathBuf},
@@ -9,6 +8,7 @@ use std::{
 
 mod clients;
 mod completion;
+mod decision;
 mod endpoint;
 mod entry;
 mod inbox;
@@ -232,7 +232,7 @@ impl Hooks {
             .as_ref()
             .is_some_and(transport::Server::is_listening)
     }
-    pub fn drain_events(&self) -> Vec<HookEvent> {
+    pub fn drain_events(&self) -> Vec<agent_hud_agents::HookEvent> {
         let mut events = self
             .inbox
             .as_ref()

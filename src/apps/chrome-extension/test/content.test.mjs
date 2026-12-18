@@ -1,24 +1,16 @@
-// Runs content.js on the fixture with a stubbed extension runtime.
-import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
-
-const here = new URL(".", import.meta.url);
-const fixture = readFileSync(
-  new URL("fixtures/conversation.html", here),
-  "utf8",
-);
-const scripts = ["../page.js", "../content.js"].map((file) =>
-  fileURLToPath(new URL(file, here)),
-);
-
-let browser;
-before(async () => {
-  browser = await chromium.launch();
-});
-after(() => browser?.close());
+import { test } from "node:test";
+import {
+  browser,
+  fixture,
+  OPENED,
+  at,
+  command,
+  reread,
+  scripts,
+  turns,
+  turnsWhen,
+} from "./content-fixture.mjs";
 
 async function open(before = () => {}) {
   const page = await browser.newPage();
@@ -42,21 +34,6 @@ async function open(before = () => {}) {
   });
   for (const path of scripts) await page.addScriptTag({ path });
   return page;
-}
-
-const turns = (page) =>
-  page.evaluate(() => window.told.filter((m) => m.type === "turn"));
-
-/** The turns `page` told once `ready` holds of them, waited for up to `ms`:
- * on a slow machine the page may take longer to get to the end and tell. */
-async function turnsWhen(page, ready, ms = 10000) {
-  const until = Date.now() + ms;
-  let told = await turns(page);
-  while (!ready(told) && Date.now() < until) {
-    await page.waitForTimeout(100);
-    told = await turns(page);
-  }
-  return told;
 }
 
 test("a reply streamed without pause is reported once when it ends", async () => {
@@ -479,41 +456,6 @@ test("words for another conversation than the page shows are not put in or sent"
 // #542 review round 4, P1-06: words that open a conversation go from a new
 // chat's page only: not into one the tab shows, nor once it moves on to one
 // as they go in.
-const OPENED = "6aed31aa-e880-83ee-9327-cd83363c9021";
-/** A page at chatgpt.com `path`, `before` run in it (with `arg`) first. */
-async function at(path, before = () => {}, arg = null) {
-  const page = await browser.newPage();
-  await page.route("https://chatgpt.com/**", (route) =>
-    route.fulfill({ contentType: "text/html", body: fixture }),
-  );
-  await page.goto(`https://chatgpt.com${path}`);
-  await page.evaluate(before, arg);
-  await page.evaluate(() => {
-    window.told = [];
-    window.chrome = {
-      runtime: {
-        sendMessage: (message) => (
-          window.told.push(message),
-          Promise.resolve()
-        ),
-        onMessage: {
-          addListener(listener) {
-            window.listener = listener;
-          },
-        },
-      },
-    };
-  });
-  for (const path of scripts) await page.addScriptTag({ path });
-  return page;
-}
-const command = (page, message) =>
-  page.evaluate(
-    (message) =>
-      new Promise((resolve) => window.listener(message, {}, resolve)),
-    message,
-  );
-
 test("words that open a conversation go from a new chat's page only", async () => {
   const shown = await at(`/c/${OPENED}`);
   assert.deepEqual(
@@ -1289,15 +1231,6 @@ test("asked to read again before the newest prompt is answered, nothing is told"
   );
 });
 
-const reread = (page, command = {}) =>
-  page.evaluate(
-    (command) =>
-      new Promise((resolve) =>
-        window.listener({ op: "reread", ...command }, {}, resolve),
-      ),
-    command,
-  );
-
 // #356 P2-01: the stop button gone, the last words may still be drawn; asked
 // then, the reply is told only once it stays the same for 600 ms, in full.
 test("asked to read again while the reply still changes, only the finished reply is told", async () => {
@@ -1846,4 +1779,288 @@ test("relay recovery: a stale or broken page during the stability wait never rep
   );
   assert.equal(result.told, false);
   assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+});
+
+for (const expire of ["writing", "clicking", "never"]) {
+  test(
+    "send 754: progress contains no words and grants no extra time - " + expire,
+    async () => {
+      const page = await at("/", () => {
+        const box = document.querySelector(".ProseMirror");
+        window.limit754 = Date.now() + 20000;
+        window.pastes754 = 0;
+        box.addEventListener("paste", (e) => {
+          window.pastes754++;
+          e.preventDefault();
+          box.textContent = e.clipboardData.getData("text/plain");
+        });
+        document.getElementById("slot").addEventListener("click", () => {
+          history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-cd83363c9021");
+        });
+      });
+      const until = await page.evaluate((expire) => {
+        const send = chrome.runtime.sendMessage;
+        chrome.runtime.sendMessage = (message) => {
+          if (message.stage === expire) Date.now = () => window.limit754;
+          return send(message);
+        };
+        return window.limit754;
+      }, expire);
+      const reply = await command(page, {
+        op: "submit",
+        conversation: null,
+        text: "private",
+        target: "https://chatgpt.com/",
+        trace: "t754",
+        until,
+      });
+      const state = await page.evaluate(() => ({
+        stages: window.told.filter((m) => m.type === "sendStage"),
+        sent: window.sent,
+        pastes: window.pastes754,
+      }));
+      const expected =
+        expire === "writing" ? ["writing"] : ["writing", "clicking"];
+      if (expire === "never") expected.push("clicked");
+      assert.deepEqual(
+        state.stages,
+        expected.map((stage) => ({ type: "sendStage", trace: "t754", stage })),
+      );
+      assert.equal(state.pastes, expire === "writing" ? 0 : 1);
+      assert.equal(state.sent, expire === "never" ? "private" : undefined);
+      if (expire !== "never")
+        assert.deepEqual(reply, {
+          ok: false,
+          reason: "timeout",
+          pressed: false,
+        });
+      else assert.equal(reply.ok, true);
+      await page.close();
+    },
+  );
+}
+
+// Freeze only the ordinary 400ms sampling timer after a real start. The stop
+// mutation must initiate its own 600ms stability check, never bypass it.
+for (const change of [
+  "label",
+  "removed",
+  "second copy",
+  "new prompt",
+  "resumed",
+  "brief resume",
+]) {
+  test(
+    "timing 754: bounded stop detection and same-turn evidence - " + change,
+    async () => {
+      const page = await at("/c/" + OPENED);
+      await page.evaluate(() => {
+        const slot = document.getElementById("slot");
+        slot.type = "button";
+        slot.setAttribute("aria-label", "停止");
+        document
+          .querySelector("main")
+          .insertAdjacentHTML(
+            "beforeend",
+            '<div id="q754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q754"><div data-user-message-bubble>【驿窗送审 test~0】pending</div></div>' +
+              '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a754"><p data-d-component="text">complete</p></div>',
+          );
+      });
+      const starts = await turnsWhen(
+        page,
+        (ms) => ms.some((m) => m.promptId === "q754"),
+        3000,
+      );
+      const start = starts.find(
+        (m) => m.phase === "start" && m.promptId === "q754",
+      );
+      assert.ok(start);
+      const edge = await page.evaluate(async (change) => {
+        const later = window.setTimeout;
+        if (change !== "resumed" && change !== "new prompt")
+          window.setTimeout = (run, ms, ...rest) =>
+            later(run, ms === 400 ? 30000 : ms, ...rest);
+        const slot = document.getElementById("slot");
+        if (change === "second copy") {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "afterbegin",
+              '<div data-chatgpt-search-unit-key="x:0:user" data-chatgpt-search-message-ids="older"><div data-user-message-bubble>【驿窗送审 test~0】pending</div></div>',
+            );
+        }
+        const chunk = Date.now();
+        document.querySelector(
+          '[data-chatgpt-search-message-ids="a754"] p',
+        ).firstChild.data += "!";
+        await new Promise((resolve) => later(resolve, 0));
+        const before = Date.now();
+        if (change === "removed") slot.remove();
+        else {
+          if (change === "new prompt")
+            document.getElementById("q754").dataset.chatgptSearchMessageIds =
+              "other";
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        }
+        await new Promise((resolve) => later(resolve, 0));
+        return { chunk, before, after: Date.now() };
+      }, change);
+      assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+      if (change === "resumed" || change === "brief resume") {
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        });
+        await page.waitForTimeout(change === "resumed" ? 900 : 50);
+        assert.ok(!(await turns(page)).some((m) => m.phase === "complete"));
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        });
+      }
+      const all = await turnsWhen(
+        page,
+        (ms) => ms.some((m) => m.phase === "complete"),
+        2500,
+      );
+      const done = all.filter((m) => m.phase === "complete");
+      if (change === "new prompt") {
+        assert.ok(
+          done.every((m) => !("webWritingAt" in m || "webDoneAt" in m)),
+        );
+        assert.deepEqual(
+          done,
+          [],
+          "the old answer cannot belong to another prompt",
+        );
+        assert.equal((await reread(page)).told, false);
+        await page.evaluate(() => {
+          const slot = document.getElementById("slot");
+          slot.type = "button";
+          slot.setAttribute("aria-label", "停止");
+        });
+        const other = await turnsWhen(page, (ms) =>
+          ms.some((m) => m.phase === "start" && m.promptId === "other"),
+        );
+        assert.ok(
+          other.some((m) => m.phase === "start" && m.promptId === "other"),
+        );
+        await page.evaluate(() => {
+          const answer = document.querySelector(
+            '[data-chatgpt-search-message-ids="a754"]',
+          );
+          answer.dataset.chatgptSearchMessageIds = "another";
+          answer.querySelector("p").textContent = "new answer";
+          const slot = document.getElementById("slot");
+          slot.type = "submit";
+          slot.setAttribute("aria-label", "发送");
+        });
+        const again = await turnsWhen(
+          page,
+          (ms) => ms.some((m) => m.phase === "complete"),
+          3000,
+        );
+        assert.deepEqual(
+          again
+            .filter((m) => m.phase === "complete")
+            .map((m) => [m.promptId, m.messageId, m.reply]),
+          [["other", "another", "new answer"]],
+        );
+      } else {
+        assert.equal(done.length, 1);
+        const [reply] = done;
+        assert.equal(reply.reply, "complete!");
+        assert.equal(reply.promptId, "q754");
+        assert.equal(reply.webCopies, change === "second copy" ? 2 : 1);
+        assert.ok(reply.webWritingAt >= start.at);
+        assert.ok(reply.webWritingAt >= edge.chunk);
+        assert.ok(reply.webWritingAt <= reply.webDoneAt);
+        assert.ok(reply.at >= reply.webDoneAt + 590);
+        if (change === "resumed" || change === "brief resume") {
+          assert.ok(reply.webWritingAt >= edge.after);
+          assert.ok(reply.webDoneAt > edge.after);
+        } else
+          assert.ok(
+            reply.webDoneAt >= edge.before && reply.webDoneAt <= edge.after,
+          );
+      }
+      await page.close();
+    },
+  );
+}
+
+test("send 754: only the completed attempt can be read back, without consuming its retry", async () => {
+  const page = await at("/", () => {
+    document.querySelector("main").replaceChildren();
+    window.box754 = document.querySelector(".ProseMirror");
+    window.box754.remove();
+  });
+  const read = (trace) =>
+    page.evaluate((trace) => {
+      let value;
+      window.listener(
+        { op: "submitStatus", trace },
+        {},
+        (result) => (value = result),
+      );
+      return value;
+    }, trace);
+  const attempt = {
+    op: "submit",
+    text: "not public",
+    until: Date.now() + 15000,
+    conversation: null,
+    target: "https://chatgpt.com/",
+    retrySince: Date.now(),
+    trace: "step1",
+  };
+  await page.evaluate((attempt) => {
+    window.try754 = new Promise((resolve) =>
+      window.listener(attempt, {}, resolve),
+    );
+  }, attempt);
+  assert.equal(await read("step1"), null);
+  await page.evaluate(() => {
+    const box = window.box754;
+    box.addEventListener("focus", () => box.replaceWith(box.cloneNode(true)), {
+      once: true,
+    });
+    document.querySelector("form").prepend(box);
+  });
+  const first = await page.evaluate(() => window.try754);
+  assert.ok(first.retryTurn?.key);
+  assert.equal(await read("not ours"), null);
+  assert.deepEqual(await read("step1"), first);
+  assert.deepEqual(await read("step1"), first);
+  assert.ok(!JSON.stringify(first).includes(attempt.text));
+  const retry = await command(page, {
+    ...attempt,
+    retryTurn: first.retryTurn,
+    trace: "step2",
+    until: 0,
+  });
+  assert.equal(retry.reason, "timeout");
+  assert.equal(await read("step1"), null);
+  assert.deepEqual(await read("step2"), retry);
+  for (const path of scripts) await page.addScriptTag({ path });
+  assert.equal(await read("step2"), null);
+  await page.close();
+});
+
+test("send 754: validate a project on a browser without URL.canParse", async () => {
+  const page = await at("/g/g-p-test/project", () => {
+    URL.canParse = undefined;
+    document.querySelector(".ProseMirror").textContent = "draft";
+  });
+  const send = (target) =>
+    command(page, { op: "submit", text: "test", target, conversation: null });
+  assert.equal((await send("not a url")).reason, "other-conversation");
+  assert.equal(
+    (await send("https://chatgpt.com/g/g-p-test/project")).reason,
+    "draft",
+  );
+  await page.close();
 });
