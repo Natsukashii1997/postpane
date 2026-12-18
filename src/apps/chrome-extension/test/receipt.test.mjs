@@ -2801,6 +2801,10 @@ for (const edge of [
   "prefix",
   "prefix takeover",
   "prefix clone",
+  "prefix visible",
+  "prefix visible clone",
+  "prefix visible takeover",
+  "prefix sampled",
   "one letter",
   "long prefix",
   "long prefix clone",
@@ -2906,7 +2910,8 @@ for (const edge of [
               window.now754[1].replaceWith(
                 edge.endsWith("clone") ? old.cloneNode(true) : old,
               );
-            main.style.cssText = "height:200px;overflow-y:auto";
+            if (!edge.includes("visible"))
+              main.style.cssText = "height:200px;overflow-y:auto";
             main.insertAdjacentHTML(
               "beforeend",
               '<div style="height:3000px"></div>',
@@ -2920,10 +2925,10 @@ for (const edge of [
               p.lastReply(document).messageId,
             ];
           }, edge);
-          assert.deepEqual(seen, [true, "q2", "aTemp"]);
+          assert.deepEqual(seen, [!edge.includes("visible"), "q2", "aTemp"]);
           if (edge.endsWith("takeover"))
             await page.addScriptTag({ path: scripts[1] });
-          await tick(200);
+          await tick(edge.endsWith("sampled") ? 500 : 200);
           await page.evaluate(() => {
             window.dispatchEvent(new Event("online"));
             window.toggle754(true);
@@ -3004,6 +3009,8 @@ for (const edge of [
   "arriving brief static",
   "arriving brief takeover",
   "arriving brief after growth",
+  "arriving brief after stop",
+  "arriving brief static after stop",
 ]) {
   test(
     "routing 754: growth and ownership around the first sample - " + edge,
@@ -3084,6 +3091,7 @@ for (const edge of [
           await tick(100);
         }
         await page.evaluate(() => window.toggle754(false));
+        if (edge.endsWith("after stop")) await inject();
         await tick(1300);
         const events = await turns(page);
         const wrong = events.some(
