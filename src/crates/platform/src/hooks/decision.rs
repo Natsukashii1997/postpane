@@ -1,7 +1,10 @@
 //! The decision channel shared by the Unix and Windows callback transports.
 use agent_hud_core::requests::{Requests, Ticket};
 use serde_json::Value;
-use std::{sync::mpsc::RecvTimeoutError, time::Duration};
+use std::{
+    sync::mpsc::{RecvTimeoutError, TryRecvError},
+    time::Duration,
+};
 
 type Read = Result<Option<Value>, RecvTimeoutError>;
 
@@ -13,13 +16,19 @@ pub(super) fn poll(requests: &Requests, ticket: &Ticket) -> Read {
 }
 
 fn after_timeout(requests: &Requests, ticket: &Ticket, now: i64) -> Read {
+    // Removing the card and sending its decision are two separate steps.
+    // The same channel carries answers, cancellation and expiry. Let the
+    // request store settle expiry under its lock, respecting any extension.
     if requests
         .deadline(&ticket.id)
-        .is_none_or(|deadline| now >= deadline)
+        .is_some_and(|deadline| now >= deadline)
     {
-        return Ok(None);
+        requests.expire(now);
     }
-    Err(RecvTimeoutError::Timeout)
+    ticket.response.try_recv().map_err(|error| match error {
+        TryRecvError::Empty => RecvTimeoutError::Timeout,
+        TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+    })
 }
 
 #[cfg(test)]
