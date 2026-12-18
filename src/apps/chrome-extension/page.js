@@ -169,7 +169,9 @@
   // missing. Several replacements can share one mutation batch, before
   // the next stream sample. Never read words or infer a prompt here.
   function redraws(records, visit) {
+    let promptChanged = false;
     function inspect(node, record) {
+      if (node.matches(SEL.prompt)) promptChanged = true;
       if (!node.matches(SEL.assistant)) return;
       const source = sourceOf(node);
       const last = (ids) => ids?.trim().split(/\s+/).at(-1);
@@ -192,10 +194,13 @@
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue;
         inspect(node);
-        for (const child of node.querySelectorAll(SEL.assistant))
+        for (const child of node.querySelectorAll(
+          SEL.assistant + ", " + SEL.prompt,
+        ))
           inspect(child);
       }
     }
+    return promptChanged;
   }
 
   function lastReply(doc, withSource = false) {
@@ -395,6 +400,21 @@
 
   function lastPromptId(doc) {
     return promptIdOf(newestPrompt(doc)?.node);
+  }
+
+  // A turn and its bubble occupy a single place. A slot displaying two
+  // different ids during a redraw cannot prove their relative order.
+  function promptOrder(doc) {
+    const slots = new Map();
+    for (const node of doc.querySelectorAll(SEL.prompt)) {
+      const id = promptIdOf(node);
+      if (!id) continue;
+      const slot = node.closest(`[${UNIT}]`).getAttribute(UNIT);
+      if (!slot) continue;
+      if (!slots.has(slot)) slots.set(slot, id);
+      else if (slots.get(slot) !== id) slots.set(slot, null);
+    }
+    return slots.values();
   }
 
   // An earlier turn may temporarily be the last one drawn. Only move
@@ -1658,6 +1678,7 @@
     matchesPrompt,
     hasPrompt,
     lastPromptId,
+    promptOrder,
     followsPrompt,
     priorTurns,
     promptUnit,
