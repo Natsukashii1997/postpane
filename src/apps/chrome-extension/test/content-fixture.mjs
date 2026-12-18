@@ -179,60 +179,73 @@ const reread = (page, command = {}) =>
  * nothing; PostPane loads it again). Its history is drawn as `page` shows
  * it now: use this only where those words are ChatGPT's final answer. Read
  * through the strict receipt check (`verify` words), an ordinary reread and
- * a same-turn copy for `promptId` and answer `id`. */
+ * a same-turn copy for `promptId` and answer `id`, each in a document of
+ * its own loaded for it, side by side (a read waits 600 ms for the page to
+ * stay still; one document per path keeps one read from marking what the
+ * next is told). */
 async function freshRead(page, { verify, promptId, id, chars = 1 }) {
   const [path, html] = await page.evaluate(() => [
     location.pathname,
     document.querySelector("main").innerHTML,
   ]);
+  const conversation = path.split("/").pop();
+  const open = () =>
+    at(path, (html) => (document.querySelector("main").innerHTML = html), html);
   freshening = true;
-  const fresh = await at(
-    path,
-    (html) => (document.querySelector("main").innerHTML = html),
-    html,
-  ).finally(() => (freshening = false));
+  const pages = await Promise.allSettled([open(), open(), open()]).finally(
+    () => (freshening = false),
+  );
   try {
-    const conversation = path.split("/").pop();
+    const opened = pages.find((p) => p.status === "rejected");
+    if (opened) throw opened.reason;
     // As PostPane does after loading a page again: once the page reported
     // itself, read; what is not there yet is read again for a while.
-    await fresh.waitForFunction(() =>
-      window.told.some((m) => m.type === "page"),
-    );
-    const until = async (ask, done) => {
+    const until = async (fresh, ask, done) => {
+      await fresh.waitForFunction(() =>
+        window.told.some((m) => m.type === "page"),
+      );
       const by = Date.now() + 3000;
-      let said = await ask();
+      let said = await ask(fresh);
       while (!done(said) && Date.now() < by) {
         await fresh.waitForTimeout(200);
-        said = await ask();
+        said = await ask(fresh);
       }
       return said;
     };
-    const strict = await until(
-      () => command(fresh, { op: "submit", verify, conversation, until: 0 }),
-      (x) => x.ok,
-    );
-    const copy = await until(
-      () =>
-        reread(fresh, {
-          op: "rereadSame",
-          verifyOnly: true,
-          conversation,
-          promptId,
-          progress: { id, chars },
-        }),
-      (x) => x.verified,
-    );
-    const read = await until(
-      () => reread(fresh, { conversation }),
-      (x) => x.told,
-    );
+    const [strict, copy, read] = await Promise.all([
+      until(
+        pages[0].value,
+        (fresh) =>
+          command(fresh, { op: "submit", verify, conversation, until: 0 }),
+        (x) => x.ok,
+      ),
+      until(
+        pages[1].value,
+        (fresh) =>
+          reread(fresh, {
+            op: "rereadSame",
+            verifyOnly: true,
+            conversation,
+            promptId,
+            progress: { id, chars },
+          }),
+        (x) => x.verified,
+      ),
+      until(
+        pages[2].value,
+        (fresh) => reread(fresh, { conversation }),
+        (x) => x.told,
+      ),
+    ]);
     return [
       strict.ok,
       read.told,
       copy.verified?.reply ?? copy.verified?.messageId,
     ];
   } finally {
-    await fresh.close();
+    await Promise.all(
+      pages.map((p) => (p.status === "fulfilled" ? p.value.close() : null)),
+    );
   }
 }
 

@@ -421,7 +421,7 @@ test("run all extension files even on a failure, and never hide either group's f
       ["--test", chromium],
       [
         "--test",
-        "--test-concurrency=3",
+        "--test-concurrency=4",
         ...files.filter((f) => f !== chromium),
       ],
     ]);
