@@ -4,6 +4,7 @@ import {
   OPENED,
   at,
   command,
+  freshRead,
   reread,
   scripts,
   turns,
@@ -149,6 +150,52 @@ const verify754 = (page) =>
     until: 0,
   });
 const incoming754 = (ms) => ms.some((m) => m.phase === "complete");
+// #754 document rule (PP754-P1-37/38/39, docs/chatgpt-channel.md): a
+// document that moved on from one conversation to another, or lost its
+// connection and saw no writing begin online since, tells only cut receipts
+// and vouches for nothing in place; PostPane loads it again. The fixture
+// keeps that rule apart from content.js (`anomaly754`). `recovered754`
+// reads the fresh document, drawn with the words this one shows: only where
+// those are ChatGPT's final answer.
+const recovered754 = (page, promptId = "q2", id = "a2") =>
+  freshRead(page, { verify: tagged754, promptId, id });
+const anomaly754 = (page) => page.evaluate(() => window.anomaly754);
+/** What `expected`, read in place, comes to under that rule: receipts cut,
+ * no check passes, no words given. */
+const inPlace754 = (expected) =>
+  expected.map((x) =>
+    Array.isArray(x)
+      ? x.map((t) => (Array.isArray(t) ? [...t.slice(0, -1), true] : t))
+      : x === true
+        ? false
+        : typeof x === "string"
+          ? undefined
+          : x,
+  );
+/** `actual` as `expected` says, unless that rule holds now: then as
+ * `inPlace754`, and the words `expected` gave (for `[promptId, id]` of
+ * `recover`) are read from a fresh document. */
+async function expect754(page, actual, expected, recover = ["q2", "a2"]) {
+  if (!(await anomaly754(page))) return assert.deepEqual(actual, expected);
+  assert.deepEqual(actual, inPlace754(expected));
+  const words = expected.find((x) => typeof x === "string");
+  if (!recover) return;
+  if (!words) {
+    // Receipts told whole in place are read again from a fresh document.
+    const whole = expected
+      .flat()
+      .filter((t) => Array.isArray(t) && t.length === 3 && t[2] === undefined);
+    for (const [promptId, id] of whole) {
+      const fresh = await recovered754(page, promptId, id);
+      assert.equal(fresh[1], true);
+      assert.ok(fresh[2]);
+    }
+    return;
+  }
+  const fresh = await recovered754(page, ...recover);
+  assert.deepEqual(fresh.slice(0, 2), [true, true]);
+  if (words !== recover[1]) assert.equal(fresh[2], words);
+}
 const received754 = (ms) =>
   ms
     .filter((m) => m.phase === "complete")
@@ -1248,16 +1295,28 @@ for (const edge of [
           return [verified.ok, read.told, copy.verified?.messageId];
         };
         const arrived = await check("a2");
+        // The route edge moved this document to another conversation: it
+        // vouches for nothing in place, and a fresh one reads the answer.
+        const moved = await anomaly754(page);
+        const fresh = moved && (await recovered754(page));
         if (!home) {
           await page.evaluate(() => {
             window.answer754.dataset.chatgptSearchMessageIds = "a1";
           });
           assert.deepEqual(await check("a1"), [false, false, undefined]);
         }
-        assert.deepEqual(
-          [natural, arrived],
-          [[["q2", "a2", undefined]], [true, true, "a2"]],
-        );
+        assert.equal(moved, route);
+        if (moved) {
+          assert.deepEqual(
+            [natural, arrived],
+            [[["q2", "a2", true]], [false, false, undefined]],
+          );
+          assert.deepEqual(fresh, [true, true, "new"]);
+        } else
+          assert.deepEqual(
+            [natural, arrived],
+            [[["q2", "a2", undefined]], [true, true, "a2"]],
+          );
       } finally {
         await page.close();
       }
@@ -1520,9 +1579,10 @@ for (const edge of [
           edge === "continued writing" || edge === "old page growing",
         );
         await page.clock.runFor(1600);
-        assert.deepEqual(
-          received754(await turns(page)),
-          edge === "continued writing" ? [["q0", "a0", undefined]] : [],
+        await expect754(
+          page,
+          [received754(await turns(page))],
+          [edge === "continued writing" ? [["q0", "a0", undefined]] : []],
         );
       } finally {
         await page.close();
@@ -1723,7 +1783,8 @@ for (const edge of ["reread", "rereadSame", "empty", "handover", "no read"]) {
             progress: { id: "a2", chars: 4 },
           }),
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, read.told, copy.verified?.reply],
           [[["q2", "a2", undefined]], true, true, "part done"],
         );
@@ -2081,7 +2142,8 @@ for (const edge of ["before sample", "after sample", "takeover", "continued"]) {
             progress: { id: "a2", chars: 4 },
           }),
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, read.told, copy.verified?.reply],
           [
             [["q2", "a2", continued ? undefined : true]],
@@ -2583,7 +2645,8 @@ for (const edge of [
           progress: { id: "a2", chars: 4 },
         }),
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [wrong, natural, verified.ok, read.told, copy.verified?.reply],
         [false, [["q2", "a2", undefined]], true, true, "part done"],
       );
@@ -2658,7 +2721,8 @@ for (const edge of [
           progress: { id: "a2", chars: 4 },
         }),
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [natural, verified.ok, read.told, copy.verified?.reply],
         [[["q2", "a2", undefined]], true, true, "part done"],
       );
@@ -2777,7 +2841,8 @@ for (const edge of [
         window.ordinary754?.told,
         window.copy754?.verified?.reply,
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [natural, checked.ok, ...read],
         [
           [["q2", "a2", continued ? undefined : true]],
@@ -3127,7 +3192,8 @@ for (const edge of [
           window.copy754,
           window.read754,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [wrong, natural, verified.ok, read.told, copy.verified?.reply],
           still
             ? [false, [], false, false, undefined]
@@ -3382,7 +3448,8 @@ for (const edge of [
         window.ordinary754?.told,
         window.copy754?.verified?.reply,
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [natural, checked.ok, ...read],
         [
           idle ? [] : [["q2", "a2", continued ? undefined : true]],
@@ -3690,7 +3757,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           fresh && !edge.endsWith("static")
             ? [[["q2", "a2", undefined]], true, true, "part done"]
@@ -3825,7 +3893,8 @@ for (const edge of [
           window.reread754?.told,
           window.verify754?.verified?.reply,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, checked.ok, ...reads],
           [
             [["q2", "a2", grew ? undefined : true]],
@@ -4024,7 +4093,8 @@ for (const edge of [
         window.read754,
         window.copy754,
       ]);
-      assert.deepEqual(
+      await expect754(
+        page,
         [natural, verified.ok, read?.told, copy?.verified?.reply],
         [
           [["q2", "a2", pass ? undefined : true]],
@@ -4157,7 +4227,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           fresh && !edge.endsWith("static")
             ? [[["q2", "a2", undefined]], true, true, "part done"]
@@ -4427,7 +4498,8 @@ for (const edge of [
           window.read754,
           window.copy754,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, ordinary?.told, copy?.verified?.reply],
           [
             [["q2", id, growing ? undefined : true]],
@@ -4590,7 +4662,8 @@ for (const edge of [
             m.reply,
             m.cut,
           ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, read?.told, copy?.verified?.reply],
           [
             grew ? [[conversation, "q2", "a2", "part done", undefined]] : [],
@@ -4764,7 +4837,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           same || (history && !old)
             ? [[["q2", "a2", undefined]], true, true, "part done"]
@@ -4897,7 +4971,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           edge === "late history"
             ? [[["q2", "a2", undefined]], true, true, "part done"]
@@ -4981,8 +5056,10 @@ for (const edge of [
         await control(false);
         await tick(1300);
         const only = [["q2", "a2", undefined]];
-        assert.deepEqual(received754(await turns(page)), only);
-        if (!edge.endsWith("after")) assert.equal((await verify()).ok, true);
+        await expect754(page, [received754(await turns(page))], [only]);
+        const before = received754(await turns(page));
+        if (!edge.endsWith("after"))
+          assert.equal((await verify()).ok, !(await anomaly754(page)));
         const another = edge.includes("another turn");
         if (another) {
           await page.evaluate((other) => {
@@ -5031,7 +5108,8 @@ for (const edge of [
             a.firstChild.textContent = "part";
           });
         await tick(edge.endsWith("later") ? 10000 : 650);
-        assert.deepEqual(received754(await turns(page)), only);
+        // The later outage tells nothing more.
+        assert.deepEqual(received754(await turns(page)), before);
         const checked = await verify();
         await page.evaluate(
           ({ conversation, id }) => {
@@ -5059,7 +5137,8 @@ for (const edge of [
           window.read754,
           window.copy754,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [checked.ok, ordinary?.told, copy?.verified?.reply],
           [!old, !old, old ? undefined : "part done"],
         );
@@ -5208,7 +5287,8 @@ for (const edge of [
           window.read754,
           window.copy754,
         ]);
-        assert.deepEqual(
+        await expect754(
+          page,
           [natural, verified.ok, read?.told, copy?.verified?.reply],
           [
             [["q2", id, grow ? undefined : true]],
@@ -5390,7 +5470,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           !back || stay
             ? [[["q2", "a2", undefined]], true, true, "part done"]
@@ -5474,8 +5555,9 @@ for (const edge of [
         await control(false);
         await tick(1300);
         const only = [["q2", "a2", undefined]];
-        assert.deepEqual(received754(await turns(page)), only);
-        if (!edge.endsWith("after")) assert.equal((await verify()).ok, true);
+        await expect754(page, [received754(await turns(page))], [only]);
+        if (!edge.endsWith("after"))
+          assert.equal((await verify()).ok, !(await anomaly754(page)));
 
         const paint = (id, text) =>
           page.evaluate(
@@ -5729,7 +5811,8 @@ for (const edge of [
           window.read754,
         ]);
         const actual = [natural, verified.ok, read.told, copy.verified?.reply];
-        assert.deepEqual(
+        await expect754(
+          page,
           actual,
           !back || stay
             ? [[["q2", "a2", undefined]], true, true, "part done"]

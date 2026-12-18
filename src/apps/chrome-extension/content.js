@@ -373,6 +373,41 @@
   const way = (globalThis.PostPaneWay ??= { going: 0, at: since, used: since });
   const onTheWay = () =>
     way.going > 0 || (!stale && Date.now() - way.at < ON_ITS_WAY);
+  // A document that lost its connection (or slept with an answer on its
+  // way) vouches for nothing it showed then: those words, their owner and
+  // their completeness are read again from a freshly loaded document of
+  // the conversation (PP754-P1-37/38). Only a writing cycle seen to begin
+  // online after the loss vouches for its own answer again (#669). One
+  // that moved on from a conversation to another vouches for nothing
+  // until it is loaded again (PP754-P1-39). Shared by every copy put into
+  // this document; a new document starts clean.
+  const doubt = () => {
+    way.doubted = true;
+    way.lostAt = Date.now();
+    stale = true;
+  };
+  const move = () => {
+    way.moved = true;
+    doubt();
+  };
+  /** Whether the writing now under way began online after the loss: then
+   * it vouches for its own answer again (#669). */
+  const liveAgain = () => {
+    if (
+      way.doubted &&
+      !way.moved &&
+      way.stopSeen?.online &&
+      way.stopSeen.at > way.lostAt
+    )
+      way.doubted = false;
+    return !way.doubted;
+  };
+  if (prior?.conversation && prior.conversation !== conversation) move();
+  else if (way.doubted)
+    stale =
+      wasStreaming && liveAgain()
+        ? lostAtStart || navigator.onLine === false
+        : true;
   // Changhao at the page just now: it is not loaded again under his hands.
   const IN_USE = 60000;
   const using = (event) => {
@@ -520,7 +555,7 @@
       // The renewed cycle has its own lower bound, even if the site
       // replaced the placeholder id. A takeover can precede settle().
       lostAtStart = false;
-      if (!wasStreaming) stale = navigator.onLine === false;
+      if (!wasStreaming) stale = !!way.doubted || navigator.onLine === false;
     }
     if (lost.id && lost.id !== id) {
       // A placeholder may genuinely be renumbered. Allow that id to
@@ -575,6 +610,9 @@
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
     if (stopped || way.leaving) return;
+    // A missed heartbeat on an idle page may be a throttled background
+    // timer, not a loss; with nothing on its way, it vouches for nothing.
+    if (event?.type === "offline") doubt();
     // The current question can be absent or replaced with history at
     // disconnect. Invalidate the restart evidence of every unfinished
     // wait, independently of what the list happens to display.
@@ -611,7 +649,7 @@
     )
       lostAtStart = true;
     if (lostAtStart || wasStreaming || expecting || way.going || way.at) {
-      stale = true;
+      doubt();
       if (pendingPrompt && page.behind(document))
         hiddenAtLoss = page.lastPromptId(document);
       // The destination DOM can also precede the address. Until the
@@ -899,7 +937,8 @@
         restarted = null;
         begun = done = reported = sentWords = null;
         begunAt = reportedChars = 0;
-        wasStreaming = expecting = stale = lostAtStart = alarmed = gone = false;
+        wasStreaming = expecting = lostAtStart = alarmed = gone = false;
+        move();
       }
       conversation = now;
       report();
@@ -955,7 +994,7 @@
     if (streaming && !wasStreaming) {
       cancelStop();
       writingCycle++;
-      stale = lostAtStart || navigator.onLine === false;
+      stale = !liveAgain() || lostAtStart || navigator.onLine === false;
       lostAtStart = false;
     }
     // Cut off, as the page says; or words drawn as a prompt as send was
@@ -1103,7 +1142,11 @@
     );
     if (promptChanged) observeOrder();
     if (unresolved.size) observeRestart();
-    if (appeared && page.streaming(document)) starting ??= startView();
+    if (appeared && page.streaming(document)) {
+      starting ??= startView();
+      // When the newest writing cycle began, and whether online then.
+      way.stopSeen = { at: Date.now(), online: navigator.onLine !== false };
+    }
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
     // was just redrawn, keep the ordinary sampling rate.

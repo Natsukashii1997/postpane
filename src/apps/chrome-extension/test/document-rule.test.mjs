@@ -1,0 +1,322 @@
+// #754 document rule: round-5 review counterexamples (PP754-P1-37/38/39)
+// in real Chromium. A document that lost its connection or moved between
+// conversations vouches for nothing in place; a fresh document reads it.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  OPENED,
+  at,
+  command,
+  freshRead,
+  scripts,
+  turns,
+} from "./content-fixture.mjs";
+
+const tagged = "【驿窗送审 h754~once】\nreview";
+const B = OPENED.slice(0, -1) + "2";
+const received = (ms) =>
+  ms
+    .filter((m) => m.phase === "complete")
+    .map((m) => [m.conversation, m.promptId, m.messageId, m.cut ?? null]);
+
+async function open() {
+  const page = await at("/c/" + OPENED, () => {
+    const q = document.querySelector(
+      '[data-chatgpt-search-unit-key$=":2:user"]',
+    );
+    const a = document.querySelector(
+      '[data-chatgpt-search-unit-key$=":3:assistant"]',
+    );
+    q.dataset.chatgptSearchMessageIds = "q1";
+    a.dataset.chatgptSearchMessageIds = "a1";
+    a.innerHTML = '<p data-d-component="text">old</p>';
+    window.control = (on) => {
+      const slot = document.getElementById("slot");
+      slot.type = on ? "button" : "submit";
+      slot.setAttribute("aria-label", on ? "停止" : "发送");
+    };
+  });
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now) });
+  await page.clock.pauseAt(new Date(now + 2000));
+  const tick = (ms) => page.clock.runFor(ms);
+  const network = (name) =>
+    page.evaluate((name) => {
+      Object.defineProperty(navigator, "onLine", {
+        value: name === "online",
+        configurable: true,
+      });
+      window.dispatchEvent(new Event(name));
+    }, name);
+  const control = (on) => page.evaluate((on) => window.control(on), on);
+  const route = (id) =>
+    page.evaluate((id) => history.pushState({}, "", "/c/" + id), id);
+  // The four observation paths, each from the same state.
+  const paths = async (conversation, promptId, id, chars = 4) => {
+    const strict = await command(page, {
+      op: "submit",
+      verify: tagged,
+      conversation,
+      until: 0,
+    });
+    await page.evaluate(
+      ({ conversation, promptId, id, chars }) => {
+        window.listener(
+          {
+            op: "rereadSame",
+            verifyOnly: true,
+            conversation,
+            promptId,
+            progress: { id, chars },
+          },
+          {},
+          (x) => (window.copy = x),
+        );
+        window.listener({ op: "reread", conversation }, {}, (x) => {
+          window.read = x;
+        });
+      },
+      { conversation, promptId, id, chars },
+    );
+    await tick(700);
+    const [read, copy] = await page.evaluate(() => [window.read, window.copy]);
+    return {
+      strict: strict.ok,
+      reread: read?.told,
+      copy: copy?.verified?.reply,
+    };
+  };
+  return { page, tick, network, control, route, paths };
+}
+
+const paint = (t, text) =>
+  t.page.evaluate((text) => {
+    document.querySelector("main").lastChild.firstChild.textContent = text;
+  }, text);
+
+// A: q2 answered "part done". `interrupted`: the reviewer's prelude, q2/temp
+// cut off, renumbered a2 and grown, which no longer vouches in place.
+async function completedA(t, interrupted = false) {
+  if (!interrupted) {
+    await t.page.evaluate((text) => {
+      const main = document.querySelector("main");
+      main.innerHTML =
+        '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div>';
+      main.firstChild.firstChild.textContent = text;
+      window.control(true);
+    }, tagged);
+    await t.tick(450);
+    await paint(t, "part done");
+    await t.tick(50);
+    await t.control(false);
+    await t.tick(1300);
+    assert.deepEqual(received(await turns(t.page)), [
+      [OPENED, "q2", "a2", null],
+    ]);
+    assert.deepEqual(await t.paths(OPENED, "q2", "a2"), {
+      strict: true,
+      reread: true,
+      copy: "part done",
+    });
+    return;
+  }
+  await t.page.evaluate((text) => {
+    const main = document.querySelector("main");
+    main.innerHTML =
+      '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="temp"><p data-d-component="text"></p></div>';
+    main.firstChild.firstChild.textContent = text;
+    window.control(true);
+  }, tagged);
+  await t.tick(50);
+  await t.network("offline");
+  await t.tick(50);
+  await t.control(false);
+  await t.tick(100);
+  await t.network("online");
+  await t.tick(50);
+  await t.page.evaluate(() => {
+    const a = document.querySelector("main").lastChild;
+    a.dataset.chatgptSearchMessageIds = "a2";
+    a.firstChild.textContent = "part";
+    window.control(true);
+  });
+  await t.tick(450);
+  await t.page.evaluate(
+    () =>
+      (document.querySelector("main").lastChild.firstChild.textContent +=
+        " done"),
+  );
+  await t.tick(50);
+  await t.control(false);
+  await t.tick(1300);
+  // Cut off once, then writing began again online: that writing's own
+  // answer is told in place, as #669 has it.
+  assert.deepEqual(received(await turns(t.page)), [[OPENED, "q2", "a2", null]]);
+  assert.deepEqual(await t.paths(OPENED, "q2", "a2"), {
+    strict: true,
+    reread: true,
+    copy: "part done",
+  });
+}
+const fresh = (t, promptId = "q2", id = "a2") =>
+  freshRead(t.page, { verify: tagged, promptId, id });
+const refused = { strict: false, reread: false, copy: undefined };
+const told = (ms) => received(ms).filter((x) => x[3] !== true);
+
+for (const prelude of ["clean", "interrupted"]) {
+  for (const edge of ["shorter", "shorter takeover", "unchanged"]) {
+    test(`P1-38 754: idle outage then a redraw - ${prelude} ${edge}`, async () => {
+      const t = await open();
+      try {
+        await completedA(t, prelude === "interrupted");
+        const before = told(await turns(t.page));
+        await t.network("offline");
+        await t.tick(50);
+        if (edge !== "unchanged") await paint(t, "part d");
+        await t.network("online");
+        if (edge.endsWith("takeover"))
+          await t.page.addScriptTag({ path: scripts[1] });
+        await t.tick(1300);
+        // Nothing more is told from this document, by any path.
+        assert.deepEqual(told(await turns(t.page)), before);
+        assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+        // Unchanged words are still recovered, from a fresh document.
+        if (edge === "unchanged")
+          assert.deepEqual(await fresh(t), [true, true, "part done"]);
+      } finally {
+        await t.page.close();
+      }
+    });
+  }
+}
+
+test("P1-38 754: offline growth after completion", async () => {
+  const t = await open();
+  try {
+    await completedA(t, true);
+    const before = told(await turns(t.page));
+    await t.network("offline");
+    await t.tick(40);
+    await t.control(true);
+    await t.tick(40);
+    await paint(t, "part done later");
+    await t.tick(40);
+    await t.network("online");
+    await t.tick(400);
+    await t.control(false);
+    await t.tick(1300);
+    // Writing that began offline vouches for nothing: no more is told.
+    assert.deepEqual(told(await turns(t.page)), before);
+    assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+  } finally {
+    await t.page.close();
+  }
+});
+
+for (const edge of ["dom first", "route first", "no second outage"]) {
+  test("P1-37 754: B paints, outage, return to A - " + edge, async () => {
+    const t = await open();
+    try {
+      await completedA(t);
+      const tellsBefore = told(await turns(t.page));
+      const before = await t.page.evaluate(
+        () => document.querySelector("main").innerHTML,
+      );
+      if (edge === "route first") await t.route(B);
+      await t.page.evaluate(() => {
+        document.querySelector("main").innerHTML =
+          '<div data-chatgpt-search-unit-key="c:4:user" data-chatgpt-search-message-ids="q3"><div data-user-message-bubble>other</div></div><div data-chatgpt-search-unit-key="c:5:assistant" data-chatgpt-search-message-ids="a3"><p data-d-component="text">b</p></div>';
+        window.control(true);
+      });
+      await t.tick(50);
+      if (edge !== "no second outage") await t.network("offline");
+      await t.tick(40);
+      if (edge !== "route first") await t.route(B);
+      await t.network("online");
+      await t.tick(300);
+      await t.control(false);
+      await t.tick(1300);
+      await t.page.evaluate((html) => {
+        document.querySelector("main").innerHTML = html;
+      }, before);
+      await t.route(OPENED);
+      await t.tick(10000);
+      // Told once already; this document now vouches for nothing, and a
+      // fresh document of A still yields the same complete answer.
+      assert.deepEqual(told(await turns(t.page)), tellsBefore);
+      assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+      assert.deepEqual(await fresh(t), [true, true, "part done"]);
+    } finally {
+      await t.page.close();
+    }
+  });
+}
+for (const gap of [590, 599, 600, 601, 610]) {
+  test(
+    "P1-39 754: route to B inside the stability window - " + gap,
+    async () => {
+      const t = await open();
+      try {
+        await t.page.evaluate(() => {
+          const main = document.querySelector("main");
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div data-chatgpt-search-unit-key="m:4:user" data-chatgpt-search-message-ids="qm"><div data-user-message-bubble>middle</div></div><div data-chatgpt-search-unit-key="m:5:assistant" data-chatgpt-search-message-ids="am"><p id="am" data-d-component="text"></p></div>',
+          );
+        });
+        await t.tick(500);
+        await t.page.evaluate(() => {
+          document
+            .querySelector('[data-chatgpt-search-message-ids="q1"]')
+            .remove();
+          document
+            .querySelector('[data-chatgpt-search-message-ids="a1"]')
+            .remove();
+          window.control(true);
+          document.getElementById("am").textContent = "middle";
+        });
+        await t.tick(400);
+        await t.page.evaluate(() => {
+          window.listener({ op: "reread" }, {}, () => {});
+        });
+        await t.page.evaluate(
+          () => (document.getElementById("am").textContent = "middle answer"),
+        );
+        await t.tick(400);
+        await t.page.evaluate(() => {
+          window.listener({ op: "reread" }, {}, () => {});
+        });
+        await t.control(false);
+        await t.tick(gap);
+        await t.route(B);
+        await t.tick(50);
+        await t.page.evaluate((text) => {
+          const main = document.querySelector("main");
+          main.insertAdjacentHTML(
+            "beforeend",
+            '<div data-chatgpt-search-unit-key="n:6:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="n:7:assistant" data-chatgpt-search-message-ids="a2"><p id="a2" data-d-component="text">part</p></div>',
+          );
+          main.querySelector(
+            '[data-chatgpt-search-message-ids="q2"]',
+          ).firstChild.textContent = text;
+          window.control(true);
+        }, tagged);
+        await t.tick(500);
+        await t.page.evaluate(
+          () => (document.getElementById("a2").textContent += " done"),
+        );
+        await t.tick(200);
+        await t.control(false);
+        await t.tick(1300);
+        // Nothing is told for B in place. A's own answer is told in place
+        // only once its window closed before the route moved; otherwise it
+        // is read from a fresh document of A.
+        const all = told(await turns(t.page)).filter((x) => x[1] !== null);
+        assert.deepEqual(all, gap >= 600 ? [[OPENED, "qm", "am", null]] : []);
+        assert.deepEqual(await t.paths(B, "q2", "a2"), refused);
+      } finally {
+        await t.page.close();
+      }
+    },
+  );
+}

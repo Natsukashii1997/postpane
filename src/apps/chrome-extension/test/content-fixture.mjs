@@ -1,7 +1,8 @@
 // Runs content.js on the fixture with a stubbed extension runtime.
 import { chromium } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
+import { appendFileSync } from "node:fs";
+import { after, before, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const here = new URL(".", import.meta.url);
@@ -12,12 +13,76 @@ const fixture = readFileSync(
 const scripts = ["../page.js", "../content.js"].map((file) =>
   fileURLToPath(new URL(file, here)),
 );
+// Differential audit only: run another version of content.js.
+if (process.env.POSTPANE_CONTENT) scripts[1] = process.env.POSTPANE_CONTENT;
 
 let browser;
 before(async () => {
   browser = await chromium.launch();
 });
 after(() => browser?.close());
+
+// Differential audit only (POSTPANE_POSITIVES=<file>): logs every positive
+// outcome a page gives, by test name, so two versions can be compared.
+const LOG = process.env.POSTPANE_POSITIVES;
+let current = "";
+let freshening = false;
+if (LOG) beforeEach((t) => (current = t.fullName ?? t.name));
+async function audit(page) {
+  const name = freshening ? current + " [fresh]" : current;
+  let n = 0;
+  await page.exposeFunction("__positive", (line) =>
+    appendFileSync(LOG, JSON.stringify([name, n++, line]) + "\n"),
+  );
+  await page.evaluate(() => {
+    const told = window.told;
+    const push = told.push.bind(told);
+    told.push = (m) => {
+      if (
+        m.type === "stale" ||
+        (m.type === "turn" && m.phase === "complete" && m.cut)
+      )
+        window.__positive(["signal", m.type, m.conversation].join("|"));
+      if (m.type === "turn" && m.phase === "complete" && !m.cut)
+        window.__positive(
+          ["complete", m.conversation, m.promptId, m.messageId, m.reply].join(
+            "|",
+          ),
+        );
+      return push(m);
+    };
+    let inner;
+    Object.defineProperty(window, "listener", {
+      configurable: true,
+      get: () => inner,
+      set(fn) {
+        inner = (message, sender, respond) =>
+          fn(message, sender, (r) => {
+            const pos =
+              r &&
+              (r.told === true ||
+                (message.op === "submit" && "verify" in message && r.ok) ||
+                r.verified?.reply);
+            if (r && (r.stale || r.stuck))
+              window.__positive(
+                ["signal", message.op, message.conversation].join("|"),
+              );
+            if (pos)
+              window.__positive(
+                [
+                  message.op,
+                  message.conversation,
+                  r.promptId,
+                  r.messageId ?? r.verified?.messageId,
+                  r.reply ?? r.verified?.reply,
+                ].join("|"),
+              );
+            return respond(r);
+          });
+      },
+    });
+  });
+}
 
 const turns = (page) =>
   page.evaluate(() => window.told.filter((m) => m.type === "turn"));
@@ -43,6 +108,57 @@ async function at(path, before = () => {}, arg = null) {
   );
   await page.goto(`https://chatgpt.com${path}`);
   await page.evaluate(before, arg);
+  // The #754 document rule, kept by the fixture apart from content.js
+  // (`anomaly754`): a move from one conversation to another leaves the
+  // document vouching for nothing until it is loaded again; an offline
+  // event, until a stop control appears while online after it.
+  await page.evaluate(() => {
+    const id = () => /\/c\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null;
+    let moved = false;
+    let lost = false;
+    let lostAt = -1;
+    let stopping = false;
+    const update = () => (window.anomaly754 = moved || lost);
+    update();
+    for (const name of ["pushState", "replaceState"]) {
+      const move = history[name].bind(history);
+      history[name] = (...args) => {
+        const from = id();
+        const result = move(...args);
+        if (from && from !== id()) moved = true;
+        update();
+        return result;
+      };
+    }
+    const dispatch = window.dispatchEvent.bind(window);
+    window.dispatchEvent = (event) => {
+      if (event.type === "offline") {
+        lost = true;
+        lostAt = performance.now();
+        update();
+      }
+      return dispatch(event);
+    };
+    new MutationObserver(() => {
+      const now = !!document.querySelector(
+        'button[aria-label="停止"], [data-testid="stop-button"]',
+      );
+      if (
+        now &&
+        !stopping &&
+        lost &&
+        navigator.onLine !== false &&
+        performance.now() > lostAt
+      )
+        lost = false;
+      stopping = now;
+      update();
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+  });
   await page.evaluate(() => {
     window.told = [];
     window.chrome = {
@@ -59,6 +175,7 @@ async function at(path, before = () => {}, arg = null) {
       },
     };
   });
+  if (LOG) await audit(page);
   for (const path of scripts) await page.addScriptTag({ path });
   return page;
 }
@@ -78,7 +195,52 @@ const reread = (page, command = {}) =>
     command,
   );
 
+/** What a freshly loaded document of the conversation `page` shows reads
+ * (#754 rule: a document that lost its connection, slept with an answer on
+ * its way, or moved on from one conversation to another vouches for
+ * nothing; PostPane loads it again). Its history is drawn as `page` shows
+ * it now: use this only where those words are ChatGPT's final answer. Read
+ * through the strict receipt check (`verify` words), an ordinary reread and
+ * a same-turn copy for `promptId` and answer `id`. */
+async function freshRead(page, { verify, promptId, id, chars = 1 }) {
+  const [path, html] = await page.evaluate(() => [
+    location.pathname,
+    document.querySelector("main").innerHTML,
+  ]);
+  freshening = true;
+  const fresh = await at(
+    path,
+    (html) => (document.querySelector("main").innerHTML = html),
+    html,
+  ).finally(() => (freshening = false));
+  try {
+    const conversation = path.split("/").pop();
+    const strict = await command(fresh, {
+      op: "submit",
+      verify,
+      conversation,
+      until: 0,
+    });
+    const copy = await reread(fresh, {
+      op: "rereadSame",
+      verifyOnly: true,
+      conversation,
+      promptId,
+      progress: { id, chars },
+    });
+    const read = await reread(fresh, { conversation });
+    return [
+      strict.ok,
+      read.told,
+      copy.verified?.reply ?? copy.verified?.messageId,
+    ];
+  } finally {
+    await fresh.close();
+  }
+}
+
 export {
+  freshRead,
   browser,
   fixture,
   OPENED,

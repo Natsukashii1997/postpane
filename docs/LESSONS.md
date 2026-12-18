@@ -925,3 +925,12 @@
 - 正确做法：持锁对象实现 `Drop`，先 `file.unlock()` 再关。`flock` 解锁作用在打开的文件上，不管谁还持有副本都立即生效。不要用睡眠或重试掩盖。回归测试用 `file.try_clone()` 留一份副本模拟正在起的子进程，drop 后再抢必须拿到；不修时稳定失败。复现时别指望全量连跑（本机 200 次、600 次全量都没撞上），直接在同一进程里开几个线程不停起子进程，同时循环「加锁 → drop → 再加锁」：不修 500 轮挂 37 次，修后 0 次；走 fork 的起法（改了 `PATH` 又用裸命令名、带 `pre_exec`）比 `posix_spawn` 更容易撞上。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`（独立复现程序源码与各起法的计数、仓库内压力结果、回归测试先红的输出）。
 - 升级：〔机检〕已升级（2026-12-15，#740）：回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file` 随 GitHub 检查 `check` 必跑。三处通道锁（`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs`）原来也只靠关文件放锁，2026-12-15 #742 改为共用 `crate::os::HeldLock`（放手先解锁）；hooks、本机工具通道运行中会随设置开关放锁再抢，各加了 `try_clone()` 回归测试 `stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`；ChatGPT 通道只随应用退出放锁，不受影响，一并换上。以后新加非阻塞的独占通道锁，直接用 `HeldLock`；阻塞加锁的（如 `hooks/inbox.rs` 的 `account_lock()`，记在 #744）不能直接套用，放手时同样要先解锁。「持 `flock` 的对象放手时先显式解锁」换个项目也成立，可提议提升为全局坑。
+
+## L-114 断线、换页后还在原文档里就地推断「这段回信是谁的、全不全」，审查链累计 29 轮不收敛，每轮修上一轮的反例又引入新的；改成「出过这几种事的文档一律重载再核实」一条规则后，三项 P1 一起关掉，正向结果一个没多（2026-12-18）
+
+- 现象：#755 第二周期 5 轮，每轮新增约 60 个 Chromium 用例，审查方照样在新版上造出 3 到 5 个时序反例（P1-01 到 P1-39），其中 P1-37 撤销资格过头会漏收，P1-38 保留资格过头会收残文，同一断线事件要两种相反处置。
+- 根因：断线或换页后，DOM 的地址、内容和问答编号可以按任意先后变化，内容脚本只能拿一张张保留和否决的表去猜。可能的先后组合没有上限，表越多交叉越多。插件自己从不在同一文档里换会话，后台本来就有「页面存疑就重新加载再读」的通道（#669）。
+- 正确做法：给文档立一个失信标记（`content.js` 的 `doubt()` 和 `move()`，存在同一文档共用的 `PostPaneWay` 上，接管的副本继承）。从一个已有会话换到另一个，标记留到重新加载。收到 `offline` 或有回信在途时睡过，标记留到断网后、网络正常时又开始一次生成（停止按钮重新出现）为止，那次生成的回信照 #669 在原地收。失信期间报完成一律带 `cut`，几条核实路径一律回 `stale`，交给后台重新加载后从新文档读。改这类规则时，先做两版差分：在全部旧用例上记录新旧两版的每个正向结果（不带 cut 的完成、核实通过、重读补报、副本正文），确认新版一个都没多。再确认每个丢了就地补收的场景都发出了重载信号。
+- 第二个坑：第一版把断网也做成只进不退，挡住了 #669 已定的「断网后网络正常时开始的新回答照常收」，main 原有两项 `cut.test.mjs` 失败。收紧规则前，先跑一遍原有的同主题测试，确认没有把已定行为一起收掉。
+- 证据：`~/Library/Application Support/postpane/evidence/20261218-claude-754/`（差分记录、全量结果）；测试 `src/apps/chrome-extension/test/document-rule.test.mjs`（三项 P1 及对照，旧版 12 项失败），夹具 `content-fixture.mjs` 的 `anomaly754` 独立记下场景里的断线与换页。
+- 升级：〔机检〕已升级：`document-rule.test.mjs` 与 receipt 全套随 GitHub 检查 `check` 必跑；夹具的 `POSTPANE_POSITIVES` / `POSTPANE_CONTENT` 两个环境变量可在本机重做新旧两版差分。
