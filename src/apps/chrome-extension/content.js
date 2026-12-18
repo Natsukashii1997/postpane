@@ -375,7 +375,7 @@
   // way: the loss does not make it safe to load the page again under them.
   const onTheWay = () =>
     way.going > 0 ||
-    ((!stale || (way.doubted && way.at > way.lostAt)) &&
+    ((!stale || (way.doubted && way.at >= way.lostAt)) &&
       Date.now() - way.at < ON_ITS_WAY);
   // A document that lost its connection (or slept with an answer on its
   // way), or moved on from one conversation to another, vouches for
@@ -422,7 +422,9 @@
   // longer silence is the machine asleep, or the page frozen.
   const BEAT = 20000;
   const SLEPT = 90000;
-  let beaten = Date.now();
+  // Kept with the document, not this copy: a copy put in after the machine
+  // woke still sees the silence before it (PP754-P1-41).
+  way.beaten ??= Date.now();
   // The newest prompt known to be answered here (#507 review round 5,
   // P1-04): an answer begins before its prompt is drawn, and the newest
   // prompt on the page is then the one before, answered already. A
@@ -599,6 +601,19 @@
     // A missed heartbeat on an idle page may be a throttled background
     // timer, not a loss; with nothing on its way, it vouches for nothing.
     if (event?.type === "offline") doubt();
+    // Asleep with anything under way, it vouches for nothing either, and
+    // that is settled before the address is compared: an address taken
+    // later is exempt as a first one and would hide the sleep (P1-41).
+    else if (
+      wasStreaming ||
+      expecting ||
+      lostAtStart ||
+      way.going ||
+      way.at ||
+      page.streaming(document) ||
+      onTheWay()
+    )
+      doubt();
     // The current question can be absent or replaced with history at
     // disconnect. Invalidate the restart evidence of every unfinished
     // wait, independently of what the list happens to display.
@@ -647,8 +662,8 @@
   }
   function beat() {
     const now = Date.now();
-    if (now - beaten > SLEPT) lost();
-    beaten = now;
+    if (now - way.beaten > SLEPT) lost();
+    way.beaten = now;
   }
   const beating = setInterval(beat, BEAT);
 
@@ -699,10 +714,14 @@
   function tellComplete(reply, extra = {}) {
     reported = reply.messageId;
     reportedChars = reply.markdown.length;
+    beat();
+    const prompt = page.lastPromptId(document);
     expecting = false;
     sentWords = null;
-    way.at = 0;
-    const prompt = page.lastPromptId(document);
+    // Only an answer known whole, to a prompt newer than the one shown when
+    // the words went, ends their time on the way: a cut one, or an older
+    // turn's drawn again, says nothing of them (PP754-P1-42).
+    if (!stale && !(prompt && prompt === way.sentAfter)) way.at = 0;
     remember(prompt, reply);
     // A stable, delivered replacement can be read again after an idle
     // outage. Keep rejecting its displaced placeholder. A later active
@@ -1180,7 +1199,12 @@
   };
   const back = (event) => {
     way.leaving = false;
-    if (event.persisted) report();
+    // Kept frozen while away and shown again: what it shows is as old as
+    // when it left, and it vouches for nothing until loaded anew (#754).
+    if (event.persisted) {
+      doubt();
+      report();
+    }
   };
   document.addEventListener("visibilitychange", hidden);
   window.addEventListener("pagehide", left);
@@ -1189,10 +1213,17 @@
   // The address can leave a conversation and come back between two
   // samples (A to B to A): every move counts, not only the one a sample
   // happens to see.
+  // Each move is judged by the address it leaves, as the document shows
+  // it then, not by the last sample: a new chat's page may take its first
+  // address and move on before any sample (PP754-P1-40). Only the first
+  // address the document ever takes is no move.
+  way.named ||= !!page.conversationId(location.href);
   const moving = (event) => {
-    if (stopped || !conversation) return;
+    if (stopped) return;
+    const from = page.conversationId(location.href);
     const to = page.conversationId(event.destination?.url ?? "");
-    if (to !== conversation) move();
+    if (from ? to !== from : way.named) move();
+    if (to) way.named = true;
   };
   globalThis.navigation?.addEventListener("navigate", moving);
 
@@ -1251,6 +1282,9 @@
   let lastAttempt = null;
   let writing = null;
   function onCommand(command, _sender, reply) {
+    // A silence since the last beat is a sleep known before any answer is
+    // vouched for (PP754-P1-41).
+    beat();
     if (conversation && conversation !== page.conversationId(location.href))
       settle();
     if (command.op === "submitStatus") {
@@ -1394,6 +1428,9 @@
       writing = { trace: command.trace, request, controller };
       way.draft = false;
       way.submitAction = action;
+      // The newest prompt before these words: its answer drawn again is not
+      // theirs (PP754-P1-42).
+      way.sentAfter = page.lastPromptId(document);
       way.going++;
       const { text, until, own } = command;
       // Opening one, an earlier opening's words chatgpt.com put back in the
@@ -1657,6 +1694,8 @@
         return false;
       }
       afterPause((stable) => {
+        // Slept or lost while it waited: known before anything is told.
+        beat();
         // A read records ownership and length, so invalidate an old
         // callback before inspecting the successor page, not afterwards.
         const current =
@@ -1679,11 +1718,17 @@
           matches(now) &&
           now?.messageId === seen.messageId &&
           now.markdown === seen.markdown;
+        // The document lost its standing as this read waited: the read is
+        // handed to a document loaded again, as it is when that is known
+        // first (PP754-P1-43).
+        const doubted = !told && current && stale;
         if (sibling && command.verifyOnly) {
           reply(
             told
               ? { verified: completion(now, { reread: true }) }
-              : { ok: false },
+              : doubted && matches(now)
+                ? { ok: false, stuck: true, promptId: newest }
+                : { ok: false },
           );
           return;
         }
@@ -1693,6 +1738,7 @@
           streaming: page.streaming(document),
           told,
           loaded,
+          ...(doubted && { stale: true }),
           ...(told && prior && { previousReply: previous.answer }),
           ...shown,
         });

@@ -182,7 +182,13 @@ const reread = (page, command = {}) =>
  * a same-turn copy for `promptId` and answer `id`, each in a document of
  * its own loaded for it, side by side (a read waits 600 ms for the page to
  * stay still; one document per path keeps one read from marking what the
- * next is told). */
+ * next is told). Each is asked as PostPane asks after loading a page again,
+ * once the page reported itself: the strict check and the copy once, the
+ * reread again only while it says the page is not drawn yet (`loaded:
+ * false`, `REREAD_TRIES` times `REREAD_PAUSE` apart). Each counts only for
+ * this prompt and answer (PP754-P1-44): `[strict, told, words]`, where
+ * `told` is an uncut completion of `promptId` and `id`, and `words` the
+ * copy's reply, given only when the reread told the same. */
 async function freshRead(page, { verify, promptId, id, chars = 1 }) {
   const [path, html] = await page.evaluate(() => [
     location.pathname,
@@ -198,49 +204,56 @@ async function freshRead(page, { verify, promptId, id, chars = 1 }) {
   try {
     const opened = pages.find((p) => p.status === "rejected");
     if (opened) throw opened.reason;
-    // As PostPane does after loading a page again: once the page reported
-    // itself, read; what is not there yet is read again for a while.
-    const until = async (fresh, ask, done) => {
-      await fresh.waitForFunction(() =>
-        window.told.some((m) => m.type === "page"),
-      );
-      const by = Date.now() + 3000;
-      let said = await ask(fresh);
-      while (!done(said) && Date.now() < by) {
-        await fresh.waitForTimeout(200);
-        said = await ask(fresh);
-      }
-      return said;
-    };
-    const [strict, copy, read] = await Promise.all([
-      until(
-        pages[0].value,
-        (fresh) =>
-          command(fresh, { op: "submit", verify, conversation, until: 0 }),
-        (x) => x.ok,
+    const [strictPage, copyPage, readPage] = pages.map((p) => p.value);
+    const reported = (fresh) =>
+      fresh.waitForFunction(() => window.told.some((m) => m.type === "page"));
+    const [strict, copy, [read, said]] = await Promise.all([
+      reported(strictPage).then(() =>
+        command(strictPage, { op: "submit", verify, conversation, until: 0 }),
       ),
-      until(
-        pages[1].value,
-        (fresh) =>
-          reread(fresh, {
-            op: "rereadSame",
-            verifyOnly: true,
-            conversation,
-            promptId,
-            progress: { id, chars },
-          }),
-        (x) => x.verified,
+      reported(copyPage).then(() =>
+        reread(copyPage, {
+          op: "rereadSame",
+          verifyOnly: true,
+          conversation,
+          promptId,
+          progress: { id, chars },
+        }),
       ),
-      until(
-        pages[2].value,
-        (fresh) => reread(fresh, { conversation }),
-        (x) => x.told,
-      ),
+      reported(readPage).then(async () => {
+        let read = await reread(readPage, { conversation });
+        for (let n = 0; read?.loaded === false && n < 5; n++) {
+          await readPage.waitForTimeout(2000);
+          read = await reread(readPage, { conversation });
+        }
+        const said = await readPage.evaluate(() =>
+          window.told.filter(
+            (m) => m.type === "turn" && m.phase === "complete" && m.reread,
+          ),
+        );
+        return [read, said];
+      }),
     ]);
+    const whole = said.find(
+      (m) =>
+        !m.cut &&
+        m.conversation === conversation &&
+        m.promptId === promptId &&
+        m.messageId === id,
+    );
+    const told = read?.told === true && said.length === 1 && !!whole;
+    const verified = copy?.verified;
+    const same =
+      verified &&
+      !verified.cut &&
+      verified.conversation === conversation &&
+      verified.promptId === promptId &&
+      verified.messageId === id &&
+      (!told || verified.reply === whole.reply);
     return [
-      strict.ok,
-      read.told,
-      copy.verified?.reply ?? copy.verified?.messageId,
+      strict?.ok === true && strict.promptId === promptId,
+      told,
+      same ? verified.reply : undefined,
     ];
   } finally {
     await Promise.all(

@@ -88,29 +88,69 @@ const inPlace754 = (expected) =>
           ? undefined
           : x,
   );
+/** The words the answer `id` shows in `page` now. */
+const shown754 = (page, id) =>
+  page.evaluate(
+    (id) =>
+      document
+        .querySelector(`[data-chatgpt-search-message-ids="${id}"]`)
+        ?.innerText.trim(),
+    id,
+  );
+/** Whether the prompt `promptId` in `page` is the words the strict check
+ * looks for: only then can that check pass. */
+const asked754 = (page, promptId) =>
+  page.evaluate(
+    ([promptId, words]) =>
+      document
+        .querySelector(`[data-chatgpt-search-message-ids="${promptId}"]`)
+        ?.textContent.trim() === words,
+    [promptId, tagged754],
+  );
+/** Whether `page` said it is to be loaded again: a cut receipt or a stale
+ * notice told, or a read now answered so (PostPane's `doubtful`). */
+async function signalled754(page) {
+  const told = await page.evaluate(() =>
+    window.told.some(
+      (m) =>
+        m.type === "stale" ||
+        (m.type === "turn" && m.phase === "complete" && m.cut),
+    ),
+  );
+  if (told) return true;
+  const conversation = await page.evaluate(
+    () => /\/c\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null,
+  );
+  const read = await reread(page, { conversation });
+  return !!read?.stale || read?.loaded === false;
+}
 /** `actual` as `expected` says, unless that rule holds now: then as
- * `inPlace754`, and the words `expected` gave (for `[promptId, id]` of
- * `recover`) are read from a fresh document. */
+ * `inPlace754`, the page says it is to be loaded again, and the answers
+ * `expected` gave are read whole from a fresh document by all three paths,
+ * each for its own prompt and answer (PP754-P1-44): the words `expected`
+ * gave (for `[promptId, id]` of `recover`), or, where it gave none, each
+ * receipt told whole, with the words the page shows for it. */
 async function expect754(page, actual, expected, recover = ["q2", "a2"]) {
   if (!(await anomaly754(page))) return assert.deepEqual(actual, expected);
   assert.deepEqual(actual, inPlace754(expected));
-  const words = expected.find((x) => typeof x === "string");
   if (!recover) return;
-  if (!words) {
-    // Receipts told whole in place are read again from a fresh document.
-    const whole = expected
-      .flat()
-      .filter((t) => Array.isArray(t) && t.length === 3 && t[2] === undefined);
-    for (const [promptId, id] of whole) {
-      const fresh = await recovered754(page, promptId, id);
-      assert.equal(fresh[1], true);
-      assert.ok(fresh[2]);
-    }
-    return;
+  assert.equal(await signalled754(page), true, "loaded again");
+  const words = expected.find((x) => typeof x === "string");
+  const whole = words
+    ? [recover]
+    : expected
+        .flat()
+        .filter((t) => Array.isArray(t) && t.length === 3 && t[2] === undefined)
+        .map(([promptId, id]) => [promptId, id]);
+  for (const [promptId, id] of whole) {
+    const text = words && words !== id ? words : await shown754(page, id);
+    assert.ok(text, "the answer is shown");
+    assert.deepEqual(await recovered754(page, promptId, id), [
+      await asked754(page, promptId),
+      true,
+      text,
+    ]);
   }
-  const fresh = await recovered754(page, ...recover);
-  assert.deepEqual(fresh.slice(0, 2), [true, true]);
-  if (words !== recover[1]) assert.equal(fresh[2], words);
 }
 const received754 = (ms) =>
   ms
@@ -158,4 +198,6 @@ export {
   expect754,
   received754,
   redraw754,
+  shown754,
+  signalled754,
 };

@@ -2729,7 +2729,9 @@ test("a reply the page reports is read from the data too, once, and told beside 
 });
 
 test("shadow read times out when executeScript never answers", async () => {
-  const kit = await shadowed({ gate: never });
+  // A fixed clock: the deadline is read twice, and a millisecond between
+  // the two made it 64999 once in a thousand runs (PP754-P2-04).
+  const kit = await shadowed({ gate: never, clock: { now: 1_000_000 } });
   await kit.watch(true);
   kit.complete(2, SHADOWED);
   await settle();

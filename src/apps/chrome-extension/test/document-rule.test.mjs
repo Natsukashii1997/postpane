@@ -19,8 +19,9 @@ const received = (ms) =>
     .filter((m) => m.phase === "complete")
     .map((m) => [m.conversation, m.promptId, m.messageId, m.cut ?? null]);
 
-async function open() {
-  const page = await at("/c/" + OPENED, () => {
+// `path`: where the page is; "/" is a new chat's, shown empty.
+async function open(path = "/c/" + OPENED) {
+  const page = await at(path, () => {
     const q = document.querySelector(
       '[data-chatgpt-search-unit-key$=":2:user"]',
     );
@@ -30,6 +31,8 @@ async function open() {
     q.dataset.chatgptSearchMessageIds = "q1";
     a.dataset.chatgptSearchMessageIds = "a1";
     a.innerHTML = '<p data-d-component="text">old</p>';
+    if (location.pathname === "/")
+      document.querySelector("main").innerHTML = "";
     window.control = (on) => {
       const slot = document.getElementById("slot");
       slot.type = on ? "button" : "submit";
@@ -86,7 +89,12 @@ async function open() {
       copy: copy?.verified?.reply,
     };
   };
-  return { page, tick, network, control, route, paths };
+  // The machine asleep for `ms`: the clock jumps, no timer runs meanwhile.
+  const asleep = async (ms) => {
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.setSystemTime(new Date(now + ms));
+  };
+  return { page, tick, network, control, route, paths, asleep };
 }
 
 const paint = (t, text) =>
@@ -362,6 +370,265 @@ test("P1-39 754: A to B and back to A between two samples", async () => {
     // Nothing of B's is told for A in place.
     assert.deepEqual(told(await turns(t.page)), before);
     assert.deepEqual(await t.paths(OPENED, "q3", "a3"), refused);
+  } finally {
+    await t.page.close();
+  }
+});
+
+// Round 6 review (head 01d88b93), PP754-P1-40..43, each with the ordinary
+// case beside it, which is still told in place.
+const writeQ3 = (t, text = "b answer") =>
+  t.page.evaluate((text) => {
+    document.querySelector("main").innerHTML =
+      '<div data-chatgpt-search-unit-key="c:4:user" data-chatgpt-search-message-ids="q3"><div data-user-message-bubble>other</div></div><div data-chatgpt-search-unit-key="c:5:assistant" data-chatgpt-search-message-ids="a3"><p data-d-component="text"></p></div>';
+    document.querySelector("main").lastChild.firstChild.textContent = text;
+    window.control(true);
+  }, text);
+
+for (const via of ["to B and back", "staying at A"]) {
+  test(`P1-40 754: a new chat's first address, then ${via}, before any sample`, async () => {
+    const t = await open("/");
+    try {
+      await t.page.evaluate(
+        ({ a, b, away }) => {
+          history.replaceState({}, "", "/c/" + a);
+          if (away) history.pushState({}, "", "/c/" + b);
+        },
+        { a: OPENED, b: B, away: via === "to B and back" },
+      );
+      await writeQ3(t);
+      if (via === "to B and back") await t.route(OPENED);
+      await t.tick(400);
+      await t.control(false);
+      await t.tick(1300);
+      const all = received(await turns(t.page));
+      if (via === "staying at A") {
+        // The first address a new chat takes is no move.
+        assert.deepEqual(all, [[OPENED, "q3", "a3", null]]);
+        return;
+      }
+      // B's answer is never told for A in place, by any path.
+      assert.deepEqual(told(await turns(t.page)), []);
+      assert.deepEqual(await t.paths(OPENED, "q3", "a3"), refused);
+    } finally {
+      await t.page.close();
+    }
+  });
+}
+
+// Writing q2, the machine sleeps; it wakes as the stop control goes.
+async function writingQ2(t) {
+  await t.page.evaluate((text) => {
+    const main = document.querySelector("main");
+    main.insertAdjacentHTML(
+      "beforeend",
+      '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="a2"><p data-d-component="text">part</p></div>',
+    );
+    main.querySelector(
+      '[data-chatgpt-search-message-ids="q2"]',
+    ).firstChild.textContent = text;
+    window.control(true);
+  }, tagged);
+  await t.tick(450);
+}
+const uncut = (ms) =>
+  received(ms).filter((x) => x[2] === "a2" && x[3] !== true);
+
+for (const slept of [91000, 0]) {
+  test(`P1-41 754: a reread waiting out its pause as the machine sleeps ${slept} ms`, async () => {
+    const t = await open();
+    try {
+      await writingQ2(t);
+      await t.control(false);
+      await t.page.evaluate(() =>
+        window.listener({ op: "reread", conversation: null }, {}, (x) => {
+          window.read = x;
+        }),
+      );
+      await t.asleep(slept);
+      await t.tick(1300);
+      const read = await t.page.evaluate(() => window.read);
+      if (!slept) {
+        assert.equal(read.told, true);
+        assert.ok(uncut(await turns(t.page)).length >= 1);
+        assert.deepEqual(
+          received(await turns(t.page)).filter((x) => x[3] === true),
+          [],
+        );
+        return;
+      }
+      // Nothing is vouched for, and the read is handed to a fresh document.
+      assert.deepEqual(uncut(await turns(t.page)), []);
+      assert.deepEqual([read.told, read.stale], [false, true]);
+      assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+    } finally {
+      await t.page.close();
+    }
+  });
+
+  test(`P1-41 754: put in again on waking, after ${slept} ms asleep`, async () => {
+    const t = await open();
+    try {
+      await writingQ2(t);
+      await t.asleep(slept);
+      await t.page.addScriptTag({ path: scripts[1] });
+      await t.control(false);
+      await t.tick(1300);
+      assert.equal(uncut(await turns(t.page)).length, slept ? 0 : 1);
+      if (slept) assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+    } finally {
+      await t.page.close();
+    }
+  });
+
+  test(`P1-41 754: a new chat takes its address as it wakes from ${slept} ms`, async () => {
+    const t = await open("/");
+    try {
+      await writeQ3(t, "part");
+      await t.tick(450);
+      await t.page.evaluate(
+        (a) => history.replaceState({}, "", "/c/" + a),
+        OPENED,
+      );
+      await t.asleep(slept);
+      await t.control(false);
+      await t.tick(1300);
+      const all = received(await turns(t.page)).filter((x) => x[2] === "a3");
+      assert.deepEqual(
+        all.map((x) => x[3]),
+        [slept ? true : null],
+      );
+    } finally {
+      await t.page.close();
+    }
+  });
+}
+
+test("P1-43 754: lost as a reread waits out its pause, the read goes to a fresh document", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    const before = told(await turns(t.page));
+    await t.page.evaluate(() => {
+      window.listener({ op: "reread", conversation: null }, {}, (x) => {
+        window.read = x;
+      });
+      window.listener(
+        {
+          op: "rereadSame",
+          verifyOnly: true,
+          conversation: location.pathname.split("/").pop(),
+          promptId: "q2",
+          progress: { id: "a2", chars: 4 },
+        },
+        {},
+        (x) => (window.copy = x),
+      );
+    });
+    await t.tick(599);
+    await t.network("offline");
+    await t.network("online");
+    await t.tick(1);
+    await t.tick(100);
+    const [read, copy] = await t.page.evaluate(() => [
+      window.read,
+      window.copy,
+    ]);
+    assert.deepEqual(told(await turns(t.page)), before);
+    assert.deepEqual([read.told, read.stale], [false, true]);
+    assert.deepEqual(
+      [copy.verified, copy.stuck, copy.promptId],
+      [undefined, true, "q2"],
+    );
+  } finally {
+    await t.page.close();
+  }
+});
+
+// Words sent after an idle outage are on their way for half a minute: an
+// older turn's answer drawn again in that time, told cut, does not end it
+// (PP754-P1-42). Real timers, as page.js sends.
+for (const redraw of ["renumbered", "same id"]) {
+  test(`P1-42 754: an older answer ${redraw} just after the words went keeps them on their way`, async () => {
+    const page = await at("/c/" + OPENED, () => {
+      const q = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":2:user"]',
+      );
+      const a = document.querySelector(
+        '[data-chatgpt-search-unit-key$=":3:assistant"]',
+      );
+      q.dataset.chatgptSearchMessageIds = "q1";
+      a.dataset.chatgptSearchMessageIds = "a1";
+      a.innerHTML = '<p data-d-component="text">old</p>';
+      const now = Date.now;
+      let slept = 0;
+      Date.now = () => now() + slept;
+      window.asleep = (ms) => (slept += ms);
+    });
+    try {
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("offline"));
+        window.dispatchEvent(new Event("online"));
+        window.reach = 0;
+        window.fetch = async () => {
+          window.reach++;
+          throw new TypeError("Failed to fetch");
+        };
+      });
+      const words = "【驿窗送审 h754~p142】\nreview";
+      const sent = await command(page, {
+        op: "submit",
+        text: words,
+        conversation: OPENED,
+      });
+      assert.equal(sent.ok, true, JSON.stringify(sent));
+      // No new prompt id yet, the stop control gone again; the older
+      // answer is drawn again.
+      await page.evaluate((renumber) => {
+        const slot = document.getElementById("slot");
+        slot.type = "submit";
+        slot.setAttribute("aria-label", "发送");
+        const a = document.querySelector(
+          '[data-chatgpt-search-message-ids="a1"]',
+        );
+        if (renumber) a.dataset.chatgptSearchMessageIds = "a1b";
+        a.firstChild.textContent = "old, drawn again";
+      }, redraw === "renumbered");
+      await page.waitForTimeout(1500);
+      const reload = () =>
+        command(page, { op: "reload", conversation: OPENED, own: words });
+      const asks = () => page.evaluate(() => window.reach);
+      await reload();
+      assert.equal(await asks(), 0, "still on their way");
+      await page.evaluate(() => window.asleep(31000));
+      await reload();
+      assert.equal(await asks(), 1, "half a minute on, it may");
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+// Same kind, found alongside: a document kept frozen while away (the
+// back/forward cache) and shown again vouches for nothing either.
+test("754: a document shown again from the back/forward cache", async () => {
+  const t = await open();
+  try {
+    await completedA(t);
+    const before = told(await turns(t.page));
+    await t.page.evaluate(() => {
+      window.dispatchEvent(
+        new PageTransitionEvent("pagehide", { persisted: true }),
+      );
+      window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+      );
+    });
+    await paint(t, "part done");
+    await t.tick(1300);
+    assert.deepEqual(told(await turns(t.page)), before);
+    assert.deepEqual(await t.paths(OPENED, "q2", "a2"), refused);
+    assert.deepEqual(await fresh(t), [true, true, "part done"]);
   } finally {
     await t.page.close();
   }
