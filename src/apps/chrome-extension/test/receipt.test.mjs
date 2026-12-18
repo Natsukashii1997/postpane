@@ -2993,6 +2993,10 @@ for (const edge of [
   "arriving late growth",
   "arriving static",
   "arriving static takeover",
+  "arriving brief",
+  "arriving brief static",
+  "arriving brief takeover",
+  "arriving brief after growth",
 ]) {
   test(
     "routing 754: growth and ownership around the first sample - " + edge,
@@ -3068,7 +3072,7 @@ for (const edge of [
           const late = edge.endsWith("late growth");
           if (!still && !late) await grow();
           if (edge.endsWith("after growth")) await inject();
-          await tick(400);
+          await tick(edge.includes("brief") ? 0 : 400);
           if (late) await grow();
           await tick(100);
         }
