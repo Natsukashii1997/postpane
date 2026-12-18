@@ -3241,6 +3241,12 @@ for (const edge of [
   "old control detached",
   "old control absent",
   "old control missing id",
+  "old control renumber",
+  "old control renumber continued",
+  "old control renumber takeover continued",
+  "old control interrupted twice",
+  "old control interrupted twice continued",
+  "old control interrupted twice takeover continued",
   "idle",
   "idle old control",
   "idle takeover",
@@ -3281,6 +3287,8 @@ for (const edge of [
             );
           };
           if (!edge.endsWith("absent")) window.paint754();
+          if (edge.includes("renumber"))
+            main.lastChild.dataset.chatgptSearchMessageIds = "temp";
           if (edge.endsWith("missing id"))
             main.lastChild.removeAttribute("data-chatgpt-search-message-ids");
           window.toggle754(true);
@@ -3299,7 +3307,25 @@ for (const edge of [
         await page.evaluate(() =>
           document.getElementById("part754").parentNode.remove(),
         );
-      if (edge.endsWith("missing id"))
+      if (edge.includes("interrupted twice")) {
+        await page.evaluate(() => {
+          const main = document.querySelector("main");
+          window.first754 = [...main.children];
+          main.innerHTML = main.innerHTML
+            .replace('"q2"', '"q3"')
+            .replace('"a2"', '"a3"');
+          window.toggle754(true);
+        });
+        await tick(10);
+        await signal("offline");
+        await button(false);
+        await tick(10);
+        await page.evaluate(() =>
+          document.querySelector("main").replaceChildren(...window.first754),
+        );
+        await signal("online");
+      }
+      if (edge.endsWith("missing id") || edge.includes("renumber"))
         await page.evaluate(() => {
           document.querySelector(
             "main",
@@ -3377,6 +3403,9 @@ for (const edge of [
   "temp takeover",
   "temp offline takeover",
   "temp clone",
+  "temp final",
+  "temp final clone",
+  "temp final grew",
   "temp grew",
   "temp grew takeover",
   "stable",
@@ -3396,7 +3425,7 @@ for (const edge of [
     const temp = edge.startsWith("temp");
     const cut = !next && !borrowed && !edge.includes("grew");
     const promptId = next ? "q3" : "q2";
-    const id = next ? "a3" : "a2";
+    const id = next || edge.startsWith("temp final") ? "a3" : "a2";
     const result = cut ? "part" : "part done";
     const inject = () => page.addScriptTag({ path: scripts[1] });
     try {
@@ -3489,9 +3518,11 @@ for (const edge of [
             const [q, a] = window.now754;
             main.replaceChildren(
               q,
-              edge === "temp clone" ? a.cloneNode(true) : a,
+              edge.endsWith("clone") ? a.cloneNode(true) : a,
             );
           }
+          if (edge.startsWith("temp final"))
+            main.lastElementChild.dataset.chatgptSearchMessageIds = "a3";
           main.lastElementChild.firstChild.textContent = result;
           window.toggle754(false);
         },
