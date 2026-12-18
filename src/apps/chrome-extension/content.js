@@ -69,19 +69,34 @@
   // A virtualized list can drop the preceding question for one sample.
   // Retain its page only as a veto, never as a delivery receipt.
   const preceded = prior?.preceded ?? new Map();
+  // Two histories may coexist briefly after a URL change. Such an
+  // overlap vetoes that pair but cannot anchor later questions.
+  const overlap = prior?.overlap ?? new Map();
   // Any later question in distinct slots may be the only one left
   // after the next redraw. Keep this order even without a stop control.
   function observeOrder() {
     if (!promptPages.size && !preceded.size) return;
-    let owner;
-    for (const id of page.promptOrder(document)) {
-      if (!id) continue;
-      const known = promptPages.get(id) ?? preceded.get(id);
-      if (known) owner = known;
-      else if (owner) {
-        preceded.set(id, owner);
-        if (preceded.size > 64) preceded.delete(preceded.keys().next().value);
+    const here = page.conversationId(location.href);
+    if (!here) return;
+    let anchor;
+    for (const slot of page.promptOrder(document)) {
+      // Never extend an outgoing page's chain onto the new route.
+      // Test every id against earlier slots before advancing the anchor.
+      let local = false;
+      let other;
+      for (const id of slot) {
+        const known = promptPages.get(id) ?? preceded.get(id);
+        if (known) {
+          if (known === here) local = true;
+          else other = known;
+          continue;
+        }
+        if (!anchor || overlap.has(id)) continue;
+        const order = anchor === here ? preceded : overlap;
+        order.set(id, anchor);
+        if (order.size > 64) order.delete(order.keys().next().value);
       }
+      anchor = local ? here : (other ?? anchor);
     }
   }
   observeOrder();
@@ -121,7 +136,8 @@
     );
   }
   function foreign(prompt) {
-    const owner = promptPages.get(prompt) ?? preceded.get(prompt);
+    const owner =
+      promptPages.get(prompt) ?? preceded.get(prompt) ?? overlap.get(prompt);
     return !!owner && owner !== page.conversationId(location.href);
   }
   function locate(prompt) {
@@ -177,15 +193,25 @@
     return node ?? unit;
   }
 
-  function compatible(prompt, reply) {
-    if (foreign(prompt) || (pendingPrompt && prompt !== pendingPrompt))
-      return false;
+  function compatible(prompt, reply, waiting = pendingPrompt) {
+    if (foreign(prompt) || (waiting && prompt !== waiting)) return false;
     const owner = knownOwner(reply);
     return owner === undefined || owner === prompt;
   }
 
   function belongs(prompt, reply) {
     return compatible(prompt, reply) && (!crossing || grew(prompt, reply));
+  }
+
+  // A disconnect between navigation and the next sample sees the new
+  // document's words but may still have the outgoing page's wait.
+  function canRecordCut(prompt, reply) {
+    const here = page.conversationId(location.href);
+    return compatible(
+      prompt,
+      reply,
+      conversation && conversation !== here ? null : pendingPrompt,
+    );
   }
 
   function differentAnswer(reply) {
@@ -470,7 +496,7 @@
   // sample. At resume keep only a veto, never a new answer owner.
   function retainInterrupted(prompt, reply, resumed = false) {
     const lost = unresolved.get(prompt);
-    if (!lost || !reply || !compatible(prompt, reply)) return false;
+    if (!lost || !reply || !canRecordCut(prompt, reply)) return false;
     const id = reply.messageId;
     if (lost.resumed?.has(id)) return false;
     const text = letters(reply);
@@ -479,6 +505,12 @@
     // slot. Its own words can veto that id, never raise another's floor.
     markCut(null, id, text.length);
     sampleText(prompt, text, true);
+    if (resumed && id && lostAtStart) {
+      // The renewed cycle has its own lower bound, even if the site
+      // replaced the placeholder id. A takeover can precede settle().
+      lostAtStart = false;
+      if (!wasStreaming) stale = navigator.onLine === false;
+    }
     if (lost.id && lost.id !== id) {
       // A placeholder may genuinely be renumbered. Allow that id to
       // grow past its own first frame without releasing the original.
@@ -508,13 +540,12 @@
     const resumed = writing && lost.ended;
     if (!retainInterrupted(prompt, reply, resumed) || !resumed) return;
     unresolved.delete(prompt);
-    if (reply.messageId) lostAtStart = false;
   }
   function cutBeforeSample() {
     const reply = page.lastReply(document, true);
     const prompt = answeredPrompt();
     const latest = prompt ?? page.lastPromptId(document);
-    const paired = prompt && reply && compatible(prompt, reply);
+    const paired = prompt && reply && canRecordCut(prompt, reply);
     if (latest && (!paired || !size(reply))) {
       unresolved.set(latest, {
         ended: false,
@@ -523,7 +554,7 @@
       if (unresolved.size > 64)
         unresolved.delete(unresolved.keys().next().value);
     }
-    if (!reply || (latest && !compatible(latest, reply))) return;
+    if (!reply || (latest && !canRecordCut(latest, reply))) return;
     const length = size(reply);
     markCut(null, reply.messageId, length);
     sample(prompt, reply, true);
@@ -533,6 +564,13 @@
   /** The way to ChatGPT was lost for a while. */
   function lost(event) {
     if (stopped || way.leaving) return;
+    // A second interruption starts a distinct cycle. The previous
+    // stop and restart cannot certify it; the recorded lengths survive.
+    if (unresolved.size && event?.type === "offline") {
+      const prompt = page.lastPromptId(document);
+      const previous = unresolved.get(prompt);
+      if (previous) unresolved.set(prompt, { id: previous.id, ended: false });
+    }
     if (conversation !== page.conversationId(location.href)) {
       // URL and DOM need not move together. Capture only a negative
       // observation. Do not settle, announce a start or register any
@@ -1725,6 +1763,7 @@
       fragment,
       promptPages,
       preceded,
+      overlap,
       starting,
       unresolved,
       crossing,

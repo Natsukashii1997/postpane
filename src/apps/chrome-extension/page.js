@@ -402,8 +402,8 @@
     return promptIdOf(newestPrompt(doc)?.node);
   }
 
-  // A turn and its bubble occupy a single place. A slot displaying two
-  // different ids during a redraw cannot prove their relative order.
+  // A turn and its bubble occupy a single place. Keep every known id
+  // during a redraw, without imposing order within a duplicated slot.
   function promptOrder(doc) {
     const slots = new Map();
     for (const node of doc.querySelectorAll(SEL.prompt)) {
@@ -411,8 +411,8 @@
       if (!id) continue;
       const slot = node.closest(`[${UNIT}]`).getAttribute(UNIT);
       if (!slot) continue;
-      if (!slots.has(slot)) slots.set(slot, id);
-      else if (slots.get(slot) !== id) slots.set(slot, null);
+      if (!slots.has(slot)) slots.set(slot, new Set());
+      slots.get(slot).add(id);
     }
     return slots.values();
   }
