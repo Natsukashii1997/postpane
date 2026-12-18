@@ -4293,6 +4293,18 @@ for (const edge of [
   "renumber before idle",
   "renumber before takeover",
   "renumber early",
+  "renumber second idle",
+  "renumber second current",
+  "renumber second old",
+  "renumber second return",
+  "renumber second new",
+  "renumber second new takeover",
+  "renumber second old takeover",
+  "renumber second new idle",
+  "renumber second resumed",
+  "renumber second resumed return",
+  "renumber second resumed clone",
+  "renumber second resumed takeover",
   "unchanged",
   "unchanged idle",
 ]) {
@@ -4307,7 +4319,10 @@ for (const edge of [
         : OPENED;
       const old = edge.startsWith("renumber") ? "temp" : "a2";
       const returning = edge.includes("return");
-      const growing = !edge.endsWith("idle") && !edge.endsWith("return");
+      const second = edge.includes("second");
+      const growing = second
+        ? edge.includes("resumed")
+        : !edge.endsWith("idle") && !edge.endsWith("return");
       const id = returning ? old : "a2";
       const result = !growing
         ? "part"
@@ -4355,11 +4370,23 @@ for (const edge of [
         assert.deepEqual(read.progress, { id: "a2", chars: 4 });
         if (edge === "renumber takeover" || edge === "renumber before takeover")
           await inject();
-        if (returning) await paint(id, "part");
+        if (second) {
+          await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+          if (growing) await control(false);
+          await tick(20);
+          await page.evaluate(() => window.dispatchEvent(new Event("online")));
+          if (growing) await control(true);
+          if (edge.includes("new")) await paint("a3", "part");
+          if (edge.includes("old")) await paint("temp", "part");
+          await tick(20);
+          if (edge.endsWith("takeover")) await inject();
+        }
+        if (returning || second) await paint(id, "part");
         if (edge.endsWith("early")) await paint(id, result);
         await tick(350);
         if (edge === "renumber late takeover") await inject();
-        if (growing) await paint(id, "part done");
+        if (growing || (second && !edge.endsWith("idle")))
+          await paint(id, "part done");
         await tick(50);
         if (edge.endsWith("twice")) {
           await paint(id, result);
@@ -4740,6 +4767,139 @@ for (const edge of [
         assert.deepEqual(
           actual,
           same || (history && !old)
+            ? [[["q2", "a2", undefined]], true, true, "part done"]
+            : [[], false, false, undefined],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "late",
+  "late takeover",
+  "late control",
+  "late sampled",
+  "late history",
+  "old same slot",
+  "old known",
+]) {
+  test(
+    "neworder 754: earlier copies and destination history - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      const tick = (ms) => page.clock.runFor(ms);
+      const conversation = OPENED.slice(0, -1) + "2";
+      const route = () =>
+        page.evaluate(
+          (id) => history.pushState({}, "", "/c/" + id),
+          conversation,
+        );
+      const inject = () => page.addScriptTag({ path: scripts[1] });
+      const grow = () =>
+        page.evaluate(() => {
+          document.getElementById("part754").textContent += " done";
+        });
+
+      try {
+        await page.evaluate((text) => {
+          const main = document.querySelector("main");
+          window.questionSlot754 = (n, id, words) =>
+            '<div data-chatgpt-search-unit-key="x:' +
+            n +
+            ':user" data-chatgpt-search-message-ids="' +
+            id +
+            '"><div data-user-message-bubble>' +
+            words +
+            "</div></div>";
+          window.start754 = (same = false) => {
+            main.insertAdjacentHTML(
+              "beforeend",
+              window.questionSlot754(same ? 2 : 6, "q2", text) +
+                '<div data-chatgpt-search-unit-key="x:7:assistant" data-chatgpt-search-message-ids="a2"><p id="part754" data-d-component="text">part</p></div>',
+            );
+            window.toggle754(true);
+          };
+        }, tagged754);
+
+        if (edge === "late control")
+          await page.evaluate(() => window.toggle754(true));
+        if (edge === "old known") {
+          await page.evaluate(() => {
+            window.start754();
+          });
+          await tick(420);
+        }
+        await route();
+        if (edge === "late sampled") await command(page, { op: "state" });
+        if (edge === "late takeover") await inject();
+        await tick(50);
+        if (edge === "late history") {
+          await page.evaluate(() =>
+            document
+              .querySelector("main")
+              .insertAdjacentHTML(
+                "beforeend",
+                window.questionSlot754(4, "qb", "history") +
+                  '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="ab"><p data-d-component="text">earlier</p></div>',
+              ),
+          );
+          await tick(50);
+          await page.evaluate(() => window.question754.parentElement.remove());
+          await tick(5000);
+        }
+        if (edge !== "old known")
+          await page.evaluate((edge) => {
+            if (edge === "old same slot")
+              document
+                .querySelector("main")
+                .insertAdjacentHTML(
+                  "beforeend",
+                  window.questionSlot754(6, "qa", "copy"),
+                );
+            window.start754();
+          }, edge);
+        await tick(480);
+        await grow();
+        await tick(180);
+        await page.evaluate(() => window.toggle754(false));
+        await tick(1300);
+        const natural = received754(await turns(page));
+        const verified = await command(page, {
+          op: "submit",
+          verify: tagged754,
+          conversation,
+          until: 0,
+        });
+        await page.evaluate((conversation) => {
+          window.listener(
+            {
+              op: "rereadSame",
+              verifyOnly: true,
+              conversation,
+              promptId: "q2",
+              progress: { id: "a2", chars: 4 },
+            },
+            {},
+            (x) => {
+              window.copy754 = x;
+            },
+          );
+          window.listener({ op: "reread", conversation }, {}, (x) => {
+            window.read754 = x;
+          });
+        }, conversation);
+        await tick(600);
+        const [copy, read] = await page.evaluate(() => [
+          window.copy754,
+          window.read754,
+        ]);
+        const actual = [natural, verified.ok, read.told, copy.verified?.reply];
+        assert.deepEqual(
+          actual,
+          edge === "late history"
             ? [[["q2", "a2", undefined]], true, true, "part done"]
             : [[], false, false, undefined],
         );
