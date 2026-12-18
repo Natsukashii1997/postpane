@@ -2674,6 +2674,10 @@ for (const edge of [
   "empty late",
   "empty same",
   "empty detached",
+  "empty late paint",
+  "empty late paint continued",
+  "empty late paint takeover",
+  "empty same continued",
   "empty before resume takeover",
   "empty continued",
   "empty early continued",
@@ -2686,7 +2690,7 @@ for (const edge of [
     const page = await redraw754(false);
     const tick = (ms) => page.clock.runFor(ms);
     const continued = edge.includes("continued");
-    const same = edge.endsWith("same");
+    const same = edge.includes("same");
     const address = same ? OPENED : OPENED.slice(0, -1) + "2";
     try {
       await page.evaluate(
@@ -2714,6 +2718,8 @@ for (const edge of [
         window.dispatchEvent(new Event("offline"));
         window.toggle754(false);
       });
+      if (edge.includes("late paint"))
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
       await tick(100);
       if (edge.includes("before resume"))
         await page.addScriptTag({ path: scripts[1] });
@@ -2724,10 +2730,11 @@ for (const edge of [
         document.getElementById("part754").textContent = "part";
       }, edge);
       await tick(100);
-      await page.evaluate(() => {
-        window.dispatchEvent(new Event("online"));
+      await page.evaluate((edge) => {
+        if (!edge.includes("late paint"))
+          window.dispatchEvent(new Event("online"));
         window.toggle754(true);
-      });
+      }, edge);
       if (edge.endsWith("takeover") && !edge.includes("before resume"))
         await page.addScriptTag({ path: scripts[1] });
       const grow = () =>
@@ -3118,6 +3125,97 @@ for (const edge of [
             ? [false, [], false, false, undefined]
             : [false, [["q2", "a2", undefined]], true, true, "part done"],
         );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "retained",
+  "retained after sample",
+  "idle prior",
+  "retained takeover",
+]) {
+  test(
+    "adjacent 754: continued outgoing stream while old question remains - " +
+      edge,
+    async () => {
+      const page = await redraw754(false);
+      const tick = (ms) => page.clock.runFor(ms);
+      const other = OPENED.slice(0, -1) + "2";
+      try {
+        await page.evaluate((text) => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div id="newQ754" data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div>',
+            );
+          document.getElementById("newQ754").firstChild.textContent = text;
+        }, tagged754);
+        if (edge === "idle prior") await tick(500);
+        await page.evaluate(() => {
+          document
+            .querySelector("main")
+            .insertAdjacentHTML(
+              "beforeend",
+              '<div data-chatgpt-search-unit-key="x:5:assistant" data-chatgpt-search-message-ids="a2"><p id="part754" data-d-component="text">part</p></div>',
+            );
+          window.toggle754(true);
+        });
+        await tick(250);
+        await page.evaluate(
+          (id) => history.pushState({}, "", "/c/" + id),
+          other,
+        );
+        if (edge.endsWith("takeover"))
+          await page.addScriptTag({ path: scripts[1] });
+        await tick(edge.endsWith("sample") ? 300 : 50);
+        await page.evaluate(() => {
+          document.getElementById("part754").textContent += " done";
+        });
+        await tick(edge.endsWith("sample") ? 135 : 385);
+        await page.evaluate(() => {
+          if (!window.question754.isConnected) throw Error("old view vanished");
+          window.toggle754(false);
+        });
+        await tick(1300);
+        const conversation = other;
+        const events = await turns(page);
+        const natural = received754(events);
+        const verified = await command(page, {
+          op: "submit",
+          verify: tagged754,
+          conversation,
+          until: 0,
+        });
+        await page.evaluate((conversation) => {
+          window.listener(
+            {
+              op: "rereadSame",
+              verifyOnly: true,
+              conversation,
+              promptId: "q2",
+              progress: { id: "a2", chars: 4 },
+            },
+            {},
+            (x) => {
+              window.copy754 = x;
+            },
+          );
+          window.listener({ op: "reread", conversation }, {}, (x) => {
+            window.read754 = x;
+          });
+        }, conversation);
+        await tick(600);
+        const [copy, read] = await page.evaluate(() => [
+          window.copy754,
+          window.read754,
+        ]);
+        const actual = [natural, verified.ok, read.told, copy.verified?.reply];
+        assert.deepEqual(actual, [[], false, false, undefined]);
       } finally {
         await page.close();
       }
