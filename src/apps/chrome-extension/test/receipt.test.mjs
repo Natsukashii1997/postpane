@@ -4909,3 +4909,496 @@ for (const edge of [
     },
   );
 }
+
+for (const edge of [
+  "idle",
+  "idle same",
+  "idle later",
+  "idle takeover",
+  "idle between",
+  "idle twice",
+  "idle verify after",
+  "idle old",
+  "idle no change",
+  "idle repaint",
+  "idle brief",
+  "idle another turn",
+  "idle clone",
+  "idle another turn takeover",
+]) {
+  test(
+    "idlecut 754: an unrelated outage after a complete recovery - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      const tick = (ms) => page.clock.runFor(ms);
+      const inject = () => page.addScriptTag({ path: scripts[1] });
+      const conversation = edge.endsWith("same")
+        ? OPENED
+        : OPENED.slice(0, -1) + "2";
+      const verify = () =>
+        command(page, {
+          op: "submit",
+          verify: tagged754,
+          conversation,
+          until: 0,
+        });
+      const network = (name) =>
+        page.evaluate((name) => window.dispatchEvent(new Event(name)), name);
+      const control = (on) => page.evaluate((on) => window.toggle754(on), on);
+      try {
+        await page.evaluate(
+          ({ conversation, text }) => {
+            if (!location.pathname.endsWith(conversation))
+              history.pushState({}, "", "/c/" + conversation);
+            const main = document.querySelector("main");
+            main.innerHTML =
+              '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div><div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="temp"><p data-d-component="text"></p></div>';
+            main.firstChild.firstChild.textContent = text;
+            window.toggle754(true);
+          },
+          { conversation, text: tagged754 },
+        );
+        await tick(50);
+        await network("offline");
+        await tick(50);
+        await control(false);
+        await tick(100);
+        await network("online");
+        await tick(50);
+        await page.evaluate(() => {
+          const a = document.querySelector("main").lastChild;
+          a.dataset.chatgptSearchMessageIds = "a2";
+          a.firstChild.textContent = "part";
+          window.toggle754(true);
+        });
+        await tick(450);
+        await page.evaluate(
+          () =>
+            (document.querySelector("main").lastChild.firstChild.textContent +=
+              " done"),
+        );
+        await tick(50);
+        await control(false);
+        await tick(1300);
+        const only = [["q2", "a2", undefined]];
+        assert.deepEqual(received754(await turns(page)), only);
+        if (!edge.endsWith("after")) assert.equal((await verify()).ok, true);
+        const another = edge.includes("another turn");
+        if (another) {
+          await page.evaluate((other) => {
+            history.pushState({}, "", "/c/" + other);
+            const m = document.querySelector("main");
+            window.original754 = [...m.children];
+            m.innerHTML = m.innerHTML
+              .replace('"q2"', '"q3"')
+              .replace('"a2"', '"a3"');
+            window.toggle754(true);
+          }, OPENED);
+          await tick(470);
+        }
+        if (!edge.endsWith("no change")) {
+          for (let i = 0; i < (edge.endsWith("twice") ? 2 : 1); i++) {
+            await network("offline");
+            if (edge.endsWith("between")) await inject();
+            await tick(edge.endsWith("brief") ? 10 : 250);
+            await network("online");
+          }
+        }
+        if (another)
+          await page.evaluate((back) => {
+            history.pushState({}, "", "/c/" + back);
+            window.toggle754(false);
+            document
+              .querySelector("main")
+              .replaceChildren(...window.original754);
+          }, conversation);
+        if (edge.endsWith("takeover")) await inject();
+        if (edge.endsWith("clone"))
+          await page.evaluate(() => {
+            const m = document.querySelector("main");
+            m.innerHTML = m.innerHTML;
+          });
+        if (edge.endsWith("repaint"))
+          await page.evaluate(() => {
+            const a = document.querySelector("main").lastChild;
+            a.firstChild.textContent = "part done";
+          });
+        const old = edge.endsWith("old");
+        if (old)
+          await page.evaluate(() => {
+            const a = document.querySelector("main").lastChild;
+            a.dataset.chatgptSearchMessageIds = "temp";
+            a.firstChild.textContent = "part";
+          });
+        await tick(edge.endsWith("later") ? 10000 : 650);
+        assert.deepEqual(received754(await turns(page)), only);
+        const checked = await verify();
+        await page.evaluate(
+          ({ conversation, id }) => {
+            window.listener(
+              {
+                op: "rereadSame",
+                verifyOnly: true,
+                conversation,
+                promptId: "q2",
+                progress: { id, chars: 4 },
+              },
+              {},
+              (x) => (window.copy754 = x),
+            );
+            window.listener(
+              { op: "reread", conversation },
+              {},
+              (x) => (window.read754 = x),
+            );
+          },
+          { conversation, id: old ? "temp" : "a2" },
+        );
+        await tick(600);
+        const [ordinary, copy] = await page.evaluate(() => [
+          window.read754,
+          window.copy754,
+        ]);
+        assert.deepEqual(
+          [checked.ok, ordinary?.told, copy?.verified?.reply],
+          [!old, !old, old ? undefined : "part done"],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "held id",
+  "held id clone",
+  "held id takeover",
+  "held id late takeover",
+  "held question",
+  "held pair",
+  "held previous",
+  "held visible",
+  "held id same",
+  "restart id",
+  "restart id clone",
+  "restart id takeover",
+  "restart question",
+  "restart pair",
+  "restart previous",
+  "restart visible",
+  "restart id unchanged",
+]) {
+  test(
+    "lostid 754: second outage with a temporary prompt gap - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      const tick = (ms) => page.clock.runFor(ms);
+      const inject = () => page.addScriptTag({ path: scripts[1] });
+      const signal = (event) =>
+        page.evaluate((name) => window.dispatchEvent(new Event(name)), event);
+      const toggle = (on) => page.evaluate((on) => window.toggle754(on), on);
+      const restart = edge.startsWith("restart");
+      const grow = restart && !edge.endsWith("unchanged");
+      const id = restart || edge.endsWith("same") ? "a2" : "a3";
+      const paint = () =>
+        page.evaluate(() => {
+          document.querySelector("main").lastChild.firstChild.textContent =
+            "part done";
+        });
+      try {
+        await page.evaluate((text) => {
+          const main = document.querySelector("main");
+          window.previous754 = [...main.children];
+          main.innerHTML =
+            '<div data-chatgpt-search-unit-key="b:4:user" data-chatgpt-search-message-ids="q2"><div data-user-message-bubble></div></div>' +
+            '<div data-chatgpt-search-unit-key="b:5:assistant" data-chatgpt-search-message-ids="temp"><p data-d-component="text"></p></div>';
+          main.firstChild.firstChild.textContent = text;
+          window.pair754 = [...main.children];
+          window.toggle754(true);
+        }, tagged754);
+        await tick(50);
+        await signal("offline");
+        await tick(50);
+        await toggle(false);
+        await tick(100);
+        await signal("online");
+        await tick(50);
+        await page.evaluate(() => {
+          const a = window.pair754[1];
+          a.dataset.chatgptSearchMessageIds = "a2";
+          a.firstChild.textContent = "part";
+          window.toggle754(true);
+        });
+        await tick(50);
+        const gap = await page.evaluate((edge) => {
+          const main = document.querySelector("main");
+          const [q] = window.pair754;
+          if (edge.endsWith("question")) q.remove();
+          else if (edge.endsWith("pair")) main.replaceChildren();
+          else if (edge.endsWith("previous"))
+            main.replaceChildren(...window.previous754);
+          else if (!edge.endsWith("visible"))
+            delete q.dataset.chatgptSearchMessageIds;
+          const p = window.PostPanePage;
+          return [p.streaming(document), p.lastPromptId(document)];
+        }, edge);
+        assert.deepEqual(gap, [
+          true,
+          edge.endsWith("previous")
+            ? "q1"
+            : edge.endsWith("visible")
+              ? "q2"
+              : null,
+        ]);
+        // The second loss is before the ordinary 400ms sample. A new
+        // answer id may appear, but only a genuine stop ends this cycle.
+        await tick(5);
+        await signal("offline");
+        if (restart) await toggle(false);
+        await tick(5);
+        await page.evaluate(
+          ({ edge, id }) => {
+            const [q, a] = window.pair754;
+            q.dataset.chatgptSearchMessageIds = "q2";
+            const answer = edge.endsWith("clone") ? a.cloneNode(true) : a;
+            answer.dataset.chatgptSearchMessageIds = id;
+            if (!q.isConnected || answer !== a)
+              document.querySelector("main").replaceChildren(q, answer);
+          },
+          { edge, id },
+        );
+        await tick(5);
+        if (!restart) await paint();
+        await tick(25);
+        await signal("online");
+        if (restart) await toggle(true);
+        if (edge.endsWith("id takeover")) await inject();
+        await tick(310);
+        if (edge.endsWith("late takeover")) await inject();
+        if (grow) await paint();
+        await tick(50);
+        await toggle(false);
+        await tick(1300);
+        const natural = received754(await turns(page));
+        const verified = await verify754(page);
+        await page.evaluate(
+          ({ conversation, id }) => {
+            window.listener(
+              {
+                op: "rereadSame",
+                verifyOnly: true,
+                conversation,
+                promptId: "q2",
+                progress: { id, chars: 4 },
+              },
+              {},
+              (x) => {
+                window.copy754 = x;
+              },
+            );
+            window.listener({ op: "reread", conversation }, {}, (x) => {
+              window.read754 = x;
+            });
+          },
+          { conversation: OPENED, id },
+        );
+        await tick(600);
+        const [read, copy] = await page.evaluate(() => [
+          window.read754,
+          window.copy754,
+        ]);
+        assert.deepEqual(
+          [natural, verified.ok, read?.told, copy?.verified?.reply],
+          [
+            [["q2", id, grow ? undefined : true]],
+            grow,
+            grow,
+            grow ? "part done" : undefined,
+          ],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
+
+for (const edge of [
+  "return",
+  "return overlap takeover",
+  "return waiting takeover",
+  "return next takeover",
+  "return later growth",
+  "return measured",
+  "return stay in A",
+  "return answered middle",
+  "paint first",
+  "paint first sampled",
+  "paint first overlap takeover",
+  "paint first waiting takeover",
+  "paint first measured",
+  "paint first sampled takeover",
+  "route first",
+  "replacement",
+]) {
+  test(
+    "routeagain 754: a prior overlap and the next generation - " + edge,
+    async () => {
+      const page = await redraw754(false);
+      const tick = (ms) => page.clock.runFor(ms);
+      const other = OPENED.slice(0, -1) + "2";
+      const route = (id) =>
+        page.evaluate((id) => history.pushState({}, "", "/c/" + id), id);
+      const inject = () => page.addScriptTag({ path: scripts[1] });
+      const grow = () =>
+        page.evaluate(() => {
+          document.getElementById("a2").textContent += " done";
+        });
+      const back = edge.startsWith("return");
+      const stay = edge.endsWith("stay in A");
+      const conversation = stay ? OPENED : other;
+      try {
+        await page.evaluate((text) => {
+          const main = document.querySelector("main");
+          const prompt = (n, id, words) =>
+            '<div data-chatgpt-search-unit-key="x:' +
+            n +
+            ':user" data-chatgpt-search-message-ids="' +
+            id +
+            '"><div data-user-message-bubble>' +
+            words +
+            "</div></div>";
+          const answer = (n, id, words) =>
+            '<div data-chatgpt-search-unit-key="x:' +
+            n +
+            ':assistant" data-chatgpt-search-message-ids="' +
+            id +
+            '"><p id="' +
+            id +
+            '" data-d-component="text">' +
+            words +
+            "</p></div>";
+          window.first754 = window.question754.parentElement;
+          window.middle754 = prompt(4, "qm", "middle");
+          window.back754 = (answered) => {
+            main.replaceChildren(window.first754);
+            main.insertAdjacentHTML(
+              "beforeend",
+              window.middle754 +
+                (answered ? answer(5, "am", "middle answer") : ""),
+            );
+          };
+          window.history754 = () =>
+            main.insertAdjacentHTML(
+              "beforeend",
+              prompt(4, "qb", "history") + answer(5, "ab", "earlier"),
+            );
+          window.start754 = () => {
+            main.insertAdjacentHTML(
+              "beforeend",
+              prompt(6, "q2", text) + answer(7, "a2", "part"),
+            );
+            window.toggle754(true);
+          };
+        }, tagged754);
+        if (back) {
+          // qm first appears after A's URL has changed, then reappears in A.
+          await route(other);
+          await page.evaluate(() =>
+            document
+              .querySelector("main")
+              .insertAdjacentHTML("beforeend", window.middle754),
+          );
+          if (edge.includes("overlap takeover")) await inject();
+          await tick(50);
+          await page.evaluate(() => {
+            document.querySelector("main").replaceChildren();
+            window.history754();
+          });
+          await tick(1500);
+          await route(OPENED);
+          await page.evaluate(
+            (answered) => window.back754(answered),
+            edge.endsWith("answered middle"),
+          );
+        } else {
+          // B can paint its own history before or after the location changes.
+          if (edge === "route first") await route(other);
+          await page.evaluate((replace) => {
+            if (replace) document.querySelector("main").replaceChildren();
+            window.history754();
+          }, edge === "replacement");
+          if (edge.includes("overlap takeover")) await inject();
+          if (edge.includes("sampled")) {
+            await tick(450);
+            // A second paint schedules another idle sample before the URL changes.
+            await page.evaluate(() => {
+              document.getElementById("ab").textContent += " history";
+            });
+            await tick(450);
+          } else await tick(50);
+          if (edge.endsWith("sampled takeover")) await inject();
+          if (edge !== "route first") await route(other);
+          await tick(50);
+          await page.evaluate(() => window.first754.remove());
+        }
+        if (edge.endsWith("measured")) await command(page, { op: "state" });
+        await tick(5000);
+        if (edge.includes("waiting takeover")) await inject();
+        if (back) await page.evaluate(() => window.first754.remove());
+        await page.evaluate(() => window.start754());
+        const late = edge.endsWith("later growth");
+        await tick(back ? 150 : 500);
+        if (!late) await grow();
+        await tick(100);
+        if (back && !stay) await route(other);
+        if (edge.endsWith("next takeover")) await inject();
+        await tick(250);
+        if (late) await grow();
+        await tick(185);
+        await page.evaluate(() => window.toggle754(false));
+        await tick(1300);
+        const natural = received754(await turns(page));
+        const verified = await command(page, {
+          op: "submit",
+          verify: tagged754,
+          conversation,
+          until: 0,
+        });
+        await page.evaluate((conversation) => {
+          window.listener(
+            {
+              op: "rereadSame",
+              verifyOnly: true,
+              conversation,
+              promptId: "q2",
+              progress: { id: "a2", chars: 4 },
+            },
+            {},
+            (x) => {
+              window.copy754 = x;
+            },
+          );
+          window.listener({ op: "reread", conversation }, {}, (x) => {
+            window.read754 = x;
+          });
+        }, conversation);
+        await tick(600);
+        const [copy, read] = await page.evaluate(() => [
+          window.copy754,
+          window.read754,
+        ]);
+        const actual = [natural, verified.ok, read.told, copy.verified?.reply];
+        assert.deepEqual(
+          actual,
+          !back || stay
+            ? [[["q2", "a2", undefined]], true, true, "part done"]
+            : [[], false, false, undefined],
+        );
+      } finally {
+        await page.close();
+      }
+    },
+  );
+}
