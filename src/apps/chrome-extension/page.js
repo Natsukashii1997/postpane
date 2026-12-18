@@ -324,14 +324,18 @@
     // entire historical page is temporarily absent from the DOM.
     const questions = prior?.questions ?? new Set();
     const unnamed = prior?.unnamed ?? new WeakSet();
+    const original = prior?.original ?? new WeakMap();
     const unnamedText = prior?.unnamedText ?? new Set();
     for (const node of doc.querySelectorAll(SEL.prompt)) {
       const id = promptIdOf(node);
       if (id) questions.add(id);
       else {
-        unnamed.add(node.closest(`[${UNIT}]`) ?? node);
-        if (node.matches(SEL.user) && node.textContent.trim())
+        const slot = node.closest(`[${UNIT}]`) ?? node;
+        unnamed.add(slot);
+        if (node.matches(SEL.user) && node.textContent.trim()) {
           unnamedText.add(node.textContent.trim());
+          if (!original.has(slot)) original.set(slot, slot.getAttribute(UNIT));
+        }
       }
     }
     const ids = prior?.ids ?? new Set(),
@@ -355,7 +359,23 @@
     return {
       questions,
       unnamed,
+      original,
       unnamedText,
+      // Reusing a historical element is not reusing its question. The
+      // caller additionally requires order and a distinct, new answer.
+      recycled: (doc) => {
+        const slot = newestPrompt(doc)?.node.closest(`[${UNIT}]`);
+        const before = original.get(slot);
+        const unit = slot?.getAttribute(UNIT);
+        const text = lastPrompt(doc);
+        return !!(
+          before &&
+          unit &&
+          before !== unit &&
+          text &&
+          !unnamedText.has(text)
+        );
+      },
       oldQuestion: (doc) => {
         const node = newestPrompt(doc)?.node;
         return (

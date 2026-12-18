@@ -66,30 +66,48 @@
   // A stop control can outlive its conversation. Until a fresh cycle,
   // an unchanged history answer on the destination isn't new writing.
   const promptPages = prior?.promptPages ?? new Map();
+  // A virtualized list can drop the preceding question for one sample.
+  // Retain its page only as a veto, never as a delivery receipt.
+  const preceded = prior?.preceded ?? new Map();
+  function noteOrder(previous, prompt) {
+    const owner = promptPages.get(previous);
+    if (
+      !owner ||
+      !prompt ||
+      previous === prompt ||
+      preceded.has(prompt) ||
+      !page.followsPrompt(document, previous)
+    )
+      return;
+    preceded.set(prompt, owner);
+    if (preceded.size > 64) preceded.delete(preceded.keys().next().value);
+  }
   // The control may precede both the prompt and our first sample.
   // Observe the first pair without binding it to the outgoing URL.
   // The entire stop cycle can fit between two ordinary samples.
   let starting = prior?.starting;
   function startView() {
     const here = page.conversationId(location.href);
+    const previous = pendingPrompt ?? done;
+    noteOrder(previous, page.lastPromptId(document));
     const prompt = here && answeredPrompt();
     const reply = prompt && page.lastReply(document, true);
     return reply?.messageId && !page.behind(document)
-      ? { here, prompt, messageId: reply.messageId, length: size(reply) }
-      : { here };
+      ? {
+          here,
+          previous,
+          prompt,
+          messageId: reply.messageId,
+          length: size(reply),
+        }
+      : { here, previous };
   }
   function transition(here, held, previous) {
     // The outgoing page can keep writing after a route change. Its
     // last known question still preceding this one is negative evidence.
-    if (
-      previous &&
-      promptPages.get(previous) &&
-      promptPages.get(previous) !== here &&
-      page.followsPrompt(document, previous)
-    )
-      return { leaving: page.lastPromptId(document) };
+    noteOrder(previous, page.lastPromptId(document));
     if (starting?.here && starting.here !== here) return starting;
-    return held ? {} : null;
+    return held ? { previous } : null;
   }
   let crossing =
     prior && !kept
@@ -105,8 +123,8 @@
     );
   }
   function foreign(prompt) {
-    if (prompt && crossing?.leaving === prompt) return true;
-    const owner = promptPages.get(prompt);
+    if (crossing?.previous) noteOrder(crossing.previous, prompt);
+    const owner = promptPages.get(prompt) ?? preceded.get(prompt);
     return !!owner && owner !== page.conversationId(location.href);
   }
   function locate(prompt) {
@@ -207,11 +225,20 @@
     }
     // Every reliable reading counts, including the stop edge, takeover,
     // a receipt check or a reread between two regular stream samples.
-    if (reliable && owner === prompt && !differentAnswer(reply)) {
+    if (reliable && owner === prompt && differentAnswer(reply)) {
+      // A temporary id can give way to a real one. Preserve what was
+      // actually read for that id, even if it vanishes before the loss.
+      const readings = (fragment.readings ??= new Map());
+      const text = letters(reply);
+      if (text.length >= (readings.get(id)?.length ?? 0))
+        readings.set(id, text);
+      if (readings.size > 32) readings.delete(readings.keys().next().value);
+    } else if (reliable && owner === prompt) {
       locate(prompt);
       const words = letters(reply);
       fragment = {
         prompt,
+        readings: fragment?.prompt === prompt ? fragment.readings : undefined,
         messageId:
           id ?? (fragment?.prompt === prompt ? fragment.messageId : null),
         length: Math.max(
@@ -220,7 +247,12 @@
         ),
       };
       if (crossing && (crossing.prompt !== prompt || crossing.messageId !== id))
-        crossing = { prompt, messageId: id, length: words.length };
+        crossing = {
+          previous: crossing.previous,
+          prompt,
+          messageId: id,
+          length: words.length,
+        };
     }
     if (id && !answerPrompts.has(id)) {
       answerPrompts.set(id, owner);
@@ -365,7 +397,9 @@
   }
   function sample(prompt, reply, record = false) {
     if (!prompt || !reply?.markdown) return -1;
-    const text = letters(reply);
+    return sampleText(prompt, letters(reply), record);
+  }
+  function sampleText(prompt, text, record) {
     const key = JSON.stringify([prompt, text]);
     const prior = cutSamples.get(key) ?? -1;
     if (record && prior < text.length) {
@@ -389,6 +423,10 @@
     // The entire answer may be out of the DOM at disconnect. Keep the
     // size from the last reliable writing sample, not an older turn's.
     if (fragment) markCut(fragment.prompt, fragment.messageId, fragment.length);
+    for (const [id, text] of fragment?.readings ?? []) {
+      markCut(null, id, text.length);
+      if (text) sampleText(fragment.prompt, text, true);
+    }
     if (!reply) return;
     const owner = knownOwner(reply);
     // An unpaired fragment can veto that answer, never establish its
@@ -412,9 +450,10 @@
     markCut(prompt, reply.messageId, size(reply));
   }
   function incomplete(reply) {
+    const prompt = page.lastPromptId(document);
+    if (unresolved.has(prompt)) return true;
     if (!reply || (!cutSizes.size && !cutUnits.size && !cutSamples.size))
       return false;
-    const prompt = page.lastPromptId(document);
     const limit = Math.max(
       cutTrace(reply, prompt),
       sample(prompt, reply),
@@ -426,32 +465,35 @@
 
   // Words may be painted into a disconnected shell before the next
   // sample. At resume keep only a veto, never a new answer owner.
-  let interrupted = prior?.interrupted;
-  function resume(event) {
-    // "online" may precede both the delayed paint and the next stop
-    // control. Keep the shell until writing actually resumes.
-    if (event && !page.streaming(document)) return;
-    const lost = interrupted;
-    interrupted = null;
-    if (!lost || stopped || way.leaving || lost.prompt !== answeredPrompt())
+  const unresolved = prior?.unresolved ?? new Map();
+  function observeRestart() {
+    // Connectivity is not a generation boundary. First observe the
+    // old button leave, then the new cycle and its first visible text.
+    if (!unresolved.size || stopped || way.leaving) return;
+    if (!page.streaming(document)) {
+      for (const lost of unresolved.values()) lost.ended = true;
       return;
+    }
+    const prompt = answeredPrompt();
+    const lost = unresolved.get(prompt);
+    if (!lost?.ended) return;
     const reply = page.lastReply(document, true);
-    if (!reply || (lost.messageId && lost.messageId !== reply.messageId))
-      return;
+    if (!reply) return;
     const length = size(reply);
+    if (!length) return;
     markCut(null, reply.messageId, length);
-    sample(lost.prompt, reply, true);
-    cutTrace(reply, lost.prompt, length);
-    if (!event && length && reply.messageId) lostAtStart = false;
+    sample(prompt, reply, true);
+    cutTrace(reply, prompt, length);
+    unresolved.delete(prompt);
+    if (reply.messageId) lostAtStart = false;
   }
   function cutBeforeSample() {
     const reply = page.lastReply(document, true);
     const prompt = answeredPrompt();
     const latest = prompt ?? page.lastPromptId(document);
-    interrupted =
-      latest && (!prompt || !reply || !size(reply))
-        ? { prompt: latest, messageId: prompt && reply?.messageId }
-        : null;
+    if (latest && (!prompt || !reply || !size(reply))) {
+      unresolved.set(latest, { ended: false });
+    }
     if (!reply) return;
     const length = size(reply);
     markCut(null, reply.messageId, length);
@@ -692,17 +734,24 @@
       foreign(id) ||
       promptPages.has(id) ||
       earlier?.questions.has(id) ||
-      earlier?.oldQuestion(document) ||
       page.behind(document)
     )
       return false;
     // A still later turn may already follow the blank replacement
     // before the second empty-stop read. It must not wait for that read.
-    if (
+    const later =
       page.followsPrompt(document, pendingPrompt) ||
-      (blank && page.followsPrompt(document, blank))
-    )
-      return true;
+      (blank && page.followsPrompt(document, blank));
+    if (earlier?.oldQuestion(document)) {
+      if (!later || !earlier.recycled?.(document)) return false;
+      const answer = page.writingAnswer(document, id);
+      return (
+        !!answer?.messageId &&
+        knownOwner(answer) === undefined &&
+        size(answer) > 0
+      );
+    }
+    if (later) return true;
     if (
       restarted !== pendingPrompt ||
       id === hiddenAtLoss ||
@@ -939,10 +988,13 @@
   const observer = new MutationObserver((records) => {
     if (stopped || way.leaving) return;
     const appeared = !wasStreaming && records.some(page.addedStop);
-    if (appeared && page.streaming(document)) {
-      if (interrupted) resume();
-      starting ??= startView();
-    }
+    if (unresolved.size) observeRestart();
+    if (appeared && page.streaming(document)) starting ??= startView();
+    if (
+      starting?.previous &&
+      records.some((r) => r.type === "childList" || r.type === "attributes")
+    )
+      noteOrder(starting.previous, page.lastPromptId(document));
     page.redraws(records, (answer) => remember(null, answer));
     // A throttled background timer can miss the stop edge for seconds.
     // While writing, inspect only the previously observed button. If it
@@ -1001,7 +1053,6 @@
   window.addEventListener("pagehide", left);
   window.addEventListener("pageshow", back);
   window.addEventListener("offline", lost);
-  window.addEventListener("online", resume);
 
   /** Whether this page shows `conversation`, writes nothing and holds no
    * words of Changhao's in hand: loading it again or closing it loses
@@ -1628,7 +1679,6 @@
     window.removeEventListener("pagehide", left);
     window.removeEventListener("pageshow", back);
     window.removeEventListener("offline", lost);
-    window.removeEventListener("online", resume);
     window.removeEventListener("input", edited, true);
     for (const name of HANDS)
       window.removeEventListener(name, using, { capture: true });
@@ -1646,8 +1696,9 @@
       blank,
       fragment,
       promptPages,
+      preceded,
       starting,
-      interrupted,
+      unresolved,
       crossing,
       hiddenAtLoss,
       earlier,
@@ -1697,6 +1748,7 @@
   // Writing already as it begins (loaded mid-answer, or put in again): no
   // change to writing is seen here, so the beginning is told now; PostPane
   // holds words back by it (#507 review round 4, P1-04).
+  if (unresolved.size) observeRestart();
   if (wasStreaming && conversation) tellStart({ again: true });
   // The old instance might have seen the stop but not yet completed
   // its stability check. Start a fresh read even without another mutation.
