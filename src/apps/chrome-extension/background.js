@@ -109,26 +109,9 @@ async function onHost(message) {
       await setShadow(message.shadow === true);
       statusSoon();
       break;
-    case "open": {
-      const begun = generation;
-      const result = await open(
-        message.text,
-        message.project,
-        message.requestId,
-      );
-      post({ type: "opened", requestId: message.requestId, ...result });
-      wrote(result.conversation, result, { begun });
-      break;
-    }
-    case "send": {
-      const sent = sending(message.conversation);
-      const result = await using(message.conversation, () =>
-        send(message.conversation, message.text),
-      );
-      post({ type: "sent", requestId: message.requestId, ...result });
-      wrote(message.conversation, result, sent);
-      break;
-    }
+    case "open":
+    case "send":
+      return dispatch(message);
     case "focus":
       await using(message.conversation, () => focus(message.conversation));
       break;
@@ -179,7 +162,7 @@ function tabFor(conversation) {
 }
 
 /** Resolves once the content script in `tabId` reports, or null after `ms`. */
-function ready(tabId, ms, test = () => true, known = pages) {
+function ready(tabId, ms, test = () => true, known = pages, listen) {
   const page = known.get(tabId);
   if (page && test(page)) return Promise.resolve(page);
   return new Promise((resolve) => {
@@ -190,8 +173,9 @@ function ready(tabId, ms, test = () => true, known = pages) {
       resolve(value);
     };
     const check = (page) => test(page) && done(page);
-    const timer = setTimeout(() => done(null), ms);
     waiters.set(tabId, [...(waiters.get(tabId) || []), check]);
+    listen?.(done);
+    const timer = setTimeout(() => done(null), ms);
   });
 }
 
@@ -253,6 +237,7 @@ function by(until, step) {
  * pressed, and "not pressed" lets the same words go again. */
 function both(first, second) {
   const { pressed, ...told } = second;
+  if (first.left) told.left = true;
   if (first.pressed === true || pressed === true)
     return { ...told, pressed: true };
   if (first.pressed === false && pressed === false)
@@ -260,48 +245,345 @@ function both(first, second) {
   return told;
 }
 
+// The same native request can be delivered twice before the first one
+// finishes. Only that call may write. A trace names one attempt in one tab,
+// never an authorization to send. All measurements are best effort.
+const inFlight = new Set();
+const actions = new Map();
+const answerClocks = new Map();
+// An answer may finish while proof of its prompt is still in flight.
+// Retain only the observation times, never its text or a delivery right.
+const earlyClocks = new Map();
+function rememberClock(map, key, value) {
+  map.set(key, value);
+  while (map.size > 256) map.delete(map.keys().next().value);
+}
+const clockKey = (conversation, prompt) =>
+  JSON.stringify([conversation, prompt]);
+
+function measure(kind, requestId) {
+  const started = Date.now();
+  const seen = new Set();
+  const mark = (phase, observedAt) => {
+    if (phase === "clicked" && seen.has(phase)) phase = "extra-click";
+    if (!requestId || seen.has(phase)) return;
+    seen.add(phase);
+    post({
+      type: "sendProgress",
+      kind,
+      requestId,
+      phase,
+      elapsedMs: Math.max(0, (observedAt ?? Date.now()) - started),
+      ...(observedAt !== undefined && { observedAt }),
+    });
+  };
+  return {
+    started,
+    until: started + PRESS_BY,
+    mark,
+    finish(result, conversation) {
+      if (!result.ok) {
+        mark(result.pressed === false ? "unsent" : "uncertain");
+        return;
+      }
+      if (
+        seen.has("retrying") ||
+        seen.has("checking") ||
+        seen.has("disconnected")
+      )
+        mark("recovered");
+      mark("confirmed");
+      if (!conversation || !result.promptId) return;
+      const key = clockKey(conversation, result.promptId);
+      const early = earlyClocks.get(key);
+      earlyClocks.delete(key);
+      const timing = { mark, started, requestId };
+      if (early && early.now >= started) reportClock(timing, early);
+      else rememberClock(answerClocks, key, timing);
+    },
+  };
+}
+
+function webClock(m) {
+  if (
+    m.phase !== "complete" ||
+    m.cut ||
+    m.reread ||
+    !m.promptId ||
+    !m.messageId ||
+    !m.reply?.trim()
+  )
+    return;
+  const key = clockKey(m.conversation, m.promptId);
+  const timing = answerClocks.get(key);
+  const sample = {
+    a: m.webWritingAt,
+    b: m.webDoneAt,
+    now: Date.now(),
+    request: /^【驿窗送审 ([^】\n]{1,256})】/.exec(m.prompt)?.[1],
+    copies: m.webCopies,
+  };
+  if (!timing) {
+    if (inFlight.size && !earlyClocks.has(key))
+      rememberClock(earlyClocks, key, sample);
+    return;
+  }
+  answerClocks.delete(key);
+  reportClock(timing, sample);
+}
+function reportClock(timing, { a, b, now, request, copies }) {
+  if (request && request === timing.requestId) {
+    if (copies === 1) timing.mark("web-single");
+    if (copies === 2) timing.mark("web-duplicate");
+  }
+  if (
+    Number.isSafeInteger(a) &&
+    Number.isSafeInteger(b) &&
+    timing.started <= a &&
+    a <= b &&
+    b <= now
+  ) {
+    timing.mark("web-writing", a);
+    timing.mark("web-done", b);
+  }
+  timing.mark("web-received", now);
+}
+
+async function dispatch(message) {
+  const { requestId, type, conversation, text, project } = message;
+  if (requestId && inFlight.has(requestId)) return;
+  if (requestId) inFlight.add(requestId);
+  const timing = measure(type, requestId);
+  const isOpen = type === "open";
+  const sent = isOpen ? { begun: generation } : sending(conversation);
+  try {
+    timing.mark("opening");
+    const result = isOpen
+      ? await open(text, project, requestId, timing)
+      : await using(conversation, () => send(conversation, text, timing));
+    const destination = isOpen ? result.conversation : conversation;
+    timing.finish(result, destination);
+    post({ type: isOpen ? "opened" : "sent", requestId, ...result });
+    wrote(destination, result, sent);
+    // Never pass a cut early answer to the host. Once the same opening
+    // has been confirmed, ask the page again without repeating the send.
+    if (
+      isOpen &&
+      result.ok &&
+      result.promptId &&
+      timing.cut === clockKey(destination, result.promptId)
+    )
+      again(destination);
+  } finally {
+    inFlight.delete(requestId);
+    if (!inFlight.size) earlyClocks.clear();
+  }
+}
+
+// Page announcements can precede listener attachment or disappear with
+// an old port. Ask this tab directly too. Never inject into or activate a
+// page in this path. A ping alone is not proof of delivery.
+function openingPage(tabId, ms, address, timing) {
+  const accepts = (p) => !address || !!p.conversation;
+  if (timing.closed) return Promise.resolve(null);
+  const until = Date.now() + ms;
+  let finish, timer;
+  const probe = async () => {
+    if (!finish) return;
+    timing.mark("slow");
+    const state = await shown(tabId, Math.min(until, Date.now() + ALIVE_BY));
+    if (!finish) return;
+    if (state && accepts(state)) {
+      timing.mark("checking");
+      return finish(state);
+    }
+    if (!state) timing.mark("disconnected");
+    if (Date.now() < until) timer = setTimeout(probe, 3000);
+  };
+  return ready(tabId, ms, accepts, pages, (done) => {
+    finish = done;
+    timing.cancel = () => done(null);
+    // Chrome may not report the document even when the content script is
+    // answering. On a fast page the event wins and cancels this timer.
+    timer = setTimeout(probe, 1500);
+  }).finally(() => {
+    finish = null;
+    timing.cancel = null;
+    clearTimeout(timer);
+  });
+}
+
+function openingGone(tabId) {
+  const timing = opening.get(tabId);
+  if (!timing) return;
+  timing.closed = true;
+  timing.mark("disconnected");
+  timing.cancel?.();
+}
+
+// Chrome may lose the response to the original message while the content
+// script still runs. An independent enquiry can only read that attempt or
+// verify the unique tagged, latest, whole prompt being answered.
+async function inspectAttempt(tabId, command, timing, noteRisk) {
+  const { until, trace, text } = command;
+  timing.mark("slow");
+  const check = (message) =>
+    by(Math.min(until, Date.now() + ALIVE_BY), async () => {
+      const receipt = await chrome.tabs.sendMessage(tabId, message);
+      if (message.op === "submitStatus") noteRisk(receipt);
+      return receipt;
+    });
+  const status = await check({ op: "submitStatus", trace });
+  if (status?.ok === false) {
+    timing.mark("checking");
+    return status;
+  }
+  // A cached "ok" may mean only that the button became disabled. Never
+  // authorize another click or trust a prompt prefix after losing the port.
+  if (status?.ok === true) {
+    timing.mark("checking");
+    const unknown = { ok: false, reason: "unconfirmed" };
+    if (!tagged(text))
+      return command.conversation
+        ? unknown
+        : { ...unknown, unverifiable: true };
+    if (!command.conversation) {
+      // openIn will wait for the address and require full page proof.
+      return { ...unknown, expectedPrompt: status.promptId };
+    }
+    const proof = await check(verify(command.conversation, text, trace));
+    return proof?.ok &&
+      proof.promptId &&
+      (!status.promptId || proof.promptId === status.promptId)
+      ? { ok: true, promptId: proof.promptId }
+      : unknown;
+  }
+  if (!tagged(text)) return;
+  const page = await shown(tabId, Math.min(until, Date.now() + ALIVE_BY));
+  if (!page) {
+    timing.mark("disconnected");
+    return;
+  }
+  const conversation = page.conversation;
+  if (
+    !conversation ||
+    (command.conversation && command.conversation !== conversation)
+  )
+    return;
+  timing.mark("checking");
+  const proof = await check(verify(conversation, text, trace));
+  if (proof?.ok && proof.promptId)
+    return {
+      ok: true,
+      promptId: proof.promptId,
+      proofConversation: conversation,
+    };
+}
+
+const tagged = (text) => /^【驿窗送审 [^】\n]+】(?:\n|$)/.test(text);
+const verify = (conversation, text, cancelTrace) => ({
+  ...(cancelTrace && { cancelTrace }),
+  op: "submit",
+  conversation,
+  verify: text,
+  until: 0,
+});
+
+async function tryPage(tabId, ask, timing) {
+  const { until } = ask;
+  if (timing.closed || Date.now() >= until)
+    return { ok: false, reason: "timeout", pressed: false };
+  const trace = crypto.randomUUID();
+  timing.trace = trace;
+  const command = { ...ask, trace };
+  let draftRisk = false;
+  const noteRisk = (value) => {
+    if (value?.left === true) draftRisk = true;
+  };
+  actions.set(trace, {
+    tabId,
+    mark(phase) {
+      if (phase === "writing") draftRisk = true;
+      timing.mark(phase);
+    },
+  });
+  let timer;
+  try {
+    const result = await by(
+      until,
+      () =>
+        new Promise((resolve) => {
+          timing.cancel = () => resolve({ ok: false, reason: "tab-closed" });
+          // If Chrome closes just the response port, look now. Share an
+          // in-flight enquiry with the slow-response timer.
+          let enquiry;
+          const inspect = async (fallback) => {
+            if (!actions.has(trace)) return;
+            enquiry ??= inspectAttempt(tabId, command, timing, noteRisk);
+            const found = await enquiry;
+            enquiry = null;
+            if (!actions.has(trace)) return;
+            if (found || fallback) return resolve(found ?? fallback);
+            if (Date.now() < until) timer = setTimeout(() => inspect(), 2500);
+          };
+          timer = setTimeout(() => inspect(), 1500);
+          Promise.resolve()
+            .then(() => chrome.tabs.sendMessage(tabId, command))
+            .then(
+              async (value) => {
+                noteRisk(value);
+                if (value == null)
+                  return inspect({ ok: false, reason: "timeout" });
+                // The verified read can stop a pending writer. Its resulting
+                // refusal must not win a race with that same proof.
+                if (enquiry && !value.ok && value.pressed !== false) {
+                  const found = await enquiry;
+                  if (found?.ok) return resolve(found);
+                }
+                resolve(value);
+              },
+              () => inspect({ ok: false, reason: "tab-closed" }),
+            );
+        }),
+    );
+    // No authority survives the deadline, only a warning about a possible
+    // draft. Even an unresponsive writer may already have filled the box.
+    if (!result)
+      return { ok: false, reason: "timeout", ...(draftRisk && { left: true }) };
+    if (!result.ok && result.pressed === undefined && draftRisk)
+      return { ...result, left: true };
+    return result;
+  } finally {
+    timing.cancel = null;
+    actions.delete(trace);
+    clearTimeout(timer);
+  }
+}
+
 /** Retry in front only when the page knows it never clicked (#732).
  * A missed acknowledgement is not permission for a second click. */
-async function submit(
-  tabId,
-  text,
-  until,
-  conversation,
-  own,
-  prints,
-  started = Date.now(),
-) {
-  const closed = { ok: false, reason: "tab-closed" };
-  const askUntil = until || Date.now() + PRESS_BY;
-  // With `conversation`, the page presses send only while it shows it (#507
-  // review P1-03): a tab may be moved to another between being asked whether
-  // it is there and pressing send. Null: while it shows none, a new chat's
-  // page (#542 round 4, P1-06).
+async function submit(tabId, text, timing, conversation, own, prints, target) {
+  if (typeof timing === "number")
+    timing = { ...measure("send"), until: timing };
+  const { until: askUntil, started } = timing;
   const ask = {
     op: "submit",
     text,
     retrySince: started,
-    ...(until && { until }),
-    ...(conversation !== undefined && { conversation }),
+    until: askUntil,
+    conversation,
+    ...(target && { target }),
     ...(own && { own }),
     ...(prints?.length && { prints }),
   };
-  const attempt = async (command) => {
-    const reply = await by(askUntil, async () => ({
-      value: await Promise.resolve()
-        .then(() => chrome.tabs.sendMessage(tabId, command))
-        .catch(() => ({ failed: true })),
-    }));
-    if (reply?.value?.failed) return closed;
-    return reply?.value ?? { ok: false, reason: "timeout" };
-  };
-  const { retryTurn, ...first } = await attempt(ask);
+  timing.mark("submitting");
+  const { retryTurn, ...first } = await tryPage(tabId, ask, timing);
   if (
     first.ok ||
     !["send-failed", "composer-mismatch", "no-composer"].includes(first.reason)
   )
     return first;
-  if (first.pressed === false && !retryTurn?.key) return first;
+  if (first.pressed === false && (!retryTurn?.key || first.left)) return first;
   if (first.pressed !== false && !conversation) return first;
   // Give the existing page a chance to draw the receipt in front. The
   // focus change and both phases share the original worker budget.
@@ -313,15 +595,19 @@ async function submit(
     // New chats are proven by address and prompt in openIn. For an
     // existing chat the second phase of submit is read-only. No text to
     // send, no time to press even under an older copy of page.js.
-    const proof = await attempt({
-      op: "submit",
-      conversation,
-      verify: text,
-      until: 0,
-    });
-    return proof.ok ? proof : both(first, proof);
+    timing.mark("checking");
+    const proof = await by(askUntil, () =>
+      chrome.tabs.sendMessage(tabId, verify(conversation, text, timing.trace)),
+    );
+    return proof?.ok
+      ? proof
+      : both(
+          first,
+          proof && proof !== true ? proof : { ok: false, reason: "tab-closed" },
+        );
   }
-  return attempt({ ...ask, until: askUntil, retryTurn });
+  timing.mark("retrying");
+  return tryPage(tabId, { ...ask, retryTurn }, timing);
 }
 
 // The host owns this list. A cache write cannot annul a verified send.
@@ -329,12 +615,12 @@ function cacheWatch() {
   chrome.storage.local.set({ watched: [...watched] }).catch(() => {});
 }
 
-async function open(text, project, request) {
+async function open(text, project, request, timing = measure("open", request)) {
   const tab = await chromeSays(() =>
     chrome.tabs.create({ url: project || HOME, active: false }),
   );
   if (!tab) return { ok: false, reason: "timeout", pressed: false };
-  opening.set(tab.id, true);
+  opening.set(tab.id, timing);
   if (text?.length >= 12) {
     homes.set(tab.id, {
       expected: exactPrint(text).catch(() => null),
@@ -345,7 +631,13 @@ async function open(text, project, request) {
   await group(tab.id);
   let result = { ok: false };
   try {
-    return (result = await openIn(tab, text, CHECK.test(request ?? "")));
+    return (result = await openIn(
+      tab,
+      text,
+      CHECK.test(request ?? ""),
+      timing,
+      project || HOME,
+    ));
   } finally {
     opening.delete(tab.id);
     if (!result.ok) homes.delete(tab.id);
@@ -353,10 +645,12 @@ async function open(text, project, request) {
     // its tab is closed by this once it ended (#542 review P1-01); a
     // conversation only when the words may have gone into it, and it shows
     // them (round 4, P1-06).
-    await own(tab.id, request, {
-      conversation: result.ok ? result.conversation : null,
-      text: result.ok || result.pressed !== false ? text : null,
-    });
+    await by(Date.now() + ALIVE_BY, () =>
+      own(tab.id, request, {
+        conversation: result.ok ? result.conversation : null,
+        text: result.ok || result.pressed !== false ? text : null,
+      }),
+    );
   }
 }
 
@@ -369,10 +663,15 @@ const CHECK = /^check-/;
  * the page a new chat's still, and the conversation it comes to one that
  * shows the words (#542 review round 4, P1-06), not one Changhao moved the
  * tab on to meanwhile. */
-async function openIn(tab, text, whole = false) {
-  const started = Date.now();
-  const first = await ready(tab.id, 30000);
-  if (!first) return { ok: false, reason: "timeout" };
+async function openIn(tab, text, whole, timing, target) {
+  const first = await openingPage(
+    tab.id,
+    Math.max(0, timing.until - Date.now()),
+    false,
+    timing,
+  );
+  if (!first) return { ok: false, reason: "page-unavailable", pressed: false };
+  timing.mark("ready");
   if (first.conversation)
     return { ok: false, reason: "other-conversation", pressed: false };
   const entry = await goingOut(text, null);
@@ -380,31 +679,43 @@ async function openIn(tab, text, whole = false) {
   // word for word, are emptied out (#728); these may come back as well.
   const prints = await openedPrints();
   await keepPrint(text);
-  const result = await submit(
+  const { expectedPrompt, unverifiable, ...result } = await submit(
     tab.id,
     text,
-    undefined,
+    timing,
     null,
     undefined,
     prints,
-    started,
+    target,
   );
   if (result.pressed === false) outOf(entry);
-  if (!result.ok && result.pressed === false) return result;
+  if (!result.ok && (result.pressed === false || unverifiable)) return result;
   // A clicked opening whose acknowledgement was lost may still get its
   // address. Only the existing proof of these words can turn it into success.
   // Pressed, and no address in time: the words may be in a new chat all the
   // same, so a retry is not to send them blind (#544, gap 3).
-  const page = await ready(tab.id, 60000, (p) => !!p.conversation);
+  timing.mark("confirming");
+  // Keep the original listener eligible for a late reply. An intermediate
+  // unknown is diagnostic, never a failed handoff or permission to resend.
+  const uncertain = !result.ok && tagged(text);
+  if (uncertain) timing.mark("checking");
+  const page = result.proofConversation
+    ? { conversation: result.proofConversation }
+    : await openingPage(tab.id, 60000, true, timing);
   if (!page && !result.ok) return result;
   if (!page) return { ok: false, reason: "timeout", pressed: true };
+  if (Date.now() >= timing.until) timing.mark("late");
   const state = await proven(
     tab.id,
     page.conversation,
     text,
-    result.promptId,
+    result.promptId ?? expectedPrompt,
     whole,
+    PROVE_TRIES,
+    uncertain,
+    timing.trace,
   );
+  if (!state && uncertain) return result;
   if (!state) return { ok: false, reason: "unconfirmed", pressed: true };
   // Its prompt, as the page that sent it, or the one prompt showing the
   // words, has it (round 4 and 5, P1-05).
@@ -453,6 +764,8 @@ async function proven(
   promptId,
   whole = false,
   tries = PROVE_TRIES,
+  strict = false,
+  cancelTrace,
 ) {
   const ask = {
     op: "opened",
@@ -461,11 +774,33 @@ async function proven(
     ...(promptId && { promptId }),
     ...(whole && { whole }),
   };
-  for (let n = 0; n < tries; n++) {
-    if (n) await new Promise((resolve) => setTimeout(resolve, PROVE_PAUSE));
-    const said = await pageSays(tabId, ask);
-    if (said?.ours === true) return said;
-    if (said && said.conversation !== conversation) return null;
+  // OPEN_TIME covers 25s to press + 60s for the URL + 9s proof +
+  // 1.5s for ownership reads and 2s for tab bookkeeping. Neither read
+  // may start after the proof deadline or return a late success.
+  const proofBy = Date.now() + 9000;
+  const read = (message) =>
+    by(Math.min(proofBy, Date.now() + ALIVE_BY), () =>
+      chrome.tabs.sendMessage(tabId, message),
+    );
+  for (let n = 0; n < tries && Date.now() < proofBy; n++) {
+    if (n) {
+      if (Date.now() + PROVE_PAUSE >= proofBy) break;
+      await new Promise((resolve) => setTimeout(resolve, PROVE_PAUSE));
+    }
+    const said = await read(ask);
+    if (said?.ours === true) {
+      if (!strict) return said;
+      const proof = await read(verify(conversation, text, cancelTrace));
+      if (
+        proof?.ok &&
+        proof.promptId &&
+        (!promptId || proof.promptId === promptId) &&
+        (!said.promptId || proof.promptId === said.promptId)
+      )
+        return { ...said, promptId: proof.promptId };
+    }
+    if (said && said !== true && said.conversation !== conversation)
+      return null;
   }
   return null;
 }
@@ -695,12 +1030,11 @@ async function make(conversation, until, asked = {}, allow) {
   return Date.now() < until ? { tabId: tab.id, ...made } : made;
 }
 
-async function send(conversation, text) {
+async function send(conversation, text, timing = measure("send")) {
   // Not begun: send was not pressed (#466).
   if (!watched.has(conversation))
     return { ok: false, reason: "not-watched", pressed: false };
-  const started = Date.now();
-  const until = started + PRESS_BY;
+  const { until } = timing;
   // No tab that says it shows the conversation, made, grouped and loaded in
   // time: the page is not asked, so send was not pressed (a page there all
   // the same is not asked late).
@@ -711,15 +1045,9 @@ async function send(conversation, text) {
   const entry = await goingOut(text, conversation);
   const own = await ownWords(conversation);
   await keepWords(conversation, text);
-  const result = await submit(
-    tabId,
-    text,
-    until,
-    conversation,
-    own,
-    undefined,
-    started,
-  );
+  timing.mark("ready");
+  const result = await submit(tabId, text, timing, conversation, own);
+  delete result.proofConversation;
   if (result.promptId) await keepWords(conversation, text, result.promptId);
   if (result.promptId || result.pressed === false) outOf(entry);
   await ownPrompt(conversation, result.promptId, entry.at);
@@ -1527,7 +1855,7 @@ const drawn = (text, fences = true) =>
  * `book::tagged`) are noted: others alike are no proof (round 6, owner
  * 2026-11-27 「甲」). */
 async function goingOut(text, conversation) {
-  await headsRead;
+  const loaded = await by(Date.now() + 1500, () => headsRead);
   const first = (text ?? "").split("\n", 1)[0];
   const named = /^【驿窗送审 [^】\n]+】$/.test(first);
   const entry = {
@@ -1536,7 +1864,7 @@ async function goingOut(text, conversation) {
     conversation,
     at: Date.now(),
   };
-  if (!entry.head) return entry;
+  if (!entry.head || !loaded) return entry;
   heads = [...heads.filter((h) => entry.at - h.at < HEADS_FOR), entry].slice(
     -HEADS_MOST,
   );
@@ -1595,7 +1923,12 @@ const ownedSinceRead = chrome.storage.local
  * whose came last is not known (round 5). */
 async function ownPrompt(conversation, promptId, since) {
   if (!conversation || !promptId) return;
-  await Promise.all([asksRead, takenRead, freedRead, ownedSinceRead]);
+  if (
+    !(await by(Date.now() + 1500, () =>
+      Promise.all([asksRead, takenRead, freedRead, ownedSinceRead]),
+    ))
+  )
+    return;
   const ids = (asks[conversation] ?? []).filter((id) => id !== promptId);
   delete asks[conversation];
   asks[conversation] = [...ids, promptId].slice(-ASK_IDS);
@@ -3002,6 +3335,15 @@ chrome.runtime.onMessage.addListener(onPage);
 function onPage(message, sender) {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return;
+  if (message.type === "sendStage") {
+    const action = actions.get(message.trace);
+    if (
+      action?.tabId === tabId &&
+      ["writing", "clicking", "clicked"].includes(message.stage)
+    )
+      action.mark(message.stage);
+    return;
+  }
   if (message.type === "page") {
     const page = {
       conversation: message.conversation,
@@ -3019,13 +3361,26 @@ function onPage(message, sender) {
   } else if (message.type === "turn") {
     // A new chat's first start, before it has an address, says nothing yet.
     if (!message.conversation) return;
-    // Cut off, the answer may be only its first half (#669): not told of a
-    // conversation PostPane waits on, whose page is loaded again and read,
-    // now, or when PostPane next asks. Nothing reads any other again.
-    if (message.cut && watched.has(message.conversation)) {
-      goneOn(message).catch(() => {});
-      again(message.conversation);
-      return;
+    // The watch list can lag the first reply. A cut answer never goes
+    // to an opening or relay, never drops a draft, and never ends a wait.
+    // Keep personal chat reporting for identifiable non-relay words only.
+    const pending = opening.get(tabId);
+    if (message.cut) {
+      if (watched.has(message.conversation)) {
+        goneOn(message).catch(() => {});
+        again(message.conversation);
+        return;
+      }
+      if (pending && message.promptId)
+        pending.cut = clockKey(message.conversation, message.promptId);
+      if (pending || !message.prompt?.trim() || tagged(message.prompt)) return;
+    } else if (
+      pending?.cut &&
+      message.phase === "complete" &&
+      message.reply?.trim() &&
+      pending.cut === clockKey(message.conversation, message.promptId)
+    ) {
+      pending.cut = null;
     }
     const home = homes.get(tabId);
     if (
@@ -3059,7 +3414,9 @@ function onPage(message, sender) {
       dropWords(message.conversation, message.promptId, !message.reread);
     // Which tab told it: a beginning whose prompt is not known yet is ended
     // only by the same tab's end (#507 review round 5, P1-04).
-    post({ ...message, tab: tabId });
+    const { webCopies, ...turn } = message;
+    post({ ...turn, tab: tabId });
+    webClock(message);
     // Asked by Changhao, not by PostPane: his tab now (#542); and an answer
     // done, its tab writes no more, and may be closed now, once that is known.
     goneOn(message)
@@ -3100,6 +3457,7 @@ async function again(conversation) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  openingGone(tabId);
   homes.delete(tabId);
   stillStreams.delete(tabId);
   reports.delete(tabId);
@@ -3115,6 +3473,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // A tab Chrome discards gets a new id (#507, Chromium 156): the one it had
 // is no tab's from then on.
 chrome.tabs.onReplaced.addListener((added, removed) => {
+  openingGone(removed);
   stillStreams.delete(removed);
   reports.delete(removed);
   pages.delete(removed);
@@ -3134,6 +3493,7 @@ chrome.tabs.onReplaced.addListener((added, removed) => {
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   // A tab navigating away from chatgpt.com no longer runs our content script.
   if (change.url && !change.url.startsWith(HOME)) {
+    openingGone(tabId);
     reports.delete(tabId);
     pages.delete(tabId);
     statusSoon();

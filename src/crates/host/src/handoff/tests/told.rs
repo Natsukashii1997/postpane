@@ -29,6 +29,9 @@ fn a_session_is_told_once_when_its_review_could_not_open() {
         .1
         .contains("驿窗接力「修登录」出错：驿窗没能确认 ChatGPT 审核会话已打开（timeout）"));
     assert!(told[0].1.contains("重试") && told[0].1.contains("先不要再调用 relay_to_chatgpt"));
+    // #754: no acknowledgement is not proof that the words never left.
+    assert!(!told[0].1.contains("送审目前没发出去"));
+    assert!(told[0].1.contains("先用 relay_list") && told[0].1.contains("确认未发"));
     assert!(last_step_text(&desk, 3).ends_with(&format!("；{}", told_back())));
     assert!(!desk.tell(&failing, 4), "told once");
     assert_eq!(sent_as(&failing, "reply").len(), 1);

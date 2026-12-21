@@ -589,6 +589,75 @@ impl Peer for Sink {
 }
 
 #[test]
+fn cut_754_only_a_reliable_answer_reaches_the_inbox_and_listener() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let shared = Shared::new(data.clone());
+    let peer = shared.attach(Box::new(Sink));
+    let mut frame = json!({"type":"turn","phase":"complete","conversation":"68a1",
+        "prompt":"【驿窗送审 h1~0】\n审核","promptId":"p1","messageId":"m1",
+        "reply":"断线残文","cut":true});
+    // The page can report a turn before the opening is acknowledged and
+    // before anyone listens. Neither place may remember a partial reply.
+    shared.inbound(peer, frame.clone());
+    frame["prompt"] = Value::Null;
+    frame["unreadable"] = json!(true);
+    shared.inbound(peer, frame.clone());
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let into = heard.clone();
+    shared.listening.listen(Arc::new(move |message| {
+        if message["type"] == "turn" {
+            into.lock().unwrap().push(message.clone());
+        }
+    }));
+    shared.inbound(
+        peer,
+        json!({"type":"opened","requestId":"h1~0","ok":true,
+        "conversation":"68a1","title":"审核"}),
+    );
+    frame["prompt"] = json!("审核");
+    frame.as_object_mut().unwrap().remove("unreadable");
+    shared.inbound(peer, frame.clone());
+    let inbox = data.join("hooks").join("inbox");
+    assert!(!fs::read_dir(&inbox).is_ok_and(|mut it| it.next().is_some()));
+    assert!(heard.lock().unwrap().is_empty());
+
+    // Older copies omit cut altogether on the good answer.
+    frame.as_object_mut().unwrap().remove("cut");
+    frame["reply"] = json!("重新读取后的完整回答");
+    shared.inbound(peer, frame.clone());
+    assert_eq!(*heard.lock().unwrap(), [frame]);
+    let files: Vec<_> = fs::read_dir(inbox).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    let bytes = fs::read(files[0].as_ref().unwrap().path()).unwrap();
+    let hook: agent_hud_agents::HookEvent = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(hook.data["message"], "重新读取后的完整回答");
+    assert_eq!(hook.data["review"], true);
+}
+
+#[test]
+fn cut_754_a_personal_chat_still_reports_to_the_sidebar_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let shared = Shared::new(data.clone());
+    let peer = shared.attach(Box::new(Sink));
+    shared.inbound(
+        peer,
+        json!({"type":"turn","phase":"complete","conversation":"68a2",
+        "prompt":"规划两天行程","reply":"沿湖走","messageId":"m2","cut":true}),
+    );
+    shared
+        .listening
+        .listen(Arc::new(|_| panic!("a cut must not reach a handoff")));
+    let inbox = data.join("hooks").join("inbox");
+    let event = fs::read_dir(inbox).unwrap().next().unwrap().unwrap();
+    let hook: agent_hud_agents::HookEvent =
+        serde_json::from_slice(&fs::read(event.path()).unwrap()).unwrap();
+    assert_eq!(hook.data["message"], "沿湖走");
+    assert_eq!(hook.data["review"], false);
+}
+
+#[test]
 fn a_new_connection_has_no_version_until_it_says_hello() {
     let temp = tempfile::tempdir().unwrap();
     let shared = Shared::new(temp.path().join("data"));
@@ -662,4 +731,143 @@ fn the_extension_is_gone_once_however_its_connection_ends() {
     assert_eq!(shared.status()["connected"], false);
     shared.detach(late);
     assert!(said().is_empty());
+}
+
+// #754: these events are diagnostics alone. A late report still belongs to
+// the original request even when another command is in flight.
+#[test]
+fn recovery_754_progress_is_private_bounded_and_never_an_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let dir = folder(&data);
+    crate::os::private_directory(&dir).unwrap();
+    let file = dir.join("send-progress.jsonl");
+    let older = dir.join("send-progress.previous.jsonl");
+    let limit = 1024 * 1024;
+    crate::os::private_append(&file)
+        .unwrap()
+        .set_len(limit)
+        .unwrap();
+    let shared = Shared::new(data.clone());
+    let peer = || Box::new(Sent(Arc::new(Mutex::new(Vec::new()))));
+    let stale = shared.attach(peer());
+    let active = shared.attach(peer());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let log = heard.clone();
+    shared.listening.listen(Arc::new(move |message| {
+        log.lock().unwrap().push(message.clone())
+    }));
+    for (id, kind) in [("private-one", "open"), ("private-two", "send")] {
+        let command = json!({"type":kind,"text":"sensitive"});
+        assert!(matches!(
+            shared.ask_as(id.to_owned(), command, Duration::ZERO),
+            Err(Unasked::Silent(_))
+        ));
+    }
+    let report = |request: &str, kind: &str, phase: &str| {
+        json!({
+            "type":"sendProgress","requestId":request,"kind":kind,"phase":phase,"elapsedMs":420,
+        })
+    };
+    let first = report("private-one", "open", "checking");
+    let second = report("private-two", "send", "recovered");
+    shared.inbound(stale, first.clone());
+    shared.inbound(active, report("unknown", "open", "ready"));
+    shared.inbound(active, report("private-one", "send", "ready"));
+    shared.inbound(active, report("private-one", "open", "not-a-phase"));
+    for elapsed in [
+        json!(-1),
+        json!(86_400_001),
+        json!(0.01),
+        json!("sensitive"),
+    ] {
+        let mut bad = first.clone();
+        bad["elapsedMs"] = elapsed;
+        shared.inbound(active, bad);
+    }
+    let mut extra = first.clone();
+    extra["text"] = json!("sensitive");
+    shared.inbound(active, extra);
+    let (tx, rx) = mpsc::channel();
+    shared.lock().pending.insert("private-one".into(), tx);
+    shared.inbound(active, first);
+    shared.inbound(active, second);
+    let now = now_ms();
+    let mut web = report("private-two", "send", "web-done");
+    shared.inbound(active, web.clone());
+    for t in [0, now + 86_400_000] {
+        web["observedAt"] = json!(t);
+        shared.inbound(active, web.clone());
+    }
+    web["observedAt"] = json!(now - 60);
+    shared.inbound(active, web);
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(heard.lock().unwrap().is_empty());
+    for _ in 0..200 {
+        if fs::read_to_string(&file).is_ok_and(|s| s.contains("web-done")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::metadata(older).map(|m| m.len()).ok(), Some(limit));
+    let raw = fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("sensitive") && !raw.contains("private"));
+    let lines: Vec<Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let phases: Vec<_> = lines
+        .iter()
+        .map(|line| line["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "host-posted",
+            "host-timeout",
+            "host-posted",
+            "host-timeout",
+            "checking",
+            "recovered",
+            "web-done"
+        ]
+    );
+    assert_eq!(lines[6]["observedAt"], now - 60);
+    assert_eq!(lines[6]["serial"], lines[2]["serial"]);
+    for line in &lines {
+        assert_eq!(
+            line.as_object().unwrap().len(),
+            if line["phase"] == "web-done" { 6 } else { 5 }
+        );
+        assert!(line["at"].is_i64() && line["serial"].is_u64());
+    }
+    assert_eq!(lines[4]["elapsedMs"], 420);
+    assert_eq!(lines[4]["kind"], "open");
+    assert_eq!(lines[4]["serial"], lines[0]["serial"]);
+    assert_eq!(lines[5]["serial"], lines[2]["serial"]);
+    assert_ne!(lines[0]["serial"], lines[2]["serial"]);
+    let metadata = fs::symlink_metadata(&file).unwrap();
+    assert!(metadata.len() < limit && crate::os::owner_only(&file, &metadata));
+}
+
+#[test]
+fn recovery_754_a_stage_or_a_missing_receipt_is_not_evidence_of_a_missed_click() {
+    let absent = |reason: &str| SendFailed::from(Unasked::Refused(json!({"reason":reason})));
+    for reason in [
+        "page-unavailable",
+        "other-conversation",
+        "unconfirmed",
+        "timeout",
+    ] {
+        let err = absent(reason);
+        assert!(matches!(err, SendFailed::Unsure(_)));
+        assert!(!err.text().contains("没有发送") && !err.text().contains("were not sent"));
+        assert!(!err.text().contains("已经发出") && !err.text().contains("These words were sent"));
+        assert!(err.text().contains("核对") || err.text().contains("check"));
+    }
+    let not_pressed = SendFailed::from(Unasked::Refused(
+        json!({"reason":"page-unavailable","pressed":false}),
+    ));
+    assert!(matches!(not_pressed, SendFailed::NotPressed(_)));
+    assert!(not_pressed.text().contains("未下发") || not_pressed.text().contains("not passed"));
 }

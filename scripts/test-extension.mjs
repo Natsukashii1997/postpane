@@ -1,5 +1,8 @@
 // The persistent extension browser must have its own turn on a hosted Mac.
 // Keep the other files parallel. test-all still enforces one 600s budget.
+// Four lanes (#754): the files mostly wait on real timers (a receipt file
+// used about a quarter of its wall time on CPU), and three left the hosted
+// Mac about 600s for both groups.
 import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -14,7 +17,7 @@ export function runExtension(run = spawnSync) {
   const test = (...args) =>
     run(process.execPath, ["--test", ...args], { stdio: "inherit" }).status;
   const browser = test(live);
-  const others = test("--test-concurrency=3", ...rest);
+  const others = test("--test-concurrency=4", ...rest);
   return browser === 0 && others === 0 ? 0 : 1;
 }
 

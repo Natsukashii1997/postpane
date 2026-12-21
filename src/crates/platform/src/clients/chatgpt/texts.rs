@@ -23,13 +23,17 @@ pub(super) fn refused(reason: &str) -> String {
             "没有确认这段话已发出。请先到 ChatGPT 页面核对是否已有这段话，再按接力卡提示处理，避免重复发送。",
             "Sending these words was not confirmed. Please check whether they already appear in ChatGPT, then follow the handoff card to avoid sending them twice.",
         ),
+        "page-unavailable" => (
+            "ChatGPT 页面未就绪，驿窗未下发发送指令。请核对登录和页面加载情况后重试。",
+            "The ChatGPT page was not ready. The send command was not passed to it. Please check sign-in and page loading before retrying.",
+        ),
         "timeout" => (
             "等待 ChatGPT 页面超时。请打开对应标签页，先核对这段话是否已发出，再按接力卡提示处理。",
             "Waiting for the ChatGPT page timed out. Please open its tab, check whether these words were sent, then follow the handoff card.",
         ),
         "unconfirmed" => (
-            "这段话已经发出，但驿窗没能确认它进了哪个新会话。请到 ChatGPT 的会话列表里找到它核对，再按接力卡提示处理。",
-            "These words were sent, but PostPane could not tell which new conversation they went into. Please find it in ChatGPT's list, then follow the handoff card.",
+            "驿窗没能确认新会话是否收到这段话。请到 ChatGPT 的会话列表里核对，未查清前不要重发。",
+            "PostPane could not confirm whether a new conversation received these words. Please check ChatGPT's conversation list before considering a retry.",
         ),
         "tab-closed" => (
             "ChatGPT 标签页已关闭或无法访问。请打开对应会话，核对这段话是否已发出，再按接力卡提示处理。",

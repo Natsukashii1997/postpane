@@ -204,3 +204,38 @@ fn abandoned_legacy_claim_is_uncertain_even_with_a_native_ack() {
         assert_eq!(poll(&d, &offer["claim"])["status"], "closed");
     });
 }
+
+#[test]
+fn opening_754_fifth_page_check_at_91s_keeps_original_receiver() {
+    use agent_hud_runtime::chatgpt::OPEN_TIME;
+    let (_tmp, d) = desk();
+    let opened_at = 91_000;
+    let lines = Fake {
+        open_fails: Duration::from_millis(opened_at) >= OPEN_TIME,
+        ..Default::default()
+    };
+    let rule = Rule {
+        doer: Some(CODEX.into()),
+        origin: Some("original".into()),
+        ..Default::default()
+    };
+    let Started::Opening { handoff, .. } = d
+        .start_ruled(&lines, "t1", None, "review", None, "one", false, &rule, 1)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = &handoff.id;
+    let args = d.receive_args(id, &caller()).unwrap();
+    let mut receive = args.clone();
+    receive["caller"] = caller();
+    assert_eq!(d.receive(&receive, Duration::ZERO)["status"], "waiting");
+    assert!(!d.lock().expire(opened_at as i64, "超时"));
+    d.open(&lines, id, "one", None, || 1 + opened_at as i64)
+        .unwrap();
+    assert_eq!(d.receive_args(id, &caller()), Some(args));
+    assert_eq!(d.receive(&receive, Duration::ZERO)["status"], "waiting");
+    assert!(d.observe(&turn("complete", "verified reply"), opened_at as i64 + 2));
+    assert_eq!(d.receive(&receive, Duration::ZERO)["status"], "waiting");
+    assert!(OPEN_TIME.as_millis() < book::OPEN_TIMEOUT_MS as u128);
+}

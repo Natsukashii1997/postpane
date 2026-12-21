@@ -241,7 +241,7 @@ fn serve(
         if !running.load(Ordering::Acquire) || disconnected(&stream) {
             break;
         }
-        match ticket.response.recv_timeout(Duration::from_millis(100)) {
+        match super::decision::poll(&requests, &ticket) {
             Ok(Some(response)) => {
                 let _ = serde_json::to_writer(&mut stream, &response);
                 let _ = stream.write_all(b"\n");
@@ -252,15 +252,7 @@ fn serve(
                 break;
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if requests
-                    .deadline(&ticket.id)
-                    .is_none_or(|deadline| now_ms() >= deadline)
-                {
-                    ended = true;
-                    break;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => continue,
         }
     }
     requests.cancel(&ticket.id);
