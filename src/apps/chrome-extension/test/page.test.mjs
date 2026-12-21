@@ -426,6 +426,14 @@ const composer = async ({
         if (text.length <= limit && window.pastes.length <= attachFrom) {
           let kept = text.slice(0, Math.ceil(text.length * keep));
           if (alter) kept = "某" + kept.slice(1);
+          // Chromium's insertText takes seconds here, and up to minutes on a
+          // hosted Mac, over thousands of newlines: they go in as they are.
+          const blank = /^\n{1000,}/.exec(kept)?.[0];
+          if (blank) {
+            box.append(blank);
+            document.getSelection().collapse(box, box.childNodes.length);
+            kept = kept.slice(blank.length);
+          }
           document.execCommand("insertText", false, kept);
         } else attach();
       });
