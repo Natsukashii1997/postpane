@@ -23,6 +23,11 @@
     // editable box on the page is taken for it.
     composer:
       'form .ProseMirror[contenteditable="true"]:not([data-testid="chatgpt-writing-block"] *)',
+    // With the site in Codex mode, its box stands in no form (#756, seen
+    // 2026-12-21). Words put there would go to Codex: it is looked for only
+    // to say so, never written in. Not a message being edited, in its turn.
+    codexBox:
+      '.ProseMirror[contenteditable="true"]:not(form *, [data-testid="chatgpt-writing-block"] *, [data-chatgpt-search-unit-key] *)',
     send: 'form button[type="submit"]',
     stop: '[data-testid="stop-button"], form button[type="button"][aria-label]',
     // ChatGPT's own button that brings the conversation's end back (#544).
@@ -1294,7 +1299,10 @@
     const box = await wait(() => doc.querySelector(SEL.composer), 15000);
     if (lastPromptId(doc) !== initialPrompt)
       return { ok: false, reason: "busy" };
-    if (!box) return unsent("no-composer");
+    if (!box)
+      return unsent(
+        doc.querySelector(SEL.codexBox) ? "codex-mode" : "no-composer",
+      );
     timely();
     box.focus();
     // PostPane's words of an earlier turn, which ChatGPT kept, would go out in

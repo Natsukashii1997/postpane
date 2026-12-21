@@ -56,6 +56,7 @@ impl From<Unasked> for String {
                         | "draft"
                         | "composer-mismatch"
                         | "no-composer"
+                        | "codex-mode"
                 );
                 let text = if known_unsent && reply["pressed"] != false {
                     refused("send-failed")
