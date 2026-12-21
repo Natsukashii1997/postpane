@@ -1655,6 +1655,29 @@ test("a page that shows no composer is put in front and tried again", async () =
   );
 });
 
+// #756: the site in Codex mode is no page left undrawn. Asked once only, the
+// tab not put in front, though a second try would have been answered.
+test("a page in Codex mode is not put in front and not tried again", async () => {
+  const submits = [];
+  const fronted = [];
+  const went = await sending([unsent("codex-mode", false), { ok: true }], {
+    submits,
+    rig: (chrome) => {
+      const { update } = chrome.tabs;
+      chrome.tabs.update = async (tabId, change) => {
+        if (change.active) fronted.push(tabId);
+        return update?.(tabId, change);
+      };
+    },
+  });
+  assert.deepEqual(
+    [went.ok, went.reason, went.pressed],
+    [false, "codex-mode", false],
+  );
+  assert.equal(submits.length, 1);
+  assert.deepEqual(fronted, []);
+});
+
 test("a sending never begun is told as not pressed, a tab gone meanwhile as not known", async () => {
   assert.deepEqual(await sending([], { watched: false }), {
     type: "sent",

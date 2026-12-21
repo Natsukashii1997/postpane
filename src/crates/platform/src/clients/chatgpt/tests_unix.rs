@@ -371,6 +371,24 @@ fn a_shadow_file_others_may_read_is_not_written_to() {
     assert_eq!(std::fs::read_to_string(shadow::path(&data)).unwrap(), "");
 }
 
+/// #756：没有明说「没点过发送」时，不能照 Codex 模式的文案说没有发送。
+#[test]
+fn codex_mode_promises_unsent_only_when_the_page_says_so() {
+    for (reply, expected) in [
+        (
+            json!({"ok":false,"reason":"codex-mode","pressed":false}),
+            "codex-mode",
+        ),
+        (
+            json!({"ok":false,"reason":"codex-mode","pressed":true}),
+            "send-failed",
+        ),
+        (json!({"ok":false,"reason":"codex-mode"}), "send-failed"),
+    ] {
+        assert_eq!(String::from(Unasked::Refused(reply)), refused(expected));
+    }
+}
+
 /// #434：所有已知失败原因都有说明和下一步，未知原因也不透出裸码。
 #[test]
 fn failure_reasons_explain_the_next_action_without_raw_codes() {
@@ -384,6 +402,11 @@ fn failure_reasons_explain_the_next_action_without_raw_codes() {
             "no-composer",
             "没有找到 ChatGPT 输入框",
             "The ChatGPT composer was not found",
+        ),
+        (
+            "codex-mode",
+            "ChatGPT 网页停在 Codex 模式，这段话没有发送",
+            "The ChatGPT page is in Codex mode; these words were not sent",
         ),
         (
             "draft",

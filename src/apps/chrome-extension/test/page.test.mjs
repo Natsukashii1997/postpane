@@ -1232,6 +1232,62 @@ test("a throttled composer wait expires by wall time", async () => {
   }
 });
 
+// #756：网页停在 Codex 模式时，输入框不在 form 里（2026-12-21 实测）。
+// 不打字、不点发送，回单独的原因；真没有输入框、或只有正在编辑的消息和
+// 「写作」块时，仍是 no-composer。
+for (const [name, main, reason] of [
+  [
+    "the Codex composer, in no form",
+    '<div><div class="ProseMirror" contenteditable="true" role="textbox"></div><button type="button" aria-label="发送">↑</button></div>',
+    "codex-mode",
+  ],
+  [
+    "a message being edited",
+    '<div data-chatgpt-search-unit-key="b:2:user"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+  [
+    "a message being edited, known by its author only",
+    '<div data-message-author-role="user"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+  [
+    "a writing block",
+    '<div data-testid="chatgpt-writing-block"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+]) {
+  test(`#756 no composer in a form, but ${name}: ${reason}`, async () => {
+    const fresh = await browser.newPage();
+    try {
+      await fresh.setContent(`<main>${main}</main>`);
+      await fresh.addScriptTag({ path: script });
+      const result = await fresh.evaluate(async () => {
+        const nativeTimer = window.setTimeout.bind(window);
+        let now = 0;
+        window.clicks = 0;
+        document.addEventListener("click", () => window.clicks++);
+        Date.now = () => now;
+        window.setTimeout = (callback, ms) =>
+          nativeTimer(() => {
+            now += Math.max(1000, ms);
+            callback();
+          }, 0);
+        const answer = await PostPanePage.submit(document, "送审正文");
+        const box = document.querySelector(".ProseMirror");
+        return { answer, words: box.textContent, clicks: window.clicks };
+      });
+      assert.deepEqual(result, {
+        answer: { ok: false, reason, pressed: false },
+        words: "",
+        clicks: 0,
+      });
+    } finally {
+      await fresh.close();
+    }
+  });
+}
+
 // #433：条件通过 DOM 变化唤醒，不等后台标签页被限流的计时器。
 test("DOM changes wake composer waits while timers are parked", async () => {
   const fresh = await browser.newPage();
