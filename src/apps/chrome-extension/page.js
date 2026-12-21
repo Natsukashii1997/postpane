@@ -27,7 +27,7 @@
     // 2026-12-21). Words put there would go to Codex: it is looked for only
     // to say so, never written in. Not a message being edited, in its turn.
     codexBox:
-      '.ProseMirror[contenteditable="true"]:not(form *, [data-testid="chatgpt-writing-block"] *, [data-chatgpt-search-unit-key] *)',
+      '.ProseMirror[contenteditable="true"]:not(form *, [data-testid="chatgpt-writing-block"] *, [data-chatgpt-search-unit-key] *, [data-message-author-role] *)',
     send: 'form button[type="submit"]',
     stop: '[data-testid="stop-button"], form button[type="button"][aria-label]',
     // ChatGPT's own button that brings the conversation's end back (#544).

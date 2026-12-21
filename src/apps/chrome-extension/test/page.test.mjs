@@ -1247,6 +1247,11 @@ for (const [name, main, reason] of [
     "no-composer",
   ],
   [
+    "a message being edited, known by its author only",
+    '<div data-message-author-role="user"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+  [
     "a writing block",
     '<div data-testid="chatgpt-writing-block"><div class="ProseMirror" contenteditable="true"></div></div>',
     "no-composer",
