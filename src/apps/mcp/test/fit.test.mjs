@@ -353,7 +353,7 @@ test("a page of sessions is cut to what fits and goes on from there", () => {
   const last = { items: items.slice(0, 3), total: 3, nextOffset: null };
   assert.deepEqual(page(last, 0, whose), last);
   // Filled to the last byte it still fits.
-  for (let width = 100; width < 200; width++) {
+  for (let width = 100; width < 400; width++) {
     const rows = Array(999).fill("a".repeat(width));
     const full = page({ items: rows, nextOffset: 1 }, 99_000, whose);
     assert.ok(size(full) <= ROOM, `${width} ${size(full)}`);
