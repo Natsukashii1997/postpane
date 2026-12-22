@@ -9,8 +9,9 @@ import { inBacklog } from "./panel/backlog.ts";
 
 export { isStale } from "./stale.ts";
 
-// One workplace's work, the same shape for Claude, Codex, ChatGPT and
-// DeepSeek (ADR-0001 「工作场所契约」, #354): the sidebar's card foot, its
+// One workplace's work, the same shape for Claude, Codex, ChatGPT,
+// Antigravity and DeepSeek (ADR-0001 「工作场所契约」, #354, #640): what each
+// can do is in places.ts. The sidebar's card foot, its
 // way into relays and the panel read a place's work from here, not each from
 // its own branch by the agent's name.
 

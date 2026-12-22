@@ -4,7 +4,8 @@
 
 | 术语 | 含义 | 不要叫 |
 |---|---|---|
-| 工作场所 | Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家，常浩做事的地方；结构相同，能力各异（ADR-0001；Antigravity 自 #640 起，能力表 `hud/places.ts`） | 智能体卡、各家面板 |
+| 工作场所 | Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家（Antigravity 2026-12-02 纳入，#640），常浩做事的地方；结构相同，能力各异，差异只写在能力表（ADR-0001） | 智能体卡、各家面板 |
+| 能力表 | 每家能做什么的一张表：工作场所 / 飞书工作台 / 其他，读额度 / 余额 / 读不到，接力里发起 / 审核 / 不参与，回执怎么收（ADR-0001 第 6 条） | 各家配置、能力清单 |
 | 飞书工作台 | Hermes：两个飞书机器人的在岗、定时任务、最近被问、断线；不进「等你」和接力 | 工作场所之一 |
 | 工作实例 | 工作场所里的一个会话、任务或回合，带它的观察通道 | 场所、条目 |
 | 观察通道 | 驿窗知道一个工作实例状态的途径：会话记录、钩子、桌面观察器、Chrome 插件、提问流等 | 数据源（太宽） |
@@ -69,6 +70,7 @@
 | 术语 | 代码名 |
 |---|---|
 | 工作场所 | place、workspace；`hud/workspace.ts` 的 `workspaceOf` |
+| 能力表 | `hud/places.ts` 的 `placeOf`、`Place` |
 | 等你 | waiting、request、approval；后端 `crates/core/src/requests.rs` |
 | 待核对 | stale；`hud/stale.ts` 的 `isStale` |
 | 在跑 | running、working、busy；`hud/stale.ts` 的 `isBusy` |
