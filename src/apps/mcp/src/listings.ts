@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { answers } from "./answers.ts";
-import { overview, page, section } from "./fit.ts";
+import { overview, section, sessions } from "./fit.ts";
 
 const annotations = {
   readOnlyHint: true,
@@ -29,7 +29,7 @@ export function registerListings(
           .min(1)
           .optional()
           .describe(
-            "A section of the snapshot, for example handoffs, approvals, sessions, providers or timeline.",
+            "A section of the snapshot, for example handoffs, approvals, providers, timeline or hermesBots; listed names those left out.",
           ),
         offset: z
           .number()
@@ -57,7 +57,7 @@ export function registerListings(
   server.registerTool(
     "hud_sessions",
     {
-      description: `Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. A page may hold fewer sessions than limit, as many as fit one answer: pass nextOffset as offset to continue the same filters. ${CUT} hud_session gives one session’s whole.`,
+      description: `Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. A page may hold fewer sessions than limit, as many as fit one answer: pass nextOffset as offset to continue the same filters. list gives the projects or days those filters cover instead, paged the same way. ${CUT} hud_session gives one session’s whole.`,
       inputSchema: z.object({
         offset: z.number().int().min(0).default(0),
         limit: z.number().int().min(1).max(200).default(100),
@@ -73,10 +73,15 @@ export function registerListings(
         search: z.string().optional(),
         rootsOnly: z.boolean().default(true),
         parentId: z.string().min(1).optional(),
+        list: z.enum(["sessions", "projects", "days"]).default("sessions"),
       }),
       annotations,
     },
-    (query) =>
-      listing("sessions", query, (answer) => page(answer, query.offset)),
+    ({ list, ...query }) =>
+      list === "sessions"
+        ? listing("sessions", query, (answer) => sessions(answer, query.offset))
+        : listing("sessions", { ...query, offset: 0, limit: 1 }, (answer) =>
+            section(answer, list, query.offset),
+          ),
   );
 }

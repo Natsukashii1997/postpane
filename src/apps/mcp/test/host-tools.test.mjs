@@ -133,7 +133,11 @@ function busy({ method, params }) {
     return { totals: { total: 7 }, capabilities: [{ id: "x" }], sessions: all };
   const items = all.slice(params.offset, params.offset + params.limit);
   const next = params.offset + items.length;
-  return { items, total: 300, nextOffset: next < 300 ? next : null };
+  const projects = Array.from(
+    { length: 1200 },
+    (_, i) => `~/work/project-${i}`,
+  );
+  return { items, total: 300, nextOffset: next < 300 ? next : null, projects };
 }
 const tool = {
   name: "some_tool",
@@ -962,7 +966,7 @@ test("the snapshot and a page of sessions fit one answer, the rest a call away (
   const client = await connect(fake.file);
   const read = async (name, args = {}) => {
     const answer = await client.callTool({ name, arguments: args });
-    assert.ok(answer.content[0].text.length <= 40_000, name);
+    assert.ok(Buffer.byteLength(answer.content[0].text) <= 36_000, name);
     return answer;
   };
   try {
@@ -994,6 +998,13 @@ test("the snapshot and a page of sessions fit one answer, the rest a call away (
         name,
       );
     }
+    const { structuredContent: named } = await read("hud_sessions", {
+      list: "projects",
+      offset: 1190,
+    });
+    assert.equal(named.total, 1200);
+    assert.equal(named.items.at(-1), "~/work/project-1199");
+    assert.equal(named.nextOffset, null);
     const unknown = await read("hud_snapshot", { section: "nothing" });
     assert.equal(unknown.isError, true);
     assert.match(unknown.content[0].text, /totals, capabilities, sessions/);

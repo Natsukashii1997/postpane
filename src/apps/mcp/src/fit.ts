@@ -1,11 +1,16 @@
-/** The most characters one answer of a listing takes (#776). Claude Code sets
- * an MCP answer aside in a file above 50,000 characters or 25,000 tokens, so
- * an agent does not see it; this leaves room for ids and Chinese, which take
- * more tokens per character. */
-export const ROOM = 40_000;
+/** The most bytes of JSON one answer of a listing takes (#776). Claude Code
+ * sets an MCP answer aside in a file above 25,000 tokens or 50,000 characters,
+ * so an agent does not see it. Bytes follow tokens closer than characters do:
+ * measured on 2026-12-22, a snapshot and a page of sessions of 43,000 to
+ * 44,000 bytes each took about 22,000 tokens. This is about 18,000. */
+export const ROOM = 36_000;
+
+/** The most bytes a section of the snapshot takes in the overview that
+ * no rule below shortens: one that grew past it is only pointed at. */
+const GREAT = 12_000;
 
 type Row = Record<string, unknown>;
-const size = (value: unknown) => JSON.stringify(value)?.length ?? 0;
+const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "");
 const isRow = (value: unknown): value is Row =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const pick = (row: Row, keys: string[]): Row =>
@@ -15,8 +20,8 @@ const pick = (row: Row, keys: string[]): Row =>
       .map((key) => [key, row[key]]),
   );
 
-/** The first of `items` that fit in `room`, at least one, so a page always
- * goes on. */
+/** The first of `items` that fit in `room`, at least one, however long, so a
+ * page always goes on. */
 function prefix(items: unknown[], room: number): unknown[] {
   let left = room;
   const end = items.findIndex((item) => (left -= size(item) + 1) < 0);
@@ -35,21 +40,50 @@ export function page(answer: unknown, offset: number): unknown {
     : { ...answer, items: kept, nextOffset: offset + kept.length };
 }
 
-/** One section of the snapshot as it is: a list a page at a time. */
-export function section(snapshot: unknown, name: string, offset: number): Row {
-  const whole = isRow(snapshot) ? snapshot : {};
+/** A page of sessions. What the list may be filtered by, every project and
+ * day, is only counted: it took more than the sessions did on each page. */
+export function sessions(answer: unknown, offset: number): unknown {
+  if (!isRow(answer)) return answer;
+  const { projects, days, ...rest } = answer;
+  const listed = Object.fromEntries(
+    Object.entries({ projects, days })
+      .filter(([, all]) => Array.isArray(all) && all.length > 0)
+      .map(([list, all]) => [
+        list,
+        { total: rowsOf(all).length, more: `hud_sessions list="${list}"` },
+      ]),
+  );
+  return page(
+    Object.keys(listed).length > 0 ? { ...rest, listed } : answer,
+    offset,
+  );
+}
+
+/** The rows of a section: its own, or those it keeps as `items`. */
+const rowsOf = (value: unknown): unknown[] =>
+  Array.isArray(value)
+    ? value
+    : isRow(value) && Array.isArray(value.items)
+      ? value.items
+      : [];
+
+/** One section of `whole` as it is: a list a page at a time. */
+export function section(found: unknown, name: string, offset: number): Row {
+  const whole = isRow(found) ? found : {};
   if (!Object.hasOwn(whole, name))
     throw new Error(
       `No such section. The sections are: ${Object.keys(whole).join(", ")}.`,
     );
   const value = whole[name];
-  if (!Array.isArray(value)) return { section: name, value };
+  const rows = rowsOf(value);
+  if (rows.length === 0 && !Array.isArray(value))
+    return { section: name, value };
   return page(
     {
       section: name,
-      total: value.length,
+      total: rows.length,
       nextOffset: null,
-      items: value.slice(offset),
+      items: rows.slice(offset),
     },
     offset,
   ) as Row;
@@ -146,6 +180,9 @@ const LISTS: Record<
   },
 };
 
+/** Sections the overview only points at: long, and no part of what goes on. */
+const ASIDE = ["capabilities", "timeline", "islandEvents", "hermesBots"];
+
 /** The snapshot at a glance: what runs, what waits and the readings, in one
  * answer an agent can take in. `listed` says what each shortened list holds in
  * all and which tool gives it whole. */
@@ -153,14 +190,18 @@ export function overview(snapshot: unknown): unknown {
   if (!isRow(snapshot)) return snapshot;
   const seen: Row = { ...snapshot };
   const listed: Record<string, Row> = {};
-  for (const [name, more] of [
-    ["capabilities", "hud_capabilities"],
-    ["timeline", 'hud_snapshot section="timeline"'],
-  ] as const)
-    if (Array.isArray(seen[name])) {
-      listed[name] = { shown: 0, total: seen[name].length, more };
-      delete seen[name];
-    }
+  for (const [name, value] of Object.entries(snapshot)) {
+    const aside = ASIDE.includes(name);
+    const total = rowsOf(value).length;
+    const shortened = name in LISTS || name === "providers";
+    if (aside ? total === 0 : shortened || size(value) <= GREAT) continue;
+    const more =
+      name === "capabilities"
+        ? "hud_capabilities"
+        : `hud_snapshot section="${name}"`;
+    listed[name] = { shown: 0, total, more };
+    delete seen[name];
+  }
   if (Array.isArray(seen.providers)) {
     const all = seen.providers.filter(isRow);
     const used = all.filter((row) => row.detected && row.enabled);
