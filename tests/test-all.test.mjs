@@ -108,6 +108,25 @@ test("超时的一套连同它起的下级进程都退了，才轮到后一套�
   ]);
 });
 
+test("被信号杀掉的一套记失败；超时后自己以 0 退出的也记失败（#764 审查 P2-01）", async () => {
+  const killed = `process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000);`;
+  // 时限留足 8 秒给它装好信号处理（G-30）
+  const polite = `process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);`;
+  assert.deepEqual(
+    await runSuites(
+      [
+        ["被杀的一套", process.execPath, ["-e", killed]],
+        ["超时后退 0 的一套", process.execPath, ["-e", polite], 8000],
+      ],
+      "ignore",
+    ),
+    [
+      { name: "被杀的一套", status: 1, timedOut: false },
+      { name: "超时后退 0 的一套", status: 1, timedOut: true },
+    ],
+  );
+});
+
 test("一套的命令起不来记失败，后面的照跑", async () => {
   assert.deepEqual(
     await runSuites(

@@ -28,10 +28,12 @@ export const SUITES = [
 
 /** `pid` 和它起的所有下级进程。 */
 function tree(pid) {
-  const { stdout = "" } = spawnSync("ps", ["-Ao", "pid=,ppid="], {
+  const { status, stdout } = spawnSync("ps", ["-Ao", "pid=,ppid="], {
     encoding: "utf8",
   });
-  const rows = stdout
+  if (status !== 0)
+    console.error("列不出进程，只能结束这一套的外层，它起的下级可能还在跑。");
+  const rows = (stdout ?? "")
     .trim()
     .split("\n")
     .map((line) => line.trim().split(/\s+/).map(Number));
@@ -57,12 +59,19 @@ async function endTree(pid) {
     spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"]);
     return;
   }
-  const pids = tree(pid);
+  let pids = tree(pid);
   for (const one of pids) signal(one, "SIGTERM");
   const forceAt = Date.now() + 2000;
   const giveUpAt = forceAt + 10_000;
+  let forced = false;
   while (pids.some((one) => signal(one, 0)) && Date.now() < giveUpAt) {
-    if (Date.now() >= forceAt) for (const one of pids) signal(one, "SIGKILL");
+    if (!forced && Date.now() >= forceAt) {
+      forced = true;
+      // 收尾的 2 秒里它可能又起了新的：名单重取一次，已经退了的不再管
+      const left = pids.filter((one) => signal(one, 0));
+      pids = [...new Set(left.flatMap(tree))];
+      for (const one of pids) signal(one, "SIGKILL");
+    }
     await new Promise((wake) => setTimeout(wake, 50));
   }
 }
