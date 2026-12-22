@@ -232,7 +232,7 @@ const table = (jobs: Parameters<typeof jobRows>[0]) =>
     row.last.text,
   ]);
 
-test("the steps of one job (名字·步骤) read as one row by the job's name (#326)", () => {
+test("the steps of one job (名字·写稿, 名字·发送) read as one row by the job's name (#326)", () => {
   const send = step(
     "s",
     "个人项目日报·发送（每天 10:00 发甲版卡片到私聊；#155、#159）",
@@ -304,6 +304,74 @@ test("one task named 名字·步骤 alone keeps its own row (#326)", () => {
       ["个人项目日报·写稿", "每天 09:15", "✓ 昨天"],
       ["日报", "每天 07:30", "✓ 昨天"],
     ],
+  );
+});
+
+// Tasks that share the words before 「·」 and nothing else hid one another:
+// a sync that ran today read as the weekly card's failure (#447).
+test("only 写稿 and 发送 read as one row; other tasks named alike keep their own (#447)", () => {
+  assert.deepEqual(
+    table([
+      step("card", "企微侧边栏·进度卡（每周三 18:30）", "30 18 * * 3", {
+        failed: true,
+        lastRunAt: "2026-11-04T18:30:00+08:00",
+      }),
+      step("sync", "企微侧边栏·每日同步（每天 18:15）", "15 18 * * *"),
+      step("noon", "未闭环账本·午间单", "30 12 * * *"),
+      step("night", "未闭环账本·晚间单", "0 21 * * *"),
+    ]),
+    [
+      ["企微侧边栏·进度卡", "每周三 18:30", "✗ 11/4"],
+      ["企微侧边栏·每日同步", "每天 18:15", "✓ 昨天"],
+      ["未闭环账本·午间单", "每天 12:30", "✓ 昨天"],
+      ["未闭环账本·晚间单", "每天 21:00", "✓ 昨天"],
+    ],
+  );
+});
+
+test("a third task beside 写稿 and 发送 keeps its own row, and so do two 写稿 (#447)", () => {
+  assert.deepEqual(
+    table([
+      step("w", "个人项目日报·写稿", "15 9 * * *"),
+      step("b", "个人项目日报·周回顾", "0 9 * * 1"),
+      step("s", "个人项目日报·发送", "0 10 * * *"),
+    ]),
+    [
+      ["个人项目日报", "每天 10:00", "✓ 昨天"],
+      ["个人项目日报·周回顾", "每周一 09:00", "✓ 昨天"],
+    ],
+  );
+  assert.deepEqual(
+    table([
+      step("w1", "学习报告·写稿", "0 10 * * *"),
+      step("w2", "学习报告·写稿", "0 15 * * *"),
+    ]).map(([name]) => name),
+    ["学习报告·写稿", "学习报告·写稿"],
+  );
+  // The job is all the words before the step, not those before the first 「·」.
+  assert.deepEqual(
+    table([
+      step("w", "日报·产品线·写稿", "15 9 * * *"),
+      step("s", "日报·销售线·发送", "0 10 * * *"),
+    ]).map(([name]) => name),
+    ["日报·产品线·写稿", "日报·销售线·发送"],
+  );
+  // Which 写稿 the 发送 goes with is not to be told: none is hidden.
+  assert.equal(
+    table([
+      step("w1", "学习报告·写稿", "0 10 * * *"),
+      step("w2", "学习报告·写稿", "0 15 * * *"),
+      step("s", "学习报告·发送", "45 15 * * *"),
+    ]).length,
+    3,
+  );
+  // The step is the whole of the name's end.
+  assert.equal(
+    table([
+      step("w", "学习报告·写稿2", "0 10 * * *"),
+      step("s", "学习报告·发送2", "45 10 * * *"),
+    ]).length,
+    2,
   );
 });
 

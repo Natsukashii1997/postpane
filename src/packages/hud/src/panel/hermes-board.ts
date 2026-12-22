@@ -137,8 +137,11 @@ export interface JobRow {
 
 type Job = NonNullable<HermesBotStatus["jobs"]>[number];
 
-/** The job a task is a step of: 个人项目日报·写稿 is a step of 个人项目日报. */
-const jobOf = (job: Job) => shortJobName(job.name).split("·")[0].trim();
+/** The two steps a job may be split into: 个人项目日报·写稿, 个人项目日报·发送. */
+const STEP = /\s*·\s*(写稿|发送)$/;
+const stepOf = (job: Job) => STEP.exec(shortJobName(job.name))?.[1];
+/** The job a task is a step of: 个人项目日报. */
+const jobOf = (job: Job) => shortJobName(job.name).replace(STEP, "");
 
 /** Minutes into the day a daily-style cron runs at; -1 when it has no fixed
  * time, so a step with one counts as later. */
@@ -149,14 +152,20 @@ function dayMinute(schedule: string | null | undefined): number {
     : -1;
 }
 
-/** Hermes' tasks, steps of one job (名字·写稿, 名字·发送) together where its
- * first step is listed; a 名字·步骤 alone stays its own. */
+/** Hermes' tasks, a job's 写稿 and 发送 together where the first of them is
+ * listed (#326). Nothing else is: tasks named alike before 「·」 are often
+ * separate, and one row for them hid all but the last (#447). */
 function groupSteps(jobs: readonly Job[]): Job[][] {
+  const steps = new Map<string, string[]>();
+  for (const job of jobs) {
+    const step = stepOf(job);
+    if (step) steps.set(jobOf(job), [...(steps.get(jobOf(job)) ?? []), step]);
+  }
   const groups = new Map<string, Job[]>();
   for (const job of jobs) {
-    const key = shortJobName(job.name).includes("·")
-      ? `·${jobOf(job)}`
-      : `#${job.id}`;
+    const [one, two, more] = (stepOf(job) && steps.get(jobOf(job))) || [];
+    const paired = two && one !== two && !more;
+    const key = paired ? `·${jobOf(job)}` : `#${job.id}`;
     groups.set(key, [...(groups.get(key) ?? []), job]);
   }
   return [...groups.values()];
@@ -167,7 +176,7 @@ function groupSteps(jobs: readonly Job[]): Job[][] {
 const shown = (job: Job) => job.enabled || Boolean(job.pausedReason?.trim());
 
 /** The scheduled tasks as the desk's table rows, in Hermes' order, without
- * the ones turned off for no stated reason. The steps of one job read as one
+ * the ones turned off for no stated reason. A job's 写稿 and 发送 read as one
  * row (#326): how often from its last step in the day, failed if any step
  * failed, 已暂停 if any step is paused. */
 export function jobRows(
