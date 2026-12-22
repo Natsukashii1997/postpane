@@ -11,6 +11,8 @@ use std::{
 };
 
 mod sweep;
+#[cfg(unix)]
+mod unix;
 
 fn places(root: &Path) -> Places {
     let dsh = root.join("dsh");
@@ -612,3 +614,24 @@ fn age_file(path: &Path, age: Duration) {
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
+
+/// A question left open overnight still waits in Harness: its age alone
+/// takes neither its file nor its card (#724).
+#[test]
+fn an_ask_of_a_session_still_checking_in_is_kept_however_old() {
+    let temp = tempfile::tempdir().unwrap();
+    let (channel, folder, requests, observer) = watched(temp.path()); // plain directory
+    let file = folder.join("q1.json");
+    fs::write(&file, question_ask("q1").to_string()).unwrap();
+    observer.pass();
+    age_file(&file, 25 * HOUR);
+
+    channel.sweep(SystemTime::now());
+    observer.pass();
+    assert!(file.exists(), "the plugin still waits on it");
+    assert_eq!(requests.views(crate::hooks::now_ms()).len(), 1);
+    assert_eq!(
+        plugin_waiting(&requests),
+        HashSet::from([format!("deepseek:{SESSION}")])
+    );
+}

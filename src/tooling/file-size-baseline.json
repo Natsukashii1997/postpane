@@ -68,7 +68,7 @@
   "src/crates/platform/src/clients/deepseek/questions.rs": 783,
   "src/crates/platform/src/deepseek_plugin/agent-hud.mjs": 460,
   "src/crates/platform/src/deepseek_plugin/asks.rs": 365,
-  "src/crates/platform/src/deepseek_plugin/mod.rs": 340,
+  "src/crates/platform/src/deepseek_plugin/mod.rs": 314,
   "src/crates/platform/src/hooks/inbox.rs": 324,
   "src/crates/platform/src/hooks/mod.rs": 311,
   "src/crates/platform/src/hooks/statusline_install.rs": 365,

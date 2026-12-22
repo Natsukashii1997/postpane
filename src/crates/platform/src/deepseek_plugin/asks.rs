@@ -3,9 +3,11 @@
 //! shown on the HUD next to Harness's own cards. The HUD's answer goes back
 //! as `asks/<id>.answer`; the plugin hands it to Harness and removes both
 //! files. An ask whose file goes is settled: answered in Harness, cancelled,
-//! or answered here. While this runs, `app.json` tells the plugin the app is
-//! there, so a host with no window of its own can still be answered here.
+//! or answered here. So is one whose session stopped checking in, whether or
+//! not its file can be removed. While this runs, `app.json` tells the plugin
+//! the app is there, so a host with no window can still be answered here.
 mod card;
+mod withdraw;
 
 pub use card::{answer, parse};
 
@@ -32,9 +34,6 @@ use std::{
 const POLL: Duration = Duration::from_millis(300);
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const SWEEP: Duration = Duration::from_secs(60);
-/// An ask from a session that has not checked in for this long belongs to a
-/// host that stopped: its file goes.
-const ORPHAN_GRACE: Duration = Duration::from_secs(5);
 
 /// What a session waits on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +71,8 @@ struct Known {
     /// Answered here, or its answer could not be left: the session no longer
     /// waits on the user, though the file stays until the plugin takes it.
     settled: bool,
+    /// Its host stopped; the file stays only because it cannot be removed.
+    withdrawn: bool,
 }
 
 struct Shared {
@@ -214,12 +215,9 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
             }
             .to_owned();
             if !loaded.contains(&session) {
-                let old = fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|at| now.duration_since(at).ok())
-                    .is_some_and(|age| age > ORPHAN_GRACE);
-                if old && fs::remove_file(&path).is_ok() {
+                if withdraw::past_grace(&path, now)
+                    && withdraw::withdraw(&mut known, &shared.requests, id, session, &path)
+                {
                     present.remove(id);
                 }
                 continue;
@@ -235,6 +233,7 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
                         session,
                         shown: false,
                         settled: false,
+                        withdrawn: false,
                     },
                 );
                 continue;
@@ -252,6 +251,7 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
                     session: ask.session.clone(),
                     shown: ticket.is_some(),
                     settled: false,
+                    withdrawn: false,
                 },
             );
             if let Some(ticket) = ticket {
