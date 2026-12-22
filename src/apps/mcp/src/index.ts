@@ -6,12 +6,14 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { EngineClient } from "@agent-hud/engine-client";
+import { answers, result } from "./answers.ts";
 import { caller, launchedBy } from "./caller.ts";
 import { relayRequest } from "./relay-request.ts";
 import { registerRelayTools } from "./relay.ts";
 import type { Snapshot } from "@agent-hud/protocol";
 
 const engine = new EngineClient(undefined, "app");
+const { guarded, listing } = answers(engine);
 const readOnly = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -24,50 +26,6 @@ const localWrite = {
   idempotentHint: true,
   openWorldHint: false,
 };
-const result = (data: unknown) => {
-  const object =
-    typeof data === "object" && data !== null
-      ? (data as Record<string, unknown>)
-      : { value: data };
-  const { images, ...fields } = object;
-  const content: (
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: string }
-  )[] = [{ type: "text", text: JSON.stringify(fields) }];
-  if (Array.isArray(images))
-    for (const image of images)
-      if (
-        image &&
-        typeof image.data === "string" &&
-        typeof image.mimeType === "string"
-      )
-        content.push({
-          type: "image",
-          data: image.data,
-          mimeType: image.mimeType,
-        });
-  return { content, structuredContent: fields };
-};
-const guarded = async (
-  method: string,
-  params: Record<string, unknown> = {},
-) => {
-  try {
-    return result(await engine.request(method, params));
-  } catch (error) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text" as const,
-          text:
-            error instanceof Error ? error.message : "Engine operation failed.",
-        },
-      ],
-    };
-  }
-};
-
 /** Advertises `schema` to clients and leaves the checking to the app: it refuses a
  * proposal it cannot draw as asked with Agent HUD's own sentences, every reason at
  * once, and reads null as not given, as agent-hud-native-open's draft_hud does. zod would
@@ -322,21 +280,21 @@ serveStdio(() => {
     "hud_snapshot",
     {
       description:
-        "Read PostPane’s current local snapshot: recent/active display sessions, complete token totals, provider status and capabilities. Historical sessions are paged with hud_sessions. Unavailable data stays unavailable.",
+        "Read PostPane’s current local snapshot: recent/active display sessions, complete token totals, provider status and capabilities. Historical sessions are paged with hud_sessions. Texts over 500 characters are cut and say their full length. Unavailable data stays unavailable.",
       inputSchema: z.object({}),
       annotations: readOnly,
     },
-    () => guarded("snapshot"),
+    () => listing("snapshot"),
   );
   server.registerTool(
     "hud_refresh",
     {
       description:
-        "Read the latest snapshot already published by the running app. The app owns background refresh; this tool does not start provider reads or another collector.",
+        "Read the latest snapshot already published by the running app. The app owns background refresh; this tool does not start provider reads or another collector. Texts over 500 characters are cut and say their full length.",
       inputSchema: z.object({}),
       annotations: readOnly,
     },
-    () => guarded("refresh"),
+    () => listing("refresh"),
   );
   server.registerTool(
     "hud_session",
@@ -356,7 +314,7 @@ serveStdio(() => {
     "hud_sessions",
     {
       description:
-        "Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. Return the nextOffset to continue the same filters.",
+        "Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. Return the nextOffset to continue the same filters. Texts over 500 characters are cut and say their full length; hud_session gives one session’s whole.",
       inputSchema: z.object({
         offset: z.number().int().min(0).default(0),
         limit: z.number().int().min(1).max(200).default(100),
@@ -375,7 +333,7 @@ serveStdio(() => {
       }),
       annotations: readOnly,
     },
-    (query) => guarded("sessions", query),
+    (query) => listing("sessions", query),
   );
   server.registerTool(
     "hud_statistics",
@@ -458,14 +416,14 @@ serveStdio(() => {
     "hud_set_preference",
     {
       description:
-        "Save a user-requested presentation preference in PostPane. Does not change client configuration.",
+        "Save a user-requested presentation preference in PostPane. Does not change client configuration. Answers with the snapshot, texts over 500 characters cut.",
       inputSchema: z.object({
         key: z.enum(["appearance", "animations"]),
         value: z.union([z.enum(["dark", "light", "system"]), z.boolean()]),
       }),
       annotations: localWrite,
     },
-    ({ key, value }) => guarded("set_setting", { key, value }),
+    ({ key, value }) => listing("set_setting", { key, value }),
   );
   registerRelayTools(server, {
     request: relayRequest(engine),
