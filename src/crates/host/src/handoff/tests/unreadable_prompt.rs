@@ -104,9 +104,20 @@ fn an_unreadable_prompt_may_be_the_words_not_known_to_have_gone_in() {
     lines.send_fails.set(true);
     assert!(ruled(&desk, &lines, "s1", "L2", None, 5).is_err());
     lines.send_fails.set(false);
-    assert!(desk.lock().get(&handoff.id).unwrap().unanswered().is_some());
+    let before = desk.lock().get(&handoff.id).unwrap().clone();
+    assert!(before.unanswered().is_some());
+    assert!(
+        !before.auto,
+        "stopped already, as not known to have gone in"
+    );
+    let told = replies(&lines);
     assert!(desk.observe(&unreadable(), 6));
     let kept = desk.lock().get(&handoff.id).unwrap().clone();
+    // One more line on the card; why it stopped stays, and no notice goes.
+    assert_eq!(kept.halt, before.halt);
+    assert_eq!(kept.steps.len(), before.steps.len() + 1);
+    assert!(!desk.tell(&lines, 7));
+    assert_eq!(replies(&lines), told);
     assert_eq!(
         kept.steps.last().unwrap().text.as_deref(),
         Some(hint().as_str())
