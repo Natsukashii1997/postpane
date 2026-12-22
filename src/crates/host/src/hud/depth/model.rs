@@ -107,9 +107,11 @@ impl Depth {
 
     /// The window is about to move on `display`: until it is read back,
     /// nothing is known, and a page reading the window now learns that, at a
-    /// new revision (#725 P2-05).
+    /// new revision (#725 P2-05). Nor is it known whole: a drag starting
+    /// after a placement that never read back grows it first (#726).
     pub(in crate::hud) fn placing(&mut self, display: Option<&Display>) {
         self.applied = Applied::Unknown;
+        self.whole = false;
         self.revision += 1;
         if let Some(display) = display {
             self.display = Some(display.clone());
@@ -534,5 +536,21 @@ mod tests {
         depth.placing(None);
         depth.placed(&plan, logical(plan.frame), CANVAS, 2.0, Edge::Right);
         assert!(depth.grown().is_ok());
+    }
+
+    #[test]
+    fn a_placement_that_never_read_back_must_grow_before_a_drag() {
+        // #726: the window was whole, then a placement failed before its
+        // read-back: a drag must not trust the whole canvas of before.
+        let mut depth = Depth {
+            asked: Some(None),
+            asking: true,
+            ..Depth::default()
+        };
+        placed(&mut depth, Edge::Right);
+        assert!(depth.grown().is_ok());
+        depth.placing(None);
+        assert!(!depth.whole);
+        assert!(depth.grown().is_err());
     }
 }

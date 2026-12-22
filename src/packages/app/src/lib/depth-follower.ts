@@ -34,9 +34,13 @@ type FollowerOptions = {
   /** The first wait after a failure, doubled each time up to the most. */
   retryMs: number;
   retryMaxMs: number;
-  /** How many times one target is tried before it waits for a change. */
+  /** How many times one measured depth is tried before it waits for a
+   * change; the last try is only for the whole canvas. */
   retryLimit: number;
 };
+
+/** The page's live follower: the one started last and not stopped. */
+let live: DepthFollower | null = null;
 
 /** Follows what the sidebar measures and asks the host for it.
  *
@@ -49,11 +53,10 @@ type FollowerOptions = {
  * It first claims the window: from then on only its requests are taken. A
  * newer page instance claiming the window supersedes it for good (#725
  * P1-01). One request is on its way at a time; a failure is tried again
- * after a wait that doubles up to `retryMaxMs`, `retryLimit` times, unless the
- * target changed meanwhile, which goes at once (#725 P2-07). */
-/** The page's live follower: the one started last and not stopped. */
-let live: DepthFollower | null = null;
-
+ * after a wait that doubles up to `retryMaxMs`, `retryLimit` times, unless
+ * another depth is measured meanwhile, which goes at once (#725 P2-07). The
+ * tries belong to the measured depth: the whole canvas asked for on the way
+ * to it neither starts them anew nor has its own (#726). */
 export class DepthFollower {
   /** Where the host last said the window is; undefined while not known. */
   actual: number | null | undefined;
@@ -67,6 +70,7 @@ export class DepthFollower {
   private sending = false;
   private shrink: unknown = null;
   private retry: unknown = null;
+  /** How often the measured depth failed, by itself or on the way to it. */
   private failed: { depth: number | null; wait: number; tries: number } | null =
     null;
   private stopped = false;
@@ -105,9 +109,11 @@ export class DepthFollower {
   hostSaid(report: DepthReport) {
     if (!this.heard(report, false)) return;
     // The host moved the window: what was wanted before is compared anew,
-    // and a target that kept failing may be tried again.
+    // and a target that kept failing has its tries again; a wait under way
+    // is still waited out by the same depth alone (#766 review P2-01, P2-03).
     if (!this.sending) this.target = undefined;
-    if (this.failed && this.retry === null) this.failed = null;
+    if (this.failed)
+      this.failed = this.retry === null ? null : { ...this.failed, tries: 0 };
     this.refollow();
   }
 
@@ -127,8 +133,10 @@ export class DepthFollower {
   }
 
   /** Decides again on what was measured last, as if just measured: a
-   * narrower depth waits for the sidebar to be still again (#725 P2-05). */
+   * narrower depth waits for the sidebar to be still again (#725 P2-05),
+   * from now, not from a wait begun before (#726). */
   private refollow() {
+    this.clearShrink();
     if (this.last) this.follow(this.last.depth, false);
   }
 
@@ -136,6 +144,11 @@ export class DepthFollower {
   follow(depth: number | null, settled: boolean) {
     this.last = { depth, settled };
     if (this.inert() || this.epoch === null) return;
+    if (this.failed && this.failed.depth !== depth) {
+      // Another depth measured has tries of its own, and waits for none.
+      this.failed = null;
+      this.clearRetry();
+    }
     // Not knowing where the window is, a target asked for before says
     // nothing about it: it may have failed half way (#725 P2-05).
     const current =
@@ -181,15 +194,14 @@ export class DepthFollower {
 
   private aim(depth: number | null) {
     this.target = depth;
-    if (this.failed?.depth === depth) {
-      // The same target: wait out its retry, or for a change once it gave up.
-      if (this.retry !== null || this.failed.tries >= this.options.retryLimit)
-        return;
-    } else {
-      this.failed = null;
-      this.clearRetry();
-    }
     this.pump();
+  }
+
+  /** Whether `depth` was tried enough for what is measured. The last try is
+   * kept for the whole canvas, so giving up leaves nothing cut off. */
+  private spent(depth: number | null) {
+    const left = this.options.retryLimit - (this.failed?.tries ?? 0);
+    return this.failed !== null && left <= (depth === null ? 0 : 1);
   }
 
   private clearShrink() {
@@ -207,9 +219,15 @@ export class DepthFollower {
     if (this.inert() || this.sending || this.retry !== null) return;
     if (this.epoch === null || depth === undefined || depth === this.actual)
       return;
-    const failed = this.failed;
-    if (failed?.depth === depth && failed.tries >= this.options.retryLimit)
+    if (this.spent(depth)) {
+      // The last try is the whole canvas's, though the depth was measured
+      // again and took its place as the target (#766 review P2-02).
+      if (depth !== null && this.actual !== null && !this.spent(null))
+        this.aim(null);
       return;
+    }
+    const wanted = this.last?.depth;
+    const before = this.revision;
     this.sending = true;
     this.options.request(depth, this.epoch).then(
       (reply) => {
@@ -223,32 +241,52 @@ export class DepthFollower {
           this.stop();
           return;
         }
-        this.heard(reply, true);
-        if (reply.known && reply.depth === depth) this.failed = null;
-        else this.failedAt(depth);
-        this.pump();
+        this.answered(depth, wanted, !this.heard(reply, true));
       },
       () => {
         this.sending = false;
-        this.actual = undefined;
-        this.failedAt(depth);
-        this.pump();
+        // The host refuses only what it has not begun to place: a report
+        // that came meanwhile still says where the window is (#726).
+        const stale = this.revision !== before;
+        if (!stale) this.actual = undefined;
+        this.answered(depth, wanted, stale);
       },
     );
   }
 
-  /** The host refused `depth` or could not confirm it. A target that changed
-   * meanwhile goes at once; the same one is tried again after a wait. */
+  /** The host answered the request for `depth`, sent while `wanted` was
+   * measured; `stale` when a newer report was already taken. Where the
+   * window is now decides, not what was asked before (#726). */
+  private answered(
+    depth: number | null,
+    wanted: number | null | undefined,
+    stale: boolean,
+  ) {
+    if (this.inert()) return;
+    const measured = this.last?.depth;
+    if (this.actual === depth) {
+      if (depth === measured) this.failed = null;
+      // Whole again after a failure: narrower once still.
+      else if (this.target === depth) this.scheduleShrink();
+      this.pump();
+      return;
+    }
+    if (measured !== undefined && measured === wanted && !stale)
+      this.failedAt(measured);
+    this.target = undefined;
+    if (this.actual === undefined) this.aim(null);
+    else this.refollow();
+  }
+
+  /** One more failure of the measured `depth`: tried again after a wait. */
   private failedAt(depth: number | null) {
-    if (this.inert() || this.target !== depth) return;
-    const before = this.failed?.depth === depth ? this.failed : null;
+    const { retryMs, retryMaxMs, retryLimit, timers } = this.options;
+    const before = this.failed;
+    const wait = before ? Math.min(before.wait * 2, retryMaxMs) : retryMs;
     const tries = (before?.tries ?? 0) + 1;
-    const wait = before
-      ? Math.min(before.wait * 2, this.options.retryMaxMs)
-      : this.options.retryMs;
     this.failed = { depth, wait, tries };
-    if (tries >= this.options.retryLimit) return;
-    this.retry = this.options.timers.set(() => {
+    if (tries >= retryLimit) return;
+    this.retry = timers.set(() => {
       this.retry = null;
       this.pump();
     }, wait);
