@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUITES, runSuites, summary, wrapperOverrides } from "../src/tooling/test-all.mjs";
 
-test("pnpm test 走汇总脚本，原来 && 串的五套加上注入脚本（#419）", () => {
+test("pnpm test 走汇总脚本，原来 && 串的五套加上注入脚本（#419），Chrome 插件分两套（#763）", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   assert.equal(pkg.scripts.test, "node src/tooling/test-all.mjs");
   assert.deepEqual(
@@ -16,7 +16,8 @@ test("pnpm test 走汇总脚本，原来 && 串的五套加上注入脚本（#41
       "pnpm run test:ts",
       "pnpm run test:mcp",
       "pnpm run test:plugins",
-      "pnpm run test:extension",
+      "pnpm run test:extension:live",
+      "pnpm run test:extension:rest",
       "pnpm run test:host",
     ],
   );

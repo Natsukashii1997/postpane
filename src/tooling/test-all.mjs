@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `pnpm test`：Rust、前端、MCP、插件、Chrome 插件、注入页面的脚本六套依次全跑完再汇总，任何一套失败整体非零退出（L-47）。
+// `pnpm test`：Rust、前端、MCP、插件、Chrome 插件（两套）、注入页面的脚本依次全跑完再汇总，任何一套失败整体非零退出（L-47）。
 // 原来用 `&&` 串起来，前面一套一挂后面的根本不跑，报告里容易当成「只挂了这一套」。
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,19 @@ export const SUITES = [
   ["前端", "pnpm", ["run", "test:ts"], 10 * 60 * 1000],
   ["MCP", "pnpm", ["run", "test:mcp"], 10 * 60 * 1000],
   ["插件", "pnpm", ["run", "test:plugins"], 10 * 60 * 1000],
-  ["Chrome 插件", "pnpm", ["run", "test:extension"], 10 * 60 * 1000],
+  // 分两套各算时限：合在一套里，托管 Mac 上两段加起来贴着 600 秒（#763）
+  [
+    "Chrome 插件（真浏览器）",
+    "pnpm",
+    ["run", "test:extension:live"],
+    10 * 60 * 1000,
+  ],
+  [
+    "Chrome 插件（其余）",
+    "pnpm",
+    ["run", "test:extension:rest"],
+    10 * 60 * 1000,
+  ],
   ["注入脚本", "pnpm", ["run", "test:host"], 10 * 60 * 1000],
 ];
 
