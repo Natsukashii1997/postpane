@@ -1240,6 +1240,30 @@ test("a throttled composer wait expires by wall time", async () => {
   }
 });
 
+// #758：总时限先到时，后台只等到时限为止。页面要赶在它之前说清没点过发送，
+// 否则后台记成说不清，再多等 60 秒地址。
+test("#758 no composer by the cutoff: said before it, send never pressed", async () => {
+  const fresh = await browser.newPage();
+  try {
+    await fresh.setContent("<main></main>");
+    await fresh.addScriptTag({ path: script });
+    const result = await fresh.evaluate(async () => {
+      const until = Date.now() + 3000;
+      const answer = await PostPanePage.submit(document, "送审正文", until);
+      return { answer, spare: until - Date.now() };
+    });
+    assert.deepEqual(result.answer, {
+      ok: false,
+      reason: "no-composer",
+      pressed: false,
+    });
+    // A hidden tab's timer may wake a second late.
+    assert.ok(result.spare > 1000, `${result.spare} ms before the cutoff`);
+  } finally {
+    await fresh.close();
+  }
+});
+
 // #756：网页停在 Codex 模式时，输入框不在 form 里（2026-12-21 实测）。
 // 不打字、不点发送，回单独的原因；真没有输入框、或只有正在编辑的消息和
 // 「写作」块时，仍是 no-composer。
