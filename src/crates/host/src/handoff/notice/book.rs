@@ -55,6 +55,9 @@ pub enum Trouble {
     /// Another handoff bound its ChatGPT conversation, and it closed
     /// (#544, gap 15): why, as the step says.
     TakenOver(String),
+    /// ChatGPT finished, and the page does not show which prompt it
+    /// answers: not taken; the auto round trip stopped (#579, #647).
+    PromptUnread,
 }
 
 /// The mark a step of such trouble carries: known by it, not by its words,
@@ -96,7 +99,10 @@ impl Handoff {
     /// it, P3-01) and the handoff still as it left it: an answer, a retry or
     /// the auto round trip on again moved it on.
     pub fn untold(&self, since: i64) -> Option<(usize, Trouble)> {
-        let at = self.steps.iter().rposition(|step| step.cause.is_some())?;
+        let at = self
+            .steps
+            .iter()
+            .rposition(|s| s.cause.is_some() || s.prompt_unread)?;
         let step = &self.steps[at];
         // The round trip going on again is what found absent words do.
         let resumed = |s: &Step| s.kind == StepKind::Resume && step.cause == Some(Cause::Absent);
@@ -105,6 +111,9 @@ impl Handoff {
             .any(|s| s.kind != StepKind::Fail && !resumed(s));
         if step.at < since || self.told.contains(&at) || moved_on {
             return None;
+        }
+        if step.prompt_unread {
+            return (self.live() && !self.auto).then_some((at, Trouble::PromptUnread));
         }
         let trouble = match step.cause? {
             Cause::NotOpened if self.status == Status::Failed => {
@@ -233,6 +242,12 @@ impl Book {
         let step = Step::new(now, StepKind::Work, Some(&note)).by_auto();
         handoff.steps.push(step.caused(Cause::Confirmed));
         handoff.updated_at = now;
+    }
+    /// The stop just put down for `id` is of a prompt not to be read.
+    pub(in crate::handoff) fn unread_last(&mut self, id: &str) {
+        if let Some(step) = self.get_mut(id).and_then(|h| h.steps.last_mut()) {
+            step.prompt_unread = true;
+        }
     }
     /// The step `overdue` just put down for `id` is of trouble `cause`.
     pub(super) fn caused_last(&mut self, id: &str, cause: Cause) {

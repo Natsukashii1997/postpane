@@ -4,12 +4,25 @@ use super::Desk;
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
 
+pub(super) fn prompt_unread() -> String {
+    l10n::text(
+        "提问读不到（可能是附件）",
+        "The prompt could not be read (possibly an attachment)",
+    )
+}
+
 impl Desk {
-    pub(super) fn unreadable_prompt(&self, conversation: &str, at: i64) -> bool {
-        let why = l10n::text(
-            "提问读不到（可能是附件）",
-            "The prompt could not be read (possibly an attachment)",
-        );
+    /// ChatGPT finished a turn in `conversation` whose prompt cannot be
+    /// read, so whose answer it is is not known: a round trip waiting there
+    /// stops, and its session is told to have the person look (#773), but not
+    /// when `prompt_id` is known to be another prompt's.
+    pub(super) fn unreadable_prompt(
+        &self,
+        conversation: &str,
+        prompt_id: Option<&str>,
+        at: i64,
+    ) -> bool {
+        let why = prompt_unread();
         self.change(|book| {
             let Some(handoff) = book
                 .for_conversation(conversation)
@@ -19,12 +32,20 @@ impl Desk {
                 return false;
             };
             if handoff.auto {
-                return book.stop(&handoff.id, &why, true, at);
+                let stopped = book.stop(&handoff.id, &why, true, at);
+                let asked = handoff.last_asked().and_then(|s| s.asked_id.as_deref());
+                let another = asked.is_some() && prompt_id.is_some() && asked != prompt_id;
+                if stopped && !another {
+                    book.unread_last(&handoff.id);
+                }
+                return stopped;
             }
             // Keep a person's pause (or another stop), and report once in
-            // the card's existing failure row. Repeated reads add nothing.
-            if handoff.halt.as_deref() == Some(why.as_str())
-                || handoff.steps.last().and_then(|s| s.text.as_deref()) == Some(why.as_str())
+            // the card's existing failure row. Repeated reads add nothing;
+            // the reason may go on to say that the session was told.
+            let said = |text: Option<&str>| text.is_some_and(|text| text.starts_with(&why));
+            if said(handoff.halt.as_deref())
+                || said(handoff.steps.last().and_then(|s| s.text.as_deref()))
             {
                 return false;
             }
