@@ -156,15 +156,15 @@ function dayMinute(schedule: string | null | undefined): number {
  * listed (#326). Nothing else is: tasks named alike before 「·」 are often
  * separate, and one row for them hid all but the last (#447). */
 function groupSteps(jobs: readonly Job[]): Job[][] {
-  const steps = new Map<string, Set<string>>();
+  const steps = new Map<string, string[]>();
   for (const job of jobs) {
     const step = stepOf(job);
-    if (step)
-      steps.set(jobOf(job), (steps.get(jobOf(job)) ?? new Set()).add(step));
+    if (step) steps.set(jobOf(job), [...(steps.get(jobOf(job)) ?? []), step]);
   }
   const groups = new Map<string, Job[]>();
   for (const job of jobs) {
-    const paired = stepOf(job) && steps.get(jobOf(job))?.size === 2;
+    const [one, two, more] = (stepOf(job) && steps.get(jobOf(job))) || [];
+    const paired = two && one !== two && !more;
     const key = paired ? `·${jobOf(job)}` : `#${job.id}`;
     groups.set(key, [...(groups.get(key) ?? []), job]);
   }

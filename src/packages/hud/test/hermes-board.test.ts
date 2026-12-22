@@ -356,6 +356,23 @@ test("a third task beside 写稿 and 发送 keeps its own row, and so do two 写
     ]).map(([name]) => name),
     ["日报·产品线·写稿", "日报·销售线·发送"],
   );
+  // Which 写稿 the 发送 goes with is not to be told: none is hidden.
+  assert.equal(
+    table([
+      step("w1", "学习报告·写稿", "0 10 * * *"),
+      step("w2", "学习报告·写稿", "0 15 * * *"),
+      step("s", "学习报告·发送", "45 15 * * *"),
+    ]).length,
+    3,
+  );
+  // The step is the whole of the name's end.
+  assert.equal(
+    table([
+      step("w", "学习报告·写稿2", "0 10 * * *"),
+      step("s", "学习报告·发送", "45 10 * * *"),
+    ]).length,
+    2,
+  );
 });
 
 test("asks read 私 or 群; a desk with tasks shows one ask, without three", () => {
