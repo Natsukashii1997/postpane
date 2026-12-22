@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -386,16 +387,61 @@ test("when a write times out but GitHub advances the attempt, read back instead 
   assert.equal(checks, 2);
 });
 
-test("the live extension has its own turn, every file runs once under the same time limit", async () => {
+test("the live extension has its own turn and its own time limit; every file runs in exactly one suite", async () => {
+  const { globSync } = await import("node:fs");
   const { SUITES } = await import("../src/tooling/test-all.mjs");
+  const { runExtension } = await import("../scripts/test-extension.mjs");
   const { scripts } = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url)),
   );
   assert.equal(scripts["test:extension"], "node scripts/test-extension.mjs");
-  assert.equal(
-    SUITES.find(([, , args]) => args.includes("test:extension"))[3],
-    600000,
+  const suites = SUITES.filter(([, , args]) =>
+    args[1].startsWith("test:extension"),
   );
+  assert.deepEqual(
+    suites.map(([, , args, limit]) => [scripts[args[1]], limit]),
+    [
+      ["node scripts/test-extension.mjs live", 600000],
+      ["node scripts/test-extension.mjs rest", 600000],
+    ],
+  );
+  const ran = suites.map(([, , args]) => {
+    const files = [];
+    const group = scripts[args[1]].split(" ").at(-1);
+    for (const status of [0, 1, null])
+      assert.equal(
+        runExtension(() => ({ status }), group),
+        status === 0 ? 0 : 1,
+      );
+    runExtension((_, given) => {
+      // Any other option could leave tests of a file out (#763 review).
+      assert.deepEqual(
+        given.filter((arg) => arg.startsWith("--")),
+        group === "live" ? ["--test"] : ["--test", "--test-concurrency=4"],
+      );
+      files.push(...given.filter((arg) => !arg.startsWith("--")));
+      return { status: 0 };
+    }, group);
+    return files;
+  });
+  assert.deepEqual(ran[0], [
+    "src/apps/chrome-extension/test/chromium.test.mjs",
+  ]);
+  assert.deepEqual(
+    ran.flat().sort(),
+    globSync("src/apps/chrome-extension/test/*.test.mjs").sort(),
+  );
+  assert.throws(() => runExtension(() => ({ status: 0 }), "typo"));
+});
+
+test("the command takes the group from its first argument", () => {
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    ["scripts/test-extension.mjs", "typo"],
+    { encoding: "utf8", timeout: 20000 },
+  );
+  assert.equal(status, 1);
+  assert.match(stderr, /Unknown extension test group: typo/);
 });
 
 test("run all extension files even on a failure, and never hide either group's failure", async () => {
