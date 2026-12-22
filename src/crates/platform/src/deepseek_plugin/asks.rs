@@ -3,8 +3,9 @@
 //! shown on the HUD next to Harness's own cards. The HUD's answer goes back
 //! as `asks/<id>.answer`; the plugin hands it to Harness and removes both
 //! files. An ask whose file goes is settled: answered in Harness, cancelled,
-//! or answered here. So is one whose session stopped checking in, whether or
-//! not its file can be removed. While this runs, `app.json` tells the plugin
+//! or answered here. So is one whose session stopped checking in, or is now in
+//! another host while the one that asked is gone, whether or not its file can
+//! be removed. While this runs, `app.json` tells the plugin
 //! the app is there, so a host with no window can still be answered here.
 mod card;
 mod withdraw;
@@ -66,6 +67,8 @@ pub(crate) fn session_id(session: &str) -> String {
 struct Known {
     request: String,
     session: String,
+    /// The process id of the host that asked.
+    host: Option<u64>,
     /// Registered with the HUD; an ask it cannot show is only remembered.
     shown: bool,
     /// Answered here, or its answer could not be left: the session no longer
@@ -73,6 +76,19 @@ struct Known {
     settled: bool,
     /// Its host stopped; the file stays only because it cannot be removed.
     withdrawn: bool,
+}
+
+impl Known {
+    fn new(id: &str, session: String, host: Option<u64>) -> Self {
+        Self {
+            request: request_id(id),
+            session,
+            host,
+            shown: false,
+            settled: false,
+            withdrawn: false,
+        }
+    }
 }
 
 struct Shared {
@@ -208,15 +224,16 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
                     None => continue,
                 },
             };
-            let session = match (&value, known.get(id)) {
-                (Some(value), _) => value["sessionId"].as_str().unwrap_or_default(),
-                (None, Some(entry)) => entry.session.as_str(),
+            let (session, host) = match (&value, known.get(id)) {
+                (Some(value), _) => (value["sessionId"].as_str(), value["host"].as_u64()),
+                (None, Some(entry)) => (Some(entry.session.as_str()), entry.host),
                 (None, None) => continue,
-            }
-            .to_owned();
-            if !loaded.contains(&session) {
+            };
+            let session = session.unwrap_or_default().to_owned();
+            if !loaded.contains(&session) || shared.channel.host_gone(&session, host) {
+                let entry = Known::new(id, session, host);
                 if withdraw::past_grace(&path, now)
-                    && withdraw::withdraw(&mut known, &shared.requests, id, session, &path)
+                    && withdraw::withdraw(&mut known, &shared.requests, id, entry, &path)
                 {
                     present.remove(id);
                 }
@@ -226,34 +243,17 @@ fn pass(shared: &Arc<Shared>, now: SystemTime) {
                 continue;
             };
             let Some(ask) = parse(id, &value) else {
-                known.insert(
-                    id.to_owned(),
-                    Known {
-                        request: request_id(id),
-                        session,
-                        shown: false,
-                        settled: false,
-                        withdrawn: false,
-                    },
-                );
+                known.insert(id.to_owned(), Known::new(id, session, host));
                 continue;
             };
-            let request = request_id(id);
+            let mut entry = Known::new(id, session, host);
             let ticket = shared.requests.register_native(
-                request.clone(),
+                entry.request.clone(),
                 ask.view.clone(),
                 crate::hooks::now_ms(),
             );
-            known.insert(
-                id.to_owned(),
-                Known {
-                    request,
-                    session: ask.session.clone(),
-                    shown: ticket.is_some(),
-                    settled: false,
-                    withdrawn: false,
-                },
-            );
+            entry.shown = ticket.is_some();
+            known.insert(id.to_owned(), entry);
             if let Some(ticket) = ticket {
                 started.push((ask, ticket));
             }
