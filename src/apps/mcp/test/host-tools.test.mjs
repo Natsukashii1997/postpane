@@ -41,6 +41,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const reply = request.method === 'host_tools'
     ? (tools ? { result: { tools } } : { error: { message: 'The app is not running' } })
     : request.method === 'host_tool' ? { result: { echoed: request.params.name } }
+    : ['snapshot', 'refresh', 'sessions', 'session_detail', 'set_setting'].includes(request.method)
+      ? { result: { nextOffset: null, items: [{ id: 's1', title: '修登录', tokens: 12, liveFacts: { prompt: '问😀'.repeat(400), message: '短答' } }] } }
     : request.method === 'relay_to_chatgpt'
       ? (tools ? { result: { handoffId: 'h1', status: 'opening', message: '已交给 ChatGPT 审核' } } : { error: { message: 'Local tools are disabled' } })
     : request.method === 'relay_receive' ? (${receiveReply})(request.params)
@@ -886,6 +888,44 @@ test("750: the native receiver stays unique when the host refreshes legacy clien
     });
     for (const [key, value] of Object.entries(packet))
       assert.equal(call.params[key], value);
+  } finally {
+    await client.close();
+  }
+});
+
+test("listings cut long texts and say how long they were; one session's detail stays whole", async () => {
+  const fake = engine("listings", []);
+  const client = await connect(fake.file);
+  const whole = "问😀".repeat(400);
+  const answer = (prompt) => ({
+    nextOffset: null,
+    items: [
+      {
+        id: "s1",
+        title: "修登录",
+        tokens: 12,
+        liveFacts: { prompt, message: "短答" },
+      },
+    ],
+  });
+  const read = async (name, args = {}) => {
+    const { structuredContent, content } = await client.callTool({
+      name,
+      arguments: args,
+    });
+    assert.deepEqual(JSON.parse(content[0].text), structuredContent, name);
+    return structuredContent;
+  };
+  try {
+    const cut = answer(`${"问😀".repeat(250)}…（共 800 字，只留开头）`);
+    assert.deepEqual(await read("hud_sessions"), cut);
+    assert.deepEqual(await read("hud_snapshot"), cut);
+    assert.deepEqual(await read("hud_refresh"), cut);
+    assert.deepEqual(
+      await read("hud_set_preference", { key: "animations", value: true }),
+      cut,
+    );
+    assert.deepEqual(await read("hud_session", { id: "s1" }), answer(whole));
   } finally {
     await client.close();
   }
