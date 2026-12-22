@@ -30,8 +30,7 @@ pub(crate) struct Kept {
     pub y: f64,
 }
 
-/// What this showing of the panel knows, set each time PostPane places it
-/// and each time the header is pressed.
+/// What this showing knows, set when PostPane places it or its header is pressed.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Showing {
     /// A drag of the header began since PostPane last placed the panel.
@@ -67,20 +66,15 @@ pub(crate) fn users_move(showing: &Showing, at: (f64, f64), screens: &[Screen]) 
     showing.dragged && moved && screens == showing.screens.as_slice()
 }
 
-/// Whether the panel, looked at now, is where the person dragged it. The
-/// screens having changed ends that drag for good: the window system moves
-/// windows then, and what it did must not pass for the person's move once
-/// the same screens are back (#731 review P2-07).
+/// `users_move`, a look made now. Screens that changed end the drag for good:
+/// what the system moved then is not the person's once they are back (#731).
 pub(crate) fn looked(showing: &mut Showing, at: (f64, f64), screens: &[Screen]) -> bool {
-    if screens != showing.screens.as_slice() {
-        showing.dragged = false;
-    }
+    showing.dragged &= screens == showing.screens.as_slice();
     users_move(showing, at, screens)
 }
 
-/// The header was pressed with the panel at `at` among `screens`: a drag
-/// starts there, whatever moved the window or the screens before.
-/// Whether an earlier drag ended at `at` and is not kept yet (#730 P2-04).
+/// The header was pressed with the panel at `at`: a drag starts there. Whether
+/// an earlier drag ended at `at` and is not kept yet (#730 P2-04).
 pub(crate) fn press(showing: &mut Showing, at: (f64, f64), screens: Vec<Screen>) -> bool {
     let ended = users_move(showing, at, &screens);
     showing.dragged = true;
@@ -95,8 +89,7 @@ static SHOWING: Mutex<Option<Showing>> = Mutex::new(None);
 /// back by a look that was waiting.
 static LOOKS: Mutex<u64> = Mutex::new(0);
 const FILE: &str = "float-notes-place.json";
-/// The panel reports many moves while it is dragged; it is looked at once it
-/// has been still this long.
+/// A panel being dragged is looked at once it has been still this long.
 const SETTLE: Duration = Duration::from_millis(400);
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -136,12 +129,6 @@ fn write(kept: Option<&Kept>) {
     }
 }
 
-/// PostPane placed the panel: moves from here on count only after a drag.
-pub(crate) fn placed(showing: Showing) {
-    *lock(&SHOWING) = Some(showing);
-}
-
-/// The ball and area of the last opening, for 回到猫球旁.
 pub(crate) fn last_ball() -> Option<(Rect, Rect)> {
     lock(&SHOWING)
         .as_ref()
@@ -184,8 +171,7 @@ fn look(notes: &WebviewWindow, turn: Option<u64>) {
     }
 }
 
-/// Called before the panel hides or opens again: a drag still settling is
-/// kept now, so the next opening finds it.
+/// Before the panel hides or opens again: a drag still settling is kept now.
 pub(super) fn settle_now(notes: &WebviewWindow) {
     look(notes, None);
 }
@@ -239,10 +225,12 @@ pub(super) fn place_at(
     ball: Rect,
     area: Rect,
 ) -> Result<(), String> {
-    placed(Showing {
+    // Read before the lock is taken: it asks the main thread.
+    let screens = screens(notes).iter().map(screen_of).collect();
+    *lock(&SHOWING) = Some(Showing {
         dragged: false,
         placed: (frame.x, frame.y),
-        screens: screens(notes).iter().map(screen_of).collect(),
+        screens,
         ball,
         area,
     });
