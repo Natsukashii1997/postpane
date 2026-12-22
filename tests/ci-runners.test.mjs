@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -413,6 +414,11 @@ test("the live extension has its own turn and its own time limit; every file run
         status === 0 ? 0 : 1,
       );
     runExtension((_, given) => {
+      // Any other option could leave tests of a file out (#763 review).
+      assert.deepEqual(
+        given.filter((arg) => arg.startsWith("--")),
+        group === "live" ? ["--test"] : ["--test", "--test-concurrency=4"],
+      );
       files.push(...given.filter((arg) => !arg.startsWith("--")));
       return { status: 0 };
     }, group);
@@ -426,6 +432,16 @@ test("the live extension has its own turn and its own time limit; every file run
     globSync("src/apps/chrome-extension/test/*.test.mjs").sort(),
   );
   assert.throws(() => runExtension(() => ({ status: 0 }), "typo"));
+});
+
+test("the command takes the group from its first argument", () => {
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    ["scripts/test-extension.mjs", "typo"],
+    { encoding: "utf8", timeout: 20000 },
+  );
+  assert.equal(status, 1);
+  assert.match(stderr, /Unknown extension test group: typo/);
 });
 
 test("run all extension files even on a failure, and never hide either group's failure", async () => {
