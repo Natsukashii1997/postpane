@@ -1355,7 +1355,8 @@ async function readAgain(conversation, anew = false) {
   // A chat ChatGPT limits for now (#737) keeps its notice up however long
   // the limit is over: loaded again once too. First another tab of it is
   // asked for the answer awaited, which costs ChatGPT nothing (#770 review).
-  if (answer?.limited && wait?.prompt)
+  // Not when checked anew (#669): that other tab was not loaded again.
+  if (!anew && answer?.limited && wait?.prompt)
     answer = (await toldElsewhere(tabId, conversation, wait.prompt)) ?? answer;
   // No composer is required for a read. Trying to reload a writing
   // page would be refused, also skipping the safe sibling/redraw checks.
@@ -1374,7 +1375,7 @@ async function readAgain(conversation, anew = false) {
   }
   // Not known which prompt is awaited: another tab's answer may be an older
   // one's, so it is asked only once loading again did not help.
-  if (answer?.limited && !wait?.prompt)
+  if (!anew && answer?.limited && !wait?.prompt)
     answer = (await toldElsewhere(tabId, conversation)) ?? answer;
   // Loaded again in the background, it may draw nothing (L-96).
   const blank =

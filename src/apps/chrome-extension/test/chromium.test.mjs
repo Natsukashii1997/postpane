@@ -2795,7 +2795,25 @@ async function limitedBehind(n, words) {
   await other.bringToFront();
   served.set(opened.url, limitedChat);
   await opened.page.reload();
-  await listed(opened.id);
+  // Both tabs are listed, and the other can tell its answer: on a slow
+  // machine it could be asked before, and the limited one loaded again.
+  for (let tries = 0; ; tries++) {
+    const said = await worker.evaluate(async (id) => {
+      const tabs = [...pages].filter(([, p]) => p.conversation === id);
+      return Promise.all(
+        tabs.map(([tab]) =>
+          chrome.tabs
+            .sendMessage(tab, { op: "reread", conversation: id })
+            .then((read) => (read?.limited ? "limited" : !!read?.told))
+            .catch(() => null),
+        ),
+      );
+    }, opened.id);
+    if (said.length === 2 && said.includes("limited") && said.includes(true))
+      break;
+    assert.ok(tries < 100, `the two tabs never stood as set: ${said}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   const close = async () => {
     await other.close();
     await opened.page.close();
@@ -2830,6 +2848,23 @@ test("another tab left at an older turn does not keep the limited one from loadi
     const before = loads.get(url);
     const read = await readingFor(id, "p10");
     assert.deepEqual([read.outcome, read.promptId], ["told", "p10"]);
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a check of an answer cut short does not take what another tab still shows (#770 review P2-04)", async () => {
+  const { id, url, close } = await limitedBehind(73705, "写到一半");
+  try {
+    const before = loads.get(url);
+    // Asked for what ChatGPT has now (#669): the other tab was not loaded
+    // again, so what it shows proves nothing.
+    const read = await worker.evaluate((id) => readAgain(id, true), id);
+    assert.deepEqual(
+      [read.outcome, read.heldBy, read.reloaded],
+      ["unloaded", "limited", true],
+    );
     assert.equal(loads.get(url), before + 1);
   } finally {
     await close();
