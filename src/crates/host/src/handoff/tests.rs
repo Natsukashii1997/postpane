@@ -7,6 +7,7 @@ mod background_run;
 mod book_cut;
 mod book_states;
 mod codex;
+mod compat_750;
 mod corrected;
 mod cut_page;
 mod driver;
@@ -51,6 +52,7 @@ use std::cell::RefCell;
 /// Lines that write down what was sent and answer as told.
 #[derive(Default)]
 struct Fake {
+    formal_result: std::cell::Cell<Option<Posted>>,
     offline: bool,
     open_fails: bool,
     unreachable: bool,
@@ -134,6 +136,18 @@ impl Fake {
 }
 
 impl Lines for Fake {
+    fn formal(&self, h: &Handoff, id: &str, text: &str, route: Route) -> Result<Posted, Unsent> {
+        if route == Route::Queue {
+            self.queue(CODEX, &h.claude_session, id, text)?;
+        } else {
+            self.reply(CODEX, &h.claude_session, id, text)?;
+        }
+        Ok(self
+            .formal_result
+            .get()
+            .unwrap_or(Posted::Confirmed(Delivery::Waiting)))
+    }
+
     fn connected(&self) -> bool {
         !self.offline && !self.away.get()
     }
@@ -768,3 +782,8 @@ fn while_told<T: Send>(
         (read, other.join().unwrap())
     })
 }
+
+mod revision;
+
+mod queue_752;
+mod speed_752;

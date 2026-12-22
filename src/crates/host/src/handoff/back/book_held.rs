@@ -16,6 +16,7 @@ impl Handoff {
             .rposition(|step| step.kind == StepKind::Reply)
             .map_or(0, |at| at + 1);
         self.live()
+            && !self.back_unknown()
             && self.phase == Phase::Replied
             && !self.auto
             && self.next().is_none()

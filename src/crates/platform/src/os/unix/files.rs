@@ -31,6 +31,30 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A whole-file lock this process holds until it lets go of the value.
+/// Closing the file alone does not let go on macOS and Linux while a child
+/// process that another thread is starting still has a copy of it: a copy
+/// lives until the child runs its program, and an `flock` lasts as long as
+/// any copy is open (#740). Unlocking lets go at once, whoever else has the
+/// file.
+pub(crate) struct HeldLock(fs::File);
+impl HeldLock {
+    /// Takes the lock on `file` without waiting.
+    pub(crate) fn take(file: fs::File) -> Result<Self, fs::TryLockError> {
+        file.try_lock().map(|()| Self(file))
+    }
+    /// A copy of the file, standing in for a child process that has one.
+    #[cfg(test)]
+    pub(crate) fn try_clone(&self) -> io::Result<fs::File> {
+        self.0.try_clone()
+    }
+}
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(crate) fn owned_by_user(_path: &Path, metadata: &fs::Metadata) -> bool {
     metadata.uid() == unsafe { libc::geteuid() }
 }

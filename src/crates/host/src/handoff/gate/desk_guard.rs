@@ -268,3 +268,17 @@ pub(super) fn pending_at_restart(chinese: bool) -> String {
         "PostPane restarted before this review was known to have gone in; the auto round trip stopped, left to you: its answer counts, and cannot pass".to_owned()
     }
 }
+
+pub(super) fn repeated(confirmed: bool) -> String {
+    if confirmed {
+        l10n::text(
+            "这段内容刚才已经送到 ChatGPT，还没回信，没有再送一次；回信会出现在驿窗侧栏。",
+            "These words already reached ChatGPT and await an answer; they were not sent again. The answer shows in PostPane's sidebar.",
+        )
+    } else {
+        l10n::text(
+            "上一段是否送到 ChatGPT 还没确认，驿窗没有重发。请先在接力卡核对送达状态。",
+            "Delivery to ChatGPT is still unconfirmed. PostPane did not resend. Check the handoff card for delivery status.",
+        )
+    }
+}

@@ -498,3 +498,71 @@ fn a_historical_second_prompt_starting_with_round_one_is_not_the_review() {
         assert_eq!(desk.lock().get(&handoff.id).unwrap().phase, Phase::Replied);
     }
 }
+
+// A confirmed review got checks at minutes 3, 7, 15, then none before
+// the 30 minute stop. Move the fourth opportunity, do not add a sixth.
+#[test]
+fn missing_view_734_check_once_more_before_timeout_even_after_restart() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let h = opened(&desk, &lines);
+    assert!(desk.lock().asked_as(&h.id, Some("p1")));
+    let at = desk.lock().get(&h.id).unwrap().phase_at;
+    let minute = 60_000;
+    for m in [3, 7, 15] {
+        assert_eq!(desk.reread(&lines, at + m * minute), 1);
+        desk.observe(
+            &json!({"type":"reread","conversation":"c-new","outcome":"waiting"}),
+            at + m * minute + 1,
+        );
+    }
+    let fresh = Desk::new(Some(temp.path().join("data")));
+    let due = at + 25 * minute;
+    assert_eq!(fresh.reread(&lines, due - 1), 0);
+    lines.reread_fails.set(true);
+    assert_eq!(fresh.reread(&lines, due), 0);
+    lines.reread_fails.set(false);
+    assert_eq!(fresh.reread(&lines, due + 14_999), 0);
+    assert_eq!(fresh.reread(&lines, due + 15_000), 1);
+    assert_eq!(fresh.reread(&lines, at + 30 * minute), 0);
+    assert!(fresh.late(at + 30 * minute + 1));
+    assert_eq!(fresh.lock().get(&h.id).unwrap().gate.rereading.attempts, 4);
+    assert_eq!(
+        sent_as(&lines, "reread").len(),
+        5,
+        "four accepted and one rejected by the channel"
+    );
+}
+
+#[test]
+fn missing_view_734_unloaded_then_undrawn_does_not_report_no_answer() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    let h = codex_opened(&desk, &lines, None);
+    assert!(desk.lock().asked_as(&h.id, Some("p1")));
+    let at = desk.lock().get(&h.id).unwrap().phase_at;
+    for (m, outcome) in [(3, "unloaded"), (7, "unloaded"), (15, "undrawn")] {
+        assert_eq!(desk.reread(&lines, at + m * 60_000), 1);
+        desk.observe(
+            &json!({"type":"reread","conversation":"c-new","outcome":outcome}),
+            at + m * 60_000 + 1,
+        );
+    }
+    assert!(desk.tell(&lines, at + book::REPLY_WAIT_MS + 1));
+    let notices = sent_as(&lines, "codex");
+    assert_eq!(notices.len(), 1);
+    let message = &notices[0].1;
+    assert!(
+        !message.contains("30 分钟没回信") && !message.contains("重新生成"),
+        "{message}"
+    );
+    assert!(
+        message.contains("网页") && message.contains("relay_list") && message.contains(&h.id),
+        "{message}"
+    );
+    let halt = desk.lock().get(&h.id).unwrap().halt.clone().unwrap();
+    assert!(
+        !halt.contains("30 分钟没回信") && !halt.contains("has not answered"),
+        "{halt}"
+    );
+}

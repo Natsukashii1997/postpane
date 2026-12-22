@@ -196,3 +196,31 @@ fn answers_without_an_id_are_checked_each_by_itself() {
     desk.drive(&lines, 40 * S);
     assert_eq!(sent_as(&lines, "anew").len(), 2, "{id}");
 }
+
+#[test]
+fn recovery_734_renew_same_prompt_even_if_the_intermediate_list_was_missed() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    lines.reads_anew.set(true);
+    let handoff = opened(&desk, &lines);
+    assert!(desk.lock().asked_as(&handoff.id, Some("p1")));
+    let snapshot = |at| {
+        desk.projection_told(&lines, at);
+        lines.told_ended.borrow().last().unwrap().clone()
+    };
+    let before = snapshot(2 * S);
+    assert!(!before.awaiting.is_empty());
+    let mut msg = answered(HALF, "m1");
+    msg["promptId"] = json!("p1");
+    assert!(desk.observe(&msg, 3 * S));
+    desk.drive(&lines, 3 * S);
+    desk.drive(&lines, 18 * S);
+    assert!(desk.observe(&read("streaming"), 20 * S));
+    let after = snapshot(21 * S);
+    assert_eq!(before.awaiting, after.awaiting);
+    assert_ne!(
+        before, after,
+        "the page dropped its wait on provisional completion"
+    );
+    assert_eq!(after, snapshot(22 * S));
+}

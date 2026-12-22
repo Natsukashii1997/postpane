@@ -32,6 +32,9 @@ pub const CHOICES: [u32; 5] = [3, 5, 7, 10, UNLIMITED];
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gate {
+    /// Same-process hint only. A restart must use the durable queue receipt.
+    #[serde(skip)]
+    pub(super) origin: Option<super::doer::Origin>,
     /// The cap its reviews count against, as set when it last asked.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub limit: u32,

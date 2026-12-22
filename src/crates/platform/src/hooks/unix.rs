@@ -46,7 +46,7 @@ pub(crate) struct Server {
     running: Arc<AtomicBool>,
     wake: UnixStream,
     worker: Option<JoinHandle<()>>,
-    _lock: File,
+    _lock: crate::os::HeldLock,
 }
 impl Server {
     pub fn start(
@@ -74,7 +74,7 @@ impl Server {
         {
             return Err("Hooks owner lock belongs to another user".into());
         }
-        lock.try_lock()
+        let lock = crate::os::HeldLock::take(lock)
             .map_err(|_| "Another application owns the Agent HUD hooks channel")?;
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::getuid() } {
@@ -241,7 +241,7 @@ fn serve(
         if !running.load(Ordering::Acquire) || disconnected(&stream) {
             break;
         }
-        match ticket.response.recv_timeout(Duration::from_millis(100)) {
+        match super::decision::poll(&requests, &ticket) {
             Ok(Some(response)) => {
                 let _ = serde_json::to_writer(&mut stream, &response);
                 let _ = stream.write_all(b"\n");
@@ -252,15 +252,7 @@ fn serve(
                 break;
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if requests
-                    .deadline(&ticket.id)
-                    .is_none_or(|deadline| now_ms() >= deadline)
-                {
-                    ended = true;
-                    break;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => continue,
         }
     }
     requests.cancel(&ticket.id);
@@ -556,6 +548,26 @@ mod tests {
             response["hookSpecificOutput"]["decision"]["behavior"],
             "allow"
         );
+    }
+
+    #[test]
+    fn stopping_frees_the_channel_while_a_starting_child_still_has_the_lock() {
+        // Turning the hooks off and on again in one run takes the lock again
+        // (#742). A child that another thread is starting may still have a
+        // copy of the lock file; the copy here stands in for it (#740).
+        let dir = tempfile::tempdir().unwrap();
+        let requests = Requests::default();
+        let server = open(dir.path(), &requests);
+        let starting_child = server._lock.try_clone().unwrap();
+        drop(server);
+        let again = Server::start(
+            dir.path(),
+            requests.clone(),
+            Arc::new(|| {}),
+            super::super::reminders::Reminders::default(),
+        );
+        assert!(again.is_ok(), "the channel opens again: {:?}", again.err());
+        drop(starting_child);
     }
 
     #[test]

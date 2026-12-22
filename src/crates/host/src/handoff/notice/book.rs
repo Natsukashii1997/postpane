@@ -111,7 +111,7 @@ impl Handoff {
                 Trouble::NotOpened(self.error.clone().unwrap_or_default())
             }
             Cause::NoAnswer if self.live() && !self.auto => {
-                Trouble::NoAnswer(self.wait_over(step.at).unwrap_or(Waited::Silent))
+                Trouble::NoAnswer(self.wait_over(step.at).unwrap_or(Waited::Unverified))
             }
             Cause::Undrawn if self.live() && !self.auto => Trouble::Undrawn,
             // Its answer, come since, moved it on; so did word it went in.

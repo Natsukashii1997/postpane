@@ -14,12 +14,55 @@ pub(super) enum Unasked {
     /// No answer: none in time, or the extension went away meanwhile.
     Silent(String),
 }
+impl super::State {
+    pub(super) fn finished(
+        &mut self,
+        id: &str,
+        reply: Result<Value, std::sync::mpsc::RecvTimeoutError>,
+    ) -> Result<Value, Unasked> {
+        use std::sync::mpsc::RecvTimeoutError;
+        self.pending.remove(id);
+        match reply {
+            Ok(reply) if reply["ok"] == true => Ok(reply),
+            Ok(reply) => Err(Unasked::Refused(reply)),
+            Err(RecvTimeoutError::Timeout) => {
+                self.progress.host(id, "host-timeout", super::now_ms());
+                Err(Unasked::Silent(refused("timeout")))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.progress.host(id, "host-disconnected", super::now_ms());
+                Err(Unasked::Silent(l10n::text(
+                    "等待回执时 ChatGPT 插件断开连接。若正在发送，请先核对 ChatGPT 页面，未查清前不要重发。",
+                    "The ChatGPT extension disconnected while waiting for a receipt. If sending, please check ChatGPT before considering a retry.",
+                )))
+            }
+        }
+    }
+}
+
 impl From<Unasked> for String {
     fn from(unasked: Unasked) -> String {
         match unasked {
             Unasked::Unposted(text) | Unasked::Silent(text) => text,
             Unasked::Refused(reply) => {
-                let text = refused(reply["reason"].as_str().unwrap_or("send-failed"));
+                let reason = reply["reason"].as_str().unwrap_or("send-failed");
+                // A stale or missing pressed flag cannot promise that the
+                // words never left the page, even if the reason suggests it.
+                let known_unsent = matches!(
+                    reason,
+                    "page-unavailable"
+                        | "other-conversation"
+                        | "busy"
+                        | "draft"
+                        | "composer-mismatch"
+                        | "no-composer"
+                        | "codex-mode"
+                );
+                let text = if known_unsent && reply["pressed"] != false {
+                    refused("send-failed")
+                } else {
+                    refused(reason)
+                };
                 // Words the page put in the box and could not take out again
                 // (#507 review P2-03): said, so they are not sent by hand.
                 if reply["left"] == true {
@@ -44,8 +87,8 @@ fn pressed_unseen() -> String {
 }
 fn left_in_box() -> String {
     l10n::text(
-        "（页面已换到别的会话，输入框里留着没清掉的字，请到那个 ChatGPT 标签页看一眼）",
-        " (the page moved to another conversation; words are left in its box, look at that ChatGPT tab)",
+        "（输入框里可能还留着文字，请到对应的 ChatGPT 标签页核对，避免重复发送）",
+        " (words may still be in the composer. Check that ChatGPT tab to avoid sending them twice)",
     )
 }
 
@@ -143,7 +186,17 @@ mod tests {
             ))
         };
         assert!(said(true).starts_with(&said(false)) && said(true).len() > said(false).len());
-        let busy = json!({"ok":false,"reason":"busy","pressed":true});
+    }
+
+    #[test]
+    fn opening_754_busy_only_suggests_retry_when_the_click_was_ruled_out() {
+        for v in [
+            json!({"reason":"busy"}),
+            json!({"reason":"busy","pressed":true}),
+        ] {
+            assert_eq!(String::from(Unasked::Refused(v)), refused("send-failed"));
+        }
+        let busy = json!({"ok":false,"reason":"busy","pressed":false});
         assert_eq!(String::from(Unasked::Refused(busy)), refused("busy"));
     }
 }

@@ -21,6 +21,8 @@ pub(crate) struct Rule {
     pub(crate) extra: Option<String>,
     /// The client doing the work when it is not Claude Code: `codex` (#280).
     pub(crate) doer: Option<String>,
+    /// Codex's own call metadata, never a tool argument or a later active turn.
+    pub(crate) origin: Option<String>,
     /// The review chain it goes on with, when named (#347).
     pub(crate) chain: Option<String>,
     /// The commit under review, when named; else the brief's (#347).
@@ -55,7 +57,20 @@ mod end;
 mod ended;
 #[path = "handoff/gate/desk.rs"]
 mod gate;
+#[path = "handoff/back/desk_post.rs"]
+mod post;
+use post::{Posted, Route};
+#[path = "handoff/back/desk_background.rs"]
+mod background;
+#[path = "handoff/back/desk_compat.rs"]
+pub(crate) mod compat;
+#[path = "handoff/back/desk_receive.rs"]
+mod receive;
+#[path = "handoff/back/desk_tracking.rs"]
+mod tracking;
 pub(crate) use gate::read_ref;
+#[path = "handoff/sending/desk_codex.rs"]
+mod codex_out;
 #[path = "handoff/gate/desk_guard.rs"]
 mod guard;
 #[path = "handoff/back/desk_held.rs"]
@@ -97,7 +112,8 @@ const CODEX: &str = "codex";
 pub(crate) const RELAY_METHOD: &str = "relay_to_chatgpt";
 /// The handoff tools on the local tools channel: handing work over, and
 /// listing and ending handoffs (#439).
-pub(crate) const RELAY_METHODS: [&str; 3] = [RELAY_METHOD, "relay_list", "relay_end"];
+pub(crate) const RELAY_METHODS: [&str; 4] =
+    [RELAY_METHOD, "relay_list", "relay_end", "relay_receive"];
 /// The longest text sent either way: Chrome refuses a message to an
 /// extension above 1 MB, and a refused one drops its connection.
 const TEXT_LIMIT: usize = 768 * 1024;
@@ -106,6 +122,9 @@ const FAILED_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The ways words travel, as the app has them; tests pass their own.
 pub(crate) trait Lines {
+    fn delivery_host(&self) -> Option<tauri::AppHandle> {
+        None
+    }
     /// Whether the ChatGPT extension is connected.
     fn connected(&self) -> bool;
     /// Opens a conversation (in `project`) with `text`, listed under
@@ -163,6 +182,15 @@ pub(crate) trait Lines {
     /// Leaves words for a Claude Code session running now, under `id` (#257):
     /// words left under it before are `Unsent::Again`.
     fn reply(&self, doer: &str, session: &str, id: &str, text: &str) -> Result<(), Unsent>;
+    /// Only a formal answer can follow its original caller into a running turn.
+    fn formal(&self, h: &Handoff, id: &str, text: &str, route: Route) -> Result<Posted, Unsent> {
+        if route == Route::Queue {
+            self.queue(CODEX, &h.claude_session, id, text)?;
+        } else {
+            self.reply(CODEX, &h.claude_session, id, text)?;
+        }
+        Ok(Posted::Confirmed(Delivery::Waiting))
+    }
     /// Leaves words for a Claude Code session and says which, to follow
     /// them (`left`).
     fn leave(&self, session: &str, text: &str) -> Result<String, String>;
@@ -323,6 +351,9 @@ pub(crate) struct Desk {
     /// How long the machine had slept, and whether the extension was
     /// connected, as `reread` last looked (#669); None: not since the start.
     passed: Mutex<Option<(i64, bool)>>,
+    inbox: receive::Inbox,
+    returning: background::Jobs,
+    older_receipts_at: Mutex<Option<i64>>,
     /// When the notices began (`notices_since`): trouble from before is not
     /// told of (#318), so an upgrade tells no session of an old one.
     since: i64,
@@ -407,6 +438,9 @@ impl Desk {
             launches: Mutex::new(launches),
             undrawn: Mutex::new(HashMap::new()),
             passed: Mutex::new(None),
+            inbox: Default::default(),
+            returning: Default::default(),
+            older_receipts_at: Mutex::new(None),
             telling: Mutex::new(0),
             told_out: Condvar::new(),
         };
@@ -874,6 +908,7 @@ impl Desk {
             // Which round it is, and the chain's newest problem ledger (#347).
             let carry = self.carry(book, &handoff.id);
             book.extend_brief(&handoff.id, &carry);
+            book.bind_origin(&handoff.id, rule.origin.as_deref(), None);
             book.get(&handoff.id).cloned().unwrap_or(handoff)
         });
         Ok(Started::Opening {
@@ -983,7 +1018,7 @@ impl Desk {
         // cannot let an answer pass (L3 P1-10): not kept, not sent; nor
         // when the handoff ended meanwhile (round 5 P1-18).
         let kept = self.change_kept(|book| {
-            book.ask_pending(
+            let kept = book.ask_pending(
                 &handoff.id,
                 book::Pending {
                     request: request.clone(),
@@ -993,7 +1028,11 @@ impl Desk {
                     words: Some(sent.to_owned()),
                     ..Default::default()
                 },
-            )
+            );
+            if kept {
+                book.bind_origin(&handoff.id, rule.origin.as_deref(), Some(&request));
+            }
+            kept
         })?;
         if !kept {
             return Err(guard::moved_meanwhile());
@@ -1018,10 +1057,10 @@ impl Desk {
             // its answer, if one comes, cannot pass (L3 P1-10). The caller
             // hears it now, so no notice besides.
             Err(SendFailed::Unsure(error)) => {
-                self.change(|book| {
-                    book.unconfirmed(&handoff.id, &guard::send_unconfirmed(), false, now)
-                });
-                return Err(guard::sent_unknown(&error));
+                if !self.confirmed_at_timeout(&handoff.id, &request, sent, now) {
+                    return Err(guard::sent_unknown(&error));
+                }
+                None
             }
         };
         self.went_in(&request, now, asked_id.as_deref());
@@ -1044,7 +1083,7 @@ impl Desk {
         project: Option<&str>,
         now: impl Fn() -> i64,
     ) -> Result<String, String> {
-        let opened = {
+        let (request, opened) = {
             // Held while it opens, so 结束接力 waits for it (#223).
             let _opening = self.claim(id)?;
             let (title, request, kept) = self
@@ -1069,26 +1108,10 @@ impl Desk {
                     .open(&sent, project, &title, &request)
                     .map(|(conversation, asked_id)| (conversation, asked_id, false)),
             };
-            self.change(|book| match &opened {
-                Ok((conversation, asked_id, unsure)) => {
-                    let at = now();
-                    let bound = book.opened(id, conversation, at);
-                    let kept = book.asked_as(id, asked_id.as_deref());
-                    let settled = if *unsure {
-                        book.opened_unsure(id, &guard::send_unconfirmed(), at)
-                    } else {
-                        book.confirm_pending(id, &request)
-                    };
-                    settled | bound | kept
-                }
-                Err(error) => book.failed(id, error, now()),
-            });
-            opened.map(|(conversation, ..)| conversation)
+            let result = self.finish_open(id, &request, opened, now());
+            (request, result)
         };
-        if let Ok(conversation) = &opened {
-            self.caught_up(conversation);
-        }
-        opened
+        self.after_open(id, &request, opened)
     }
 
     /// A conversation just bound, or words just sent into it: the turns
@@ -1117,6 +1140,11 @@ impl Desk {
     fn take(&self, message: &Value, conversation: &str, at: i64) -> bool {
         if message["phase"] == "start" {
             return self.change_if(|book| book.working(conversation, at), |changed| *changed);
+        }
+        // Never let a disconnected page revise even an existing answer
+        // with the same message id, including when draining early turns.
+        if message["cut"] == true {
+            return false;
         }
         if message["unreadable"] == true {
             return self.unreadable_prompt(conversation, at);
@@ -1178,6 +1206,9 @@ impl Desk {
     pub(crate) fn observe(&self, message: &Value, now: i64) -> bool {
         let conversation = message["conversation"].as_str().unwrap_or("");
         match (message["type"].as_str(), message["phase"].as_str()) {
+            // Before 'opened', old extensions may report a broken answer
+            // as complete. It cannot end the pen or occupy an early slot.
+            (Some("turn"), Some("complete")) if message["cut"] == true => false,
             // Stopped before a word was written (#526): only its pen ends.
             (Some("turn"), Some("stopped")) => {
                 self.lock().heard_writing(conversation, message, now);
@@ -1211,26 +1242,7 @@ impl Desk {
                 self.went_in(request, now, message["promptId"].as_str())
             }
             (Some("opened"), _) if message["ok"] == true => {
-                // Only a try that already gave up waiting: a waited-for
-                // answer binds through `open`.
-                let request = message["requestId"].as_str().unwrap_or("");
-                let id = request.rsplit_once('~').map_or("", |(id, _)| id);
-                let gave_up = self
-                    .lock()
-                    .get(id)
-                    .is_some_and(|h| h.status == Status::Failed);
-                let asked_id = message["promptId"].as_str();
-                let bound = gave_up
-                    && self.change(|book| {
-                        book.opened_late(request, conversation, now) && {
-                            book.asked_as(id, asked_id);
-                            true
-                        }
-                    });
-                if bound {
-                    self.caught_up(conversation);
-                }
-                bound
+                self.heard_opened(message, conversation, now)
             }
             (Some("reread"), _) => self.heard_reread(message, now),
             (Some("found"), _) => self.heard_found(message, now),
@@ -1261,7 +1273,7 @@ impl Desk {
             changed |= if next == Next::Format {
                 self.ask_format(lines, &id, now)
             } else {
-                self.auto_back(lines, &id, next, now)
+                self.run_back(lines, &id, Some(next), now)
             };
         }
         let held = self
@@ -1278,7 +1290,7 @@ impl Desk {
         for (id, conversation) in held {
             // The half of one is not handed back either (#669).
             let half = conversation.is_some_and(|c| self.unfinished(lines, &id, &c, now));
-            changed |= !half && self.hand_held(lines, &id, now);
+            changed |= !half && self.run_back(lines, &id, None, now);
         }
         changed
     }
@@ -1293,71 +1305,6 @@ impl Desk {
             .iter()
             .any(|h| h.next().is_some() || h.held_answer());
         waiting && self.drive(lines, now)
-    }
-    /// Follows the newest words back to Claude in each handoff shown, as its
-    /// session's plugin has them (#257): taken and started are kept on their
-    /// step; words it gave up — refused, expired, cancelled — leave the
-    /// handoff to the person at once, saying why. Whether anything changed.
-    pub(crate) fn track(&self, lines: &dyn Lines, now: i64) -> bool {
-        let pending = self
-            .lock()
-            .list
-            .iter()
-            .filter(|h| h.live() || now - h.updated_at < FAILED_SHOWN_MS)
-            .filter_map(|h| {
-                let step = h
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|step| matches!(step.kind, StepKind::Back | StepKind::Again))?;
-                let delivery = step
-                    .delivery
-                    .filter(|d| matches!(d, Delivery::Waiting | Delivery::Taken))?;
-                Some((
-                    h.id.clone(),
-                    (
-                        h.doer.clone().unwrap_or_else(|| CLAUDE.into()),
-                        h.claude_session.clone(),
-                    ),
-                    (step.prompt.clone()?, step.text.clone().unwrap_or_default()),
-                    delivery,
-                ))
-            })
-            .collect::<Vec<_>>();
-        let mut changed = false;
-        for (id, (doer, session), (prompt, words), was) in pending {
-            let Some((state, reason)) = lines.left(&doer, &session, &prompt, &words) else {
-                continue;
-            };
-            let delivery = match state.as_str() {
-                "taken" => Delivery::Taken,
-                "started" => Delivery::Started,
-                "refused" => Delivery::Refused,
-                "expired" => Delivery::Expired,
-                "cancelled" => Delivery::Cancelled,
-                _ => continue,
-            };
-            if delivery == was {
-                continue;
-            }
-            // Given up after the handoff ended (an end's answer queued,
-            // #316): the card says the session never had it.
-            let ended = !self.lock().get(&id).is_some_and(Handoff::live);
-            let reason = if ended {
-                end_undelivered(&state)
-            } else {
-                undelivered(&state, reason.as_deref())
-            };
-            let reason = by_doer(&reason, Some(&doer));
-            changed |= self.change(|book| {
-                if delivery.gave_up() {
-                    book.undelivered(&id, &prompt, delivery, &reason, now)
-                } else {
-                    book.delivery(&id, &prompt, delivery, now)
-                }
-            });
-        }
-        changed
     }
     /// Sends the answer back to Claude for `next`, then ends or stops the
     /// handoff as `next` says — only once it reached Claude or its queue,
@@ -1433,6 +1380,20 @@ impl Desk {
             }
             _ => book.stop(id, &named(back_failed()), true, now),
         };
+        if doer == CODEX {
+            return match self.post_codex(lines, &handoff, &text, true, true) {
+                Ok(result) => self
+                    .finish_codex(&handoff, &text, true, now, result, then)
+                    .unwrap_or(false),
+                Err(error) => self.change(|book| {
+                    if !book.get(id).is_some_and(|h| h.same_back(&handoff)) {
+                        return false;
+                    }
+                    book.trouble(id, &retry_failed(&error), now);
+                    give_up(book)
+                }),
+            };
+        }
         // The step's own id (#257): tried again, or triggered again, it
         // leaves no second copy; words left under it before went already.
         let prompt = handoff.prompt_for(StepKind::Back);
@@ -1710,7 +1671,7 @@ pub(crate) fn caller_session(caller: &Value) -> Option<String> {
 /// followed (#257), queued ones for a session that went quiet run in the
 /// background (L-14), conversations ChatGPT went quiet in read again
 /// (#356), and sessions told of trouble before any answer (#318).
-pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk) -> Value {
+pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk, snapshot: &Value) -> Value {
     let now = now_ms();
     let lines = AppLines(app);
     if !desk.catch_up(&lines, now) {
@@ -1718,7 +1679,9 @@ pub(crate) fn projection(app: &tauri::AppHandle, desk: &Desk) -> Value {
     }
     desk.wake_queued(&lines, now);
     desk.reread(&lines, now);
-    desk.tell(&lines, now);
+    if snapshot.is_object() {
+        desk.tell_ready(&lines, now, snapshot);
+    }
     desk.projection_told(&lines, now)
 }
 
@@ -1815,19 +1778,24 @@ pub(crate) fn listen(app: &tauri::AppHandle) {
     let Ok(channel) = chatgpt.channel() else {
         return;
     };
-    let (heard, driven, shown) = (app.clone(), app.clone(), app.clone());
+    let (heard, ready, driven) = (app.clone(), app.clone(), app.clone());
     channel.listen(std::sync::Arc::new(driver::hearing(
         move |message| {
             let desk = heard.try_state::<Desk>();
             desk.is_some_and(|desk| desk.observe(message, now_ms()))
         },
-        // An answer that came in goes on by itself (#72).
+        move || {
+            if let Some(desk) = ready.try_state::<Desk>() {
+                desk.dispatch_ready(&ready);
+            }
+        },
+        // Keep the full pass as a fallback, including catch-up and formatting.
         move || {
             if let Some(desk) = driven.try_state::<Desk>() {
                 desk.drive(&AppLines(&driven), now_ms());
             }
+            republish(&driven);
         },
-        move || republish(&shown),
     )));
 }
 
@@ -1858,6 +1826,10 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
     let rule = Rule {
         risk: params["risk"].as_str().map(str::to_owned),
         extra: params["extra"].as_str().map(str::to_owned),
+        origin: caller["turnId"]
+            .as_str()
+            .filter(|turn| doer.as_deref() == Some(CODEX) && uuid::Uuid::parse_str(turn).is_ok())
+            .map(str::to_owned),
         doer,
         chain: params["chain"].as_str().map(str::to_owned),
         head: params["head"].as_str().map(str::to_owned),
@@ -1891,10 +1863,11 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         .unwrap_or(false);
     let gate = held::relay_gate(paused);
     answer["message"] = json!(if answer["status"] == "repeated" {
-        l10n::text(
-            "这段内容刚才已经送到 ChatGPT，还没回信，没有再送一次；回信会出现在驿窗侧栏。",
-            "These words already reached ChatGPT and await an answer; they were not sent again. The answer shows in PostPane's sidebar.",
-        )
+        let confirmed = answer["handoffId"].as_str().is_some_and(|id| {
+            app.try_state::<Desk>()
+                .is_some_and(|desk| desk.lock().get(id).is_some_and(|h| !h.unsure()))
+        });
+        guard::repeated(confirmed)
     } else if answer["status"] == "sent" {
         format!(
             "{}{gate}",
@@ -1915,7 +1888,18 @@ pub(crate) fn relay(app: &tauri::AppHandle, params: &Value) -> Result<Value, Str
         )
     });
     let message = super::chatgpt::noted(answer["message"].as_str().unwrap_or(""), note);
-    answer["message"] = json!(message);
+    let receive = answer["handoffId"]
+        .as_str()
+        .and_then(|id| app.try_state::<Desk>()?.receive_args(id, caller));
+    if let Some(args) = receive {
+        compat::instructions(&mut answer, &message, args);
+    } else if caller["client"] == CODEX {
+        answer["message"] = json!(format!(
+            "{message} 未能绑定本轮收信，回信可能排队。入队不能证明本轮已收到。"
+        ));
+    } else {
+        answer["message"] = json!(message);
+    }
     Ok(answer)
 }
 
@@ -1926,9 +1910,20 @@ pub(crate) fn relay_tool(
     params: &Value,
 ) -> Result<Value, String> {
     match method {
+        "host_tool" if params["name"] == "relay_receive" => {
+            compat::hosted(&*app.try_state::<Desk>().ok_or_else(demo)?, params)
+        }
         "relay_list" => end::relay_list(app),
         "relay_end" => end::relay_end(app, params),
-        _ => relay(app, params),
+        "relay_receive" => Ok(app
+            .try_state::<Desk>()
+            .ok_or_else(demo)?
+            .receive(params, std::time::Duration::from_secs(24))),
+        RELAY_METHOD if compat::reserved(params) => {
+            compat::local(&*app.try_state::<Desk>().ok_or_else(demo)?, params)
+        }
+        RELAY_METHOD => relay(app, params),
+        _ => Err("Unknown handoff tool".into()),
     }
 }
 

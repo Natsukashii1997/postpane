@@ -66,7 +66,7 @@ impl Backend {
             system.project(&mut value);
         }
         if let Some(desk) = app.try_state::<handoff::Desk>() {
-            value["handoffs"] = handoff::projection(app, &desk);
+            value["handoffs"] = handoff::projection(app, &desk, &value);
             fly_tosses(app, &desk);
         }
         value["relayLaunches"] = handoff::launch_projection(app);
@@ -150,7 +150,8 @@ impl Backend {
         let Some(desk) = app.try_state::<handoff::Desk>() else {
             return;
         };
-        let handoffs = handoff::projection(app, &desk);
+        let handoffs =
+            handoff::projection(app, &desk, self.snapshot.as_deref().unwrap_or(&Value::Null));
         fly_tosses(app, &desk);
         let launches = handoff::launch_projection(app);
         if let Some(snapshot) = &mut self.snapshot {
@@ -606,9 +607,15 @@ async fn native_request(
         let mut backend = backend.lock().unwrap_or_else(PoisonError::into_inner);
         // Success and failure notifications share this serial application owner.
         let edited=if method=="set_setting"{params["key"].as_str().map(str::to_owned)}else{None};
+        let switched_off=messages::AgentMessages::switch_off(&method,&params);
         let result=backend.request(&app,&method,params);
         // A newly enabled client's logs are read by the next collection pass.
         if result.is_ok() && method=="set_provider" {wake_collector(&wake, DATA);}
+        // A messaging switch turned off lets what it held go (#721), told
+        // once the app's lock is let go: messaging reads the app under its own.
+        let messages=backend.messages.clone().filter(|_| result.is_ok());
+        drop(backend);
+        if let (Some(messages),Some(key))=(messages,switched_off){messages.turned_off(&key);}
         if result.is_ok(){if let Some(key)=edited{if let Some(view)=app.state::<presentation::Presentation>().manual_app_edit(&key){coordinator::presentation_changed(&app,&view);}}}
         result
     })

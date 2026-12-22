@@ -23,6 +23,7 @@ function load(
     now = false,
     fronted = [],
     posted = [],
+    onPost,
     windows = {},
     waits = [],
     clock = null,
@@ -38,6 +39,7 @@ function load(
     installs = {},
     gate = null,
     faults = {},
+    stalledReads = [],
     // The token mark.js kept in a document as it loaded, by document: by
     // default one only in a document loaded again since the test began
     // (`doc-2-…`), none in the first one of each tab, open from before; and
@@ -95,8 +97,10 @@ function load(
       connectNative: () => ({
         onMessage: event("port"),
         onDisconnect: event("gone"),
-        postMessage: (message) =>
-          posted.push(JSON.parse(JSON.stringify(message))),
+        postMessage: (message) => {
+          posted.push(JSON.parse(JSON.stringify(message)));
+          onPost?.(message);
+        },
       }),
       onInstalled: event("installed"),
       onMessage: event("message"),
@@ -113,6 +117,8 @@ function load(
       })(),
       local: {
         get: async (keys) => {
+          if ([keys].flat().some((k) => stalledReads.includes(k)))
+            return new Promise(() => {});
           if (faults.restore && [keys].flat().includes("shadowLedger"))
             throw new Error("storage unavailable");
           // What a switching reads of the switch, held back by the test.
@@ -176,6 +182,7 @@ function load(
         onReload?.(tabId);
       },
       sendMessage: async (tabId, message) => {
+        if (message.op === "submitStatus") return null;
         if (message.op === "state")
           return hung.has(tabId) ? new Promise(() => {}) : null;
         if (hung.has(tabId)) return new Promise(() => {});
@@ -259,6 +266,8 @@ function load(
             : documentId !== `doc-${target.tabId}`
               ? TOKEN
               : null;
+        if (func?.name === "identifyDocument")
+          return faults.noDocumentId ? [{}] : [{ documentId }];
         if (func?.name === "loadedWithData") {
           called.push([
             target.tabId,
@@ -314,7 +323,7 @@ function load(
       },
     },
   };
-  vm.runInNewContext(source, {
+  const pendingReads = vm.runInNewContext(source + "\n;() => [...inflight]", {
     chrome,
     // `now`: a pause ends at once, so waits that are counted run through;
     // as a timer does, after what is already on its way.
@@ -333,7 +342,14 @@ function load(
     // `clock`: the time the script reads, moved by the test.
     ...(clock && { Date: { now: () => clock.now } }),
   });
-  return { listeners, injected, chrome };
+  return {
+    listeners,
+    injected,
+    chrome,
+    pendingReads,
+    readsDone: (except = []) =>
+      bounded(Promise.all(pendingReads().filter((p) => !except.includes(p)))),
+  };
 }
 
 test("installing or reloading the extension puts the scripts into chatgpt.com tabs already open", async () => {
@@ -392,12 +408,13 @@ test("open timeout before sending reports pressed false", async () => {
   );
 });
 
-test("open without until uses PRESS_BY and omits the page deadline", async () => {
+test("opening 754: first command shares the worker deadline even for long text", async () => {
   const waits = [];
   const posted = [];
   let api;
   const { listeners, chrome } = load([], {
     now: true,
+    clock: { now: 100000 },
     waits,
     posted,
     onCreate: (tab) =>
@@ -424,7 +441,8 @@ test("open without until uses PRESS_BY and omits the page deadline", async () =>
     text: "长文本".repeat(5000),
   });
   assert.ok(waits.includes(pressBy()), `期限列表：${waits}`);
-  assert.equal(pageAsk.until, undefined);
+  assert.equal(pageAsk.until, pageAsk.retrySince + pressBy());
+  assert.equal(pageAsk.target, "https://chatgpt.com/");
   assert.equal(
     posted.find((message) => message.type === "opened")?.reason,
     "timeout",
@@ -642,7 +660,8 @@ test("reading again loads a tab again that Chrome unloaded", async () => {
     watched: [conversation],
     answers: [{ ok: true, told: true, loaded: true }],
     now: true,
-    onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+    onReload: (tabId) =>
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
   });
   await new Promise((resolve) => setImmediate(resolve));
   await listeners.port({ type: "reread", conversation });
@@ -738,7 +757,8 @@ test("reading again loads and asks the tab that did not answer, not another show
       watched: [conversation],
       answers: [{ ok: true, told: true, loaded: true }],
       now: true,
-      onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+      onReload: (tabId) =>
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     });
     await new Promise((resolve) => setImmediate(resolve));
     listeners.message(page, { tab: { id: 2 } });
@@ -876,7 +896,8 @@ const finding = async (
     hung: new Set(hung ? [2] : []),
     now: true,
     onReload: (tabId) =>
-      loads && listeners.message(page, { tab: { id: tabId } }),
+      loads &&
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     onCreate: (tab) =>
       makes && setImmediate(() => listeners.message(page, { tab })),
   });
@@ -1448,7 +1469,8 @@ test("a read again says whether it was told, in front or not, still written, or 
       watched: [conversation],
       answers: [...answers],
       now: true,
-      onReload: (tabId) => listeners.message(page, { tab: { id: tabId } }),
+      onReload: (tabId) =>
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     });
     await new Promise((resolve) => setImmediate(resolve));
     await listeners.port({ type: "reread", conversation });
@@ -1497,6 +1519,7 @@ test("a read again says whether it was told, in front or not, still written, or 
 const sending = async (
   answers,
   {
+    text = "下一轮",
     watched = true,
     // #507, the tab the conversation is listed in: its script cut off
     // (`dead`); `discarded` by Chrome, so it runs no page and takes no
@@ -1554,7 +1577,8 @@ const sending = async (
       now: true,
       reloaded,
       onReload: (tabId) =>
-        reloads && listeners.message(page, { tab: { id: tabId } }),
+        reloads &&
+        listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
       onCreate: (tab) => {
         made.push(tab.url);
         if (makes) setImmediate(() => listeners.message(page, { tab }));
@@ -1564,7 +1588,16 @@ const sending = async (
   const { sendMessage } = chrome.tabs;
   chrome.tabs.sendMessage = (tabId, message) => {
     if (message.op === "submit") submits.push(message);
-    return sendMessage(tabId, message);
+    const sent = sendMessage(tabId, message);
+    if (message.op !== "submit" || message.retryTurn || message.verify)
+      return sent;
+    // The fixture's unchanged conversation supplies a retry stamp just
+    // like the real content script. Receipts without one are tested below.
+    return sent.then((r) =>
+      r?.pressed === false
+        ? { ...r, retryTurn: { key: "first", prompt: "p2", answer: "m2" } }
+        : r,
+    );
   };
   rig?.(chrome, listeners);
   await new Promise((resolve) => setImmediate(resolve));
@@ -1574,7 +1607,7 @@ const sending = async (
     type: "send",
     requestId: "r1",
     conversation,
-    text: "下一轮",
+    text,
   });
   scripts.push(...injected);
   const [sent] = posted.filter((m) => m.type === "sent");
@@ -1620,6 +1653,29 @@ test("a page that shows no composer is put in front and tried again", async () =
     [never.ok, never.reason, never.pressed],
     [false, "no-composer", false],
   );
+});
+
+// #756: the site in Codex mode is no page left undrawn. Asked once only, the
+// tab not put in front, though a second try would have been answered.
+test("a page in Codex mode is not put in front and not tried again", async () => {
+  const submits = [];
+  const fronted = [];
+  const went = await sending([unsent("codex-mode", false), { ok: true }], {
+    submits,
+    rig: (chrome) => {
+      const { update } = chrome.tabs;
+      chrome.tabs.update = async (tabId, change) => {
+        if (change.active) fronted.push(tabId);
+        return update?.(tabId, change);
+      };
+    },
+  });
+  assert.deepEqual(
+    [went.ok, went.reason, went.pressed],
+    [false, "codex-mode", false],
+  );
+  assert.equal(submits.length, 1);
+  assert.deepEqual(fronted, []);
 });
 
 test("a sending never begun is told as not pressed, a tab gone meanwhile as not known", async () => {
@@ -2454,6 +2510,24 @@ const P = (n) => `0b1c2d3e-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const M = (n) => `0b1c2d3e-0000-4000-9000-${String(n).padStart(12, "0")}`;
 const OTHER = "6af7ec47-c0f4-83ee-9b9e-bf518660aaaa";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+// Real time bounds the test only. Wait for a specific message or the actual
+// tracked read (including WebCrypto), not a fixed number of event-loop turns.
+async function bounded(work) {
+  let timer;
+  try {
+    return await Promise.race([
+      work,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error("missing background event")),
+          5000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const settle = async () => {
   for (let i = 0; i < 10; i++) await tick();
 };
@@ -2678,7 +2752,9 @@ test("a reply the page reports is read from the data too, once, and told beside 
 });
 
 test("shadow read times out when executeScript never answers", async () => {
-  const kit = await shadowed({ gate: never });
+  // A fixed clock: the deadline is read twice, and a millisecond between
+  // the two made it 64999 once in a thousand runs (PP754-P2-04).
+  const kit = await shadowed({ gate: never, clock: { now: 1_000_000 } });
   await kit.watch(true);
   kit.complete(2, SHADOWED);
   await settle();
@@ -3038,13 +3114,13 @@ test("what a page read says is trusted only of a page data.js went into as it lo
     "doc-3": "conflict",
   });
   kit.complete(2, SHADOWED);
-  await settle();
+  await kit.readsDone();
   kit.complete(3, OTHER);
-  await settle();
+  await kit.readsDone();
   // The page in tab 2 loads again: data.js goes in as it loads.
   kit.docs[2] = "doc-2-again";
   kit.complete(2, SHADOWED, { promptId: P(2) });
-  await settle();
+  await kit.readsDone();
   assert.deepEqual(
     kit
       .shadows()
@@ -3062,11 +3138,11 @@ test("what a page read says is trusted only of a page data.js went into as it lo
   });
   await again.watch(true);
   again.complete(2, SHADOWED, { promptId: P(5) });
-  await settle();
+  await again.readsDone();
   assert.equal(again.shadows()[0].trusted, true);
   again.docs[2] = "doc-2";
   again.complete(2, SHADOWED, { promptId: P(6) });
-  await settle();
+  await again.readsDone();
   assert.equal(again.shadows()[1].trusted, false);
 });
 
@@ -3296,7 +3372,7 @@ test("a page is trusted only on evidence: mark.js's mark in that very document",
   });
   await again.watch(true);
   again.complete(2, SHADOWED, { promptId: P(1) });
-  await settle();
+  await again.readsDone();
   // Asked of that very document, in the extension's own world.
   assert.deepEqual(
     again.called.filter(([, name]) => name === "loadedWithData").at(-1),
@@ -3305,11 +3381,11 @@ test("a page is trusted only on evidence: mark.js's mark in that very document",
   // A page loaded since data.js was registered: marked, trusted.
   again.docs[2] = "doc-2-new";
   again.complete(2, SHADOWED, { promptId: P(2) });
-  await settle();
+  await again.readsDone();
   // No document named: not trusted.
   again.faults.noDocumentId = true;
   again.complete(2, SHADOWED, { promptId: P(3) });
-  await settle();
+  await again.readsDone();
   assert.deepEqual(
     again.shadows().map((told) => told.trusted),
     [false, true, false],
@@ -3871,6 +3947,7 @@ test("the tab a failed opening made is closed once its handoff ended", async () 
       removed,
       groups: [{ id: 7, title: "驿窗接力" }],
       closable: { 99: true },
+      shows: { 99: null }, // no address in the direct probe either
       // The words went in and the address came, but the page never said so;
       // asked, it shows them.
       onCreate: madeBlank(api, {
@@ -3883,7 +3960,9 @@ test("the tab a failed opening made is closed once its handoff ended", async () 
   await settleLong();
   // #544 gap 3: send pressed, no address in time: said, so no retry sends
   // the words blind.
-  const answer = posted.find((m) => m.requestId === "h7~1");
+  const answer = posted.find(
+    (m) => m.type === "opened" && m.requestId === "h7~1",
+  );
   assert.deepEqual(
     [answer?.ok, answer?.reason, answer?.pressed],
     [false, "timeout", true],
@@ -5110,7 +5189,8 @@ const read669 = async (
     watched: watched ? [conversation] : [],
     now: true,
     onReload: (tabId) =>
-      loads && listeners.message(page, { tab: { id: tabId } }),
+      loads &&
+      listeners.message(page, { tab: { id: tabId }, documentId: "new" }),
     ...more,
   });
   await new Promise((resolve) => setImmediate(resolve));
@@ -5430,4 +5510,1835 @@ test("an answer broken off is told failed though the page may not be loaded agai
   const writing = { ...told669, told: false, streaming: true };
   const on = await read669([broke, true, writing]);
   assert.equal(on.found[0].outcome, "streaming");
+});
+
+// #732: the first click can reach the page even when its acknowledgement
+// does not make it back. Never send a second copy to find out.
+test("relay recovery: never resubmit a possibly clicked send", async () => {
+  for (const pressed of [true, undefined]) {
+    const submits = [];
+    const result = await sending(
+      [unsent("send-failed", pressed), unsent("send-failed", false)],
+      { submits },
+    );
+    assert.equal(submits.filter((m) => m.text).length, 1);
+    assert.equal(submits.length, 2);
+    assert.equal(submits[1].verify, submits[0].text);
+    assert.equal(submits[1].until, 0);
+    assert.equal(submits[1].conversation, submits[0].conversation);
+    assert.equal(result.ok, false);
+    assert.equal(result.pressed, pressed);
+    assert.equal(result.reason, "send-failed");
+  }
+  const submits = [];
+  assert.ok(
+    (await sending([unsent("send-failed", false), { ok: true }], { submits }))
+      .ok,
+  );
+  assert.equal(submits.length, 2);
+});
+
+test("relay recovery: parallel chats retain both sent drafts", async () => {
+  const ids = [P(10), P(11)];
+  const tabs = ids.map((id, i) => ({
+    id: i + 2,
+    url: "https://chatgpt.com/c/" + id,
+  }));
+  const { listeners, chrome } = load(tabs, { watched: ids, now: true });
+  await tick();
+  await listeners.port({ type: "watch", conversations: ids });
+  await Promise.all(
+    ids.map((conversation, i) =>
+      listeners.port({
+        type: "send",
+        conversation,
+        requestId: "r" + i,
+        text: "brief" + i,
+      }),
+    ),
+  );
+  const { words } = await chrome.storage.session.get("words");
+  assert.deepEqual(words.map(([c]) => c).sort(), ids);
+});
+
+test("relay recovery: a failed draft read cannot overwrite other conversations", async () => {
+  const { listeners, chrome } = load(
+    [{ id: 2, url: "https://chatgpt.com/c/" + P(4) }],
+    { watched: [P(4)], now: true },
+  );
+  await tick();
+  await chrome.storage.session.set({ words: [[P(1), "keep", P(2)]] });
+  const get = chrome.storage.session.get;
+  chrome.storage.session.get = async (key) => {
+    if ([key].flat().includes("words")) throw new Error("unavailable");
+    return get(key);
+  };
+  await listeners.port({
+    type: "send",
+    conversation: P(4),
+    requestId: "r",
+    text: "next",
+  });
+  assert.deepEqual((await get("words")).words, [[P(1), "keep", P(2)]]);
+});
+
+function openingRecovery() {
+  const posted = [],
+    stored = {},
+    tabs = [];
+  // The delayed cache write uses real timers. Do not fast-forward
+  // the cache deadline while waiting for that write.
+  const { listeners, chrome } = load(tabs, {
+    now: true,
+    posted,
+    stored,
+    parked: [1500],
+  });
+  let n = 0;
+  chrome.tabs.create = async ({ url }) => {
+    const tab = { id: ++n, url, windowId: 1 };
+    tabs.push(tab);
+    setImmediate(() =>
+      listeners.message(
+        { type: "page", conversation: null, hidden: true },
+        { tab },
+      ),
+    );
+    return tab;
+  };
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op !== "submit") return original(id, msg);
+    const tab = tabs.find((t) => t.id === id);
+    const conversation = P(id);
+    tab.url = "https://chatgpt.com/c/" + conversation;
+    listeners.message({ type: "page", conversation, hidden: true }, { tab });
+    return { ok: true, promptId: M(id) };
+  };
+  const open = (i) =>
+    listeners.port({ type: "open", text: "hello" + i, requestId: "r" + i });
+  return { chrome, stored, open, posted };
+}
+
+test("relay recovery: concurrent openings retain both fingerprints", async () => {
+  const { chrome, stored, open } = openingRecovery();
+  const set = chrome.storage.local.set;
+  chrome.storage.local.set = async (values) => {
+    if (values.openedPrints)
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    return set(values);
+  };
+  await Promise.all([open(1), open(2)]);
+  const expected = [1, 2].map((i) =>
+    createHash("sha256")
+      .update("hello" + i)
+      .digest("hex"),
+  );
+  assert.deepEqual(stored.openedPrints.sort(), expected.sort());
+});
+
+test("relay recovery: watched cache failure cannot swallow a proven opening", async () => {
+  const { chrome, open, posted } = openingRecovery();
+  const set = chrome.storage.local.set;
+  chrome.storage.local.set = async (v) => {
+    if (v.watched) throw new Error("cache unavailable");
+    return set(v);
+  };
+  await open(1);
+  assert.deepEqual(
+    posted
+      .filter((m) => m.type === "opened")
+      .map((m) => [m.ok, m.conversation, m.promptId]),
+    [[true, P(1), M(1)]],
+  );
+});
+
+async function stuckTab({
+  missingComposer = false,
+  leaveAfter = null,
+  other = false,
+  focused = false,
+  growing = false,
+  stays = false,
+} = {}) {
+  const conversation = P(20),
+    promptId = P(22);
+  const url = "https://chatgpt.com/c/" + conversation;
+  const tabs = [
+    { id: 2, url, windowId: 1, active: false },
+    {
+      id: 5,
+      url: other ? url : "https://example.com/",
+      windowId: 1,
+      active: true,
+    },
+  ];
+  const clock = { now: 100000 },
+    posted = [],
+    fronted = [],
+    reloaded = [],
+    reads = [];
+  const { listeners, chrome } = load(tabs, {
+    clock,
+    now: true,
+    posted,
+    fronted,
+    reloaded,
+    windows: { 1: { focused, state: "normal" } },
+  });
+  await tick();
+  await listeners.port({ type: "watch", conversations: [conversation] });
+  for (const tab of tabs)
+    if (tab.url === url)
+      listeners.message(
+        { type: "page", conversation, hidden: !tab.active },
+        { tab },
+      );
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (missingComposer && msg.op === "reload")
+      return { reload: false, why: "writing" };
+    if (!["reread", "rereadSame"].includes(msg.op)) return original(id, msg);
+    reads.push(id);
+    if (id === 5) {
+      assert.equal(msg.op, "rereadSame");
+      assert.equal(msg.promptId, promptId);
+      assert.equal(msg.conversation, conversation);
+    }
+    if (id === 5 || (tabs[0].active && !stays)) return { ...told669, promptId };
+    return {
+      ok: true,
+      streaming: true,
+      told: false,
+      loaded: true,
+      promptId,
+      ...(missingComposer && { missing: ["composer"], away: true }),
+      progress: { id: M(10), chars: growing ? reads.length : 50 },
+    };
+  };
+  for (let i = 0; i < 7; i++) {
+    clock.now += 120000;
+    if (i === leaveAfter)
+      chrome.windows.get = async () => ({ focused: false, state: "normal" });
+    await listeners.port({ type: "reread", conversation });
+    if (readsOf(posted).at(-1)?.outcome === "told") break;
+  }
+  return {
+    fronted,
+    reloaded,
+    reads,
+    results: readsOf(posted).map((m) => m.outcome),
+  };
+}
+test("relay recovery: a stale first tab cannot hide the same prompt answered in another", async () => {
+  const r = await stuckTab({ other: true });
+  assert.equal(r.results.at(-1), "told");
+  assert.equal(r.reads.at(-1), 5);
+  assert.deepEqual(r.fronted, []);
+  assert.deepEqual(r.reloaded, []);
+});
+test("relay recovery: repeated unchanged hidden stream gets one guarded redraw", async () => {
+  const r = await stuckTab();
+  assert.equal(r.results.at(-1), "told");
+  assert.deepEqual(r.fronted, [2, 5]);
+  assert.deepEqual(r.reloaded, []);
+  const slow = await stuckTab({ stays: true });
+  assert.deepEqual(slow.fronted, [2, 5]);
+  assert.ok(slow.results.every((x) => x === "streaming"));
+  for (const options of [{ focused: true }, { growing: true }]) {
+    const keep = await stuckTab(options);
+    assert.deepEqual(keep.fronted, []);
+    assert.deepEqual(keep.reloaded, []);
+    assert.ok(keep.results.every((x) => x === "streaming"));
+  }
+});
+
+test("relay recovery: a stalled draft cache cannot block a send or swallow its receipt", async () => {
+  for (const op of ["get", "set"]) {
+    const submits = [];
+    const result = await Promise.race([
+      sending([{ ok: true, promptId: P(3) }], {
+        submits,
+        rig(chrome) {
+          chrome.storage.session[op] = never;
+        },
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(null), 500)),
+    ]);
+    assert.equal(result?.promptId, P(3));
+    assert.equal(submits.length, 1);
+  }
+});
+
+test("relay recovery: a clicked opening gets the normal address window even after a lost receipt", async () => {
+  const posted = [],
+    waits = [];
+  let tab,
+    clicks = 0;
+  const { chrome, listeners } = load([], {
+    now: true,
+    posted,
+    waits,
+    parked: [60000],
+    onCreate(t) {
+      tab = t;
+      setImmediate(() =>
+        listeners.message({ type: "page", conversation: null }, { tab }),
+      );
+    },
+  });
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op !== "submit") return original(id, msg);
+    clicks++;
+    // Allow the accelerated 10s deadline to pass before the address.
+    setImmediate(() =>
+      setImmediate(() => {
+        tab.url = "https://chatgpt.com/c/" + P(11);
+        listeners.message({ type: "page", conversation: P(11) }, { tab });
+      }),
+    );
+    return unsent("send-failed", true);
+  };
+  await listeners.port({ type: "open", requestId: "r11", text: "hello" });
+  assert.equal(clicks, 1);
+  assert.ok(waits.includes(60000));
+  assert.equal(posted.find((m) => m.type === "opened")?.conversation, P(11));
+});
+
+test("relay recovery: a restarted worker never treats an interrupted cache update as draft ownership", async () => {
+  const submits = [];
+  const result = await sending([{ ok: true }], {
+    submits,
+    rig(chrome) {
+      chrome.storage.session.set({
+        words: [["6aff2027-bec4-83e8-b12d-2b531c27937f", "old draft", "p1"]],
+        wordsSaved: "old",
+        wordsIntent: "removing",
+      });
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual([...submits[0].own], []);
+});
+
+test("relay recovery: restarting after the first removal write fails cannot reclaim old words", async () => {
+  for (const fault of ["reject", "hang", "legacy"]) {
+    let session, finish;
+    const first = [];
+    await sending([{ ok: true, promptId: "p1" }], {
+      submits: first,
+      rig(chrome, listeners) {
+        session = chrome.storage.session;
+        finish = () =>
+          listeners.message(
+            {
+              type: "turn",
+              phase: "complete",
+              conversation: first[0].conversation,
+              promptId: "p1",
+              reply: "done",
+              messageId: "m1",
+            },
+            { tab: { id: 7 } },
+          );
+      },
+    });
+    const initial = await session.get("words");
+    assert.ok(initial.wordsSaved && initial.wordsSaved === initial.wordsIntent);
+    let failed = false;
+    const set = session.set;
+    session.set = async (value) => {
+      if ("wordsIntent" in value) {
+        failed = true;
+        if (fault === "hang") return never();
+        throw new Error("intent not committed");
+      }
+      return set(value);
+    };
+    finish();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.ok(failed);
+    assert.deepEqual((await session.get("words")).words, initial.words);
+    session.set = set;
+    const submits = [];
+    // Fresh worker, same Chrome session, no memory of the failed removal.
+    await sending([{ ok: true }], {
+      submits,
+      rig(chrome) {
+        if (fault === "legacy")
+          chrome.storage.session.set({ words: initial.words });
+        else chrome.storage.session = session;
+      },
+    });
+    assert.deepEqual([...submits[0].own], [], fault);
+  }
+});
+
+test("recovery 734: a skipped redraw does not use the next safe opportunity", async () => {
+  const r = await stuckTab({ focused: true, leaveAfter: 6 });
+  assert.deepEqual(r.results, [...Array(6).fill("streaming"), "told"]);
+  assert.deepEqual(r.fronted, [2, 5]);
+  assert.deepEqual(r.reloaded, []);
+});
+
+test("recovery 734: a missing composer while writing cannot block a read-only recovery", async () => {
+  const one = await stuckTab({ missingComposer: true });
+  assert.equal(one.results.at(-1), "told");
+  assert.deepEqual(one.fronted, [2, 5]);
+  assert.deepEqual(one.reloaded, []);
+  const other = await stuckTab({ other: true, missingComposer: true });
+  assert.deepEqual(other.results, ["told"]);
+  assert.deepEqual(other.reads, [2, 5]);
+  assert.deepEqual(other.fronted, []);
+  assert.deepEqual(other.reloaded, []);
+});
+
+const done734 = {
+  outcome: "read",
+  status: 200,
+  asked: P(1),
+  prompt: P(1),
+  written: true,
+  askFound: true,
+  exchange: true,
+  final: {
+    id: M(1),
+    status: "finished_successfully",
+    endTurn: true,
+    complete: true,
+    finish: "stop",
+    chars: 123,
+  },
+};
+
+// Only the page may send a turn. A positive data check may ask the page
+// for it, without issuing another submission or another host receipt.
+async function delayed734(answers, { trusted = true, ...options } = {}) {
+  const clock = { now: 1_000_000 };
+  let gateEntered;
+  const reread = Promise.withResolvers();
+  const kit = await shadowed({
+    clock,
+    answers,
+    stored: { shadowPrompts: { [SHADOWED]: P(1) } },
+    ...options,
+    onPost(message) {
+      if (message.type === "reread") reread.resolve();
+      options.onPost?.(message);
+    },
+    gate:
+      options.gate &&
+      (() => {
+        const held = options.gate();
+        if (held) gateEntered?.();
+        return held;
+      }),
+  });
+  const watch = async (prompt = P(1)) => {
+    await kit.listeners.port({
+      type: "watch",
+      shadow: true,
+      conversations: [SHADOWED],
+      live: [SHADOWED],
+      awaiting: prompt ? [[SHADOWED, prompt]] : [],
+    });
+  };
+  await watch();
+  if (trusted) kit.docs[2] = "doc-2-reloaded";
+  const verify = [];
+  const original = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = async (id, command) => {
+    if (command.op === "reread")
+      return {
+        ok: true,
+        loaded: true,
+        streaming: true,
+        promptId: P(1),
+        progress: { id: M(1), chars: 8 },
+      };
+    if (command.op === "rereadSame") {
+      verify.push(JSON.parse(JSON.stringify(command)));
+      return { ok: true, told: true, promptId: P(1) };
+    }
+    return original(id, command);
+  };
+  const read = async (advance = 120000) => {
+    clock.now += advance;
+    const paused = Promise.withResolvers();
+    gateEntered = paused.resolve;
+    try {
+      await bounded(
+        kit.listeners.port({ type: "reread", conversation: SHADOWED }),
+      );
+      // A deliberate stall ends only when the host gets its report. A
+      // deliberately blocked read stops at its gate until the test releases it.
+      if (options.stalledLedger) await bounded(reread.promise);
+      else
+        await bounded(
+          Promise.race([Promise.all(kit.pendingReads()), paused.promise]),
+        );
+    } finally {
+      gateEntered = null;
+    }
+  };
+  return {
+    ...kit,
+    read,
+    verify,
+    watch,
+    rereadReported: () => bounded(reread.promise),
+  };
+}
+
+test("recovery 734: a later trustworthy finish asks the page for exactly that answer", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.read();
+  await kit.read(1);
+  assert.equal(kit.reads().length, 1);
+  assert.deepEqual(kit.verify, []);
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  assert.deepEqual(kit.verify, [
+    {
+      op: "rereadSame",
+      conversation: SHADOWED,
+      promptId: P(1),
+      progress: { id: M(1), chars: 8 },
+      verifyOnly: true,
+    },
+  ]);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+  assert.deepEqual(
+    readsOf(kit.posted).map((r) => r.outcome),
+    Array(3).fill("streaming"),
+  );
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: stale, untrusted or incomplete signals never authorize recovery", async () => {
+  for (const change of [
+    { trusted: false },
+    { prompt: P(2) },
+    { exchange: false },
+    { askFound: false },
+    { written: false },
+    { status: 403 },
+    { final: { ...done734.final, complete: null } },
+    { final: { ...done734.final, finish: "max_tokens" } },
+  ]) {
+    const kit = await delayed734(
+      [change.trusted === false ? done734 : { ...done734, ...change }],
+      { trusted: change.trusted !== false },
+    );
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+  }
+  for (const prompt of [null, P(2)]) {
+    const kit = await delayed734([done734, done734]);
+    await kit.watch(prompt);
+    await kit.read();
+    await kit.read();
+    assert.deepEqual(kit.verify, []);
+    assert.equal(kit.reads().length, 1);
+  }
+});
+
+test("recovery 734: repeated checks stop on a refusal and have a finite budget", async () => {
+  const kit = await delayed734(
+    Array(100).fill({ outcome: "read", status: 200, written: false }),
+  );
+  for (let i = 0; i < 80; i++) await kit.read();
+  assert.ok(kit.reads().length > 3 && kit.reads().length <= 19);
+  const refused = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    { outcome: "http", status: 429 },
+    done734,
+  ]);
+  await refused.read();
+  await refused.read();
+  await refused.read();
+  assert.equal(refused.reads().length, 2);
+  assert.deepEqual(refused.verify, []);
+});
+
+test("recovery 734: pausing during a follow-up cannot swallow a rate limit", async () => {
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734(
+    [
+      { outcome: "read", status: 200, written: false },
+      { outcome: "http", status: 429 },
+    ],
+    {
+      gate: () => (++n === 2 ? block.promise : undefined),
+      parked: [65000],
+    },
+  );
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.reads().length, 2);
+  await kit.watch(null);
+  block.resolve();
+  await kit.readsDone();
+  assert.equal(kit.shadows().at(-1).outcome, "paused");
+  assert.deepEqual(kit.verify, []);
+});
+
+test("recovery 734: a resumed wait can check again after its first ordinary read", async () => {
+  const kit = await delayed734([
+    { outcome: "read", status: 200, written: false },
+    done734,
+  ]);
+  await kit.watch(null);
+  await kit.read();
+  await kit.watch(P(1));
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+});
+
+test("recovery 734: a cut reply cannot disable the pending web check", async () => {
+  const kit = await delayed734([done734]);
+  kit.complete(2, SHADOWED, { cut: true });
+  await kit.rereadReported();
+  await kit.readsDone();
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.ok(!kit.posted.some((x) => x.type === "turn"));
+});
+
+test("recovery 734: a page still drawing gets another bounded chance with no extra data check", async () => {
+  const kit = await delayed734([done734]);
+  const original = kit.chrome.tabs.sendMessage;
+  let first = true;
+  kit.chrome.tabs.sendMessage = async (id, m) => {
+    const proof = await original(id, m);
+    if (m.op === "rereadSame" && first) {
+      first = false;
+      return { ok: false };
+    }
+    return proof;
+  };
+  await kit.read();
+  await kit.read();
+  assert.equal(kit.verify.length, 2);
+  assert.equal(kit.reads().length, 1);
+});
+
+test("recovery 734: a page proof is rechecked after the stability window", async () => {
+  for (const change of ["pause", "resume", "next", "short", "wrong", "ok"]) {
+    const kit = await delayed734([done734]);
+    const original = kit.chrome.tabs.sendMessage;
+    let checked = 0;
+    kit.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op !== "rereadSame") return original(id, m);
+      checked++;
+      if (change === "pause" || change === "resume") await kit.watch(null);
+      if (change === "resume") await kit.watch();
+      if (change === "next") await kit.watch(P(2));
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: change === "wrong" ? M(2) : M(1),
+          reread: true,
+          reply: change === "short" ? "cut" : "the full answer",
+        },
+      };
+    };
+    await kit.read();
+    assert.equal(checked, 1, change);
+    const turns = kit.posted.filter((x) => x.type === "turn");
+    assert.equal(turns.length, change === "ok" ? 1 : 0, change);
+    if (turns.length) assert.equal(turns[0].reply, "the full answer");
+  }
+});
+
+test("recovery 734: a fronted retry cannot restart the original opening budget", async () => {
+  const clock = { now: 500000 };
+  let api;
+  api = load([], {
+    clock,
+    now: true,
+    stored: {},
+    onCreate: (tab) =>
+      setImmediate(() =>
+        api.listeners.message(
+          { type: "page", conversation: null, hidden: false },
+          { tab },
+        ),
+      ),
+  });
+  const seen = [];
+  const original = api.chrome.tabs.sendMessage;
+  api.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op !== "submit") return original(id, m);
+    seen.push(m);
+    return {
+      ok: false,
+      reason: "composer-mismatch",
+      pressed: false,
+      ...(!m.retryTurn && {
+        retryTurn: { key: "home", prompt: null, answer: null },
+      }),
+    };
+  };
+  await api.listeners.port({
+    type: "open",
+    requestId: "h1~0",
+    text: "a new check",
+  });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].until, seen[0].retrySince + pressBy());
+  assert.equal(seen[1].until, seen[0].retrySince + pressBy());
+  assert.equal(seen[0].retrySince, seen[1].retrySince);
+});
+
+test("recovery 734: a withdrawn partial completion cannot disable the renewed wait", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const kit = await delayed734([pending, pending, done734]);
+  await kit.read();
+  kit.complete(2, SHADOWED, { reply: "unfinished header", reread: true });
+  await kit.readsDone();
+  await kit.watch(null);
+  await kit.read();
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 2);
+  // The desk rejected a provisional page report and went back to waiting
+  // on the original prompt. A new check still needs a positive finish.
+  await kit.watch(P(1));
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 3);
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+});
+
+test("recovery 734: a provisional reply cancels in-flight work and never resets the limit", async () => {
+  const pending = { outcome: "read", status: 200, written: false };
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734([pending, done734, ...Array(80).fill(pending)], {
+    gate: () => (++n === 2 ? block.promise : undefined),
+  });
+  await kit.read();
+  await kit.read();
+  const held = kit.pendingReads();
+  kit.complete(2, SHADOWED);
+  await kit.readsDone(held);
+  await kit.watch(P(1));
+  block.resolve();
+  await kit.readsDone();
+  assert.deepEqual(kit.verify, []);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 3);
+  for (let i = 0; i < 25; i++) {
+    await kit.read(600000);
+    kit.complete(2, SHADOWED);
+    await kit.readsDone();
+    await kit.watch(P(1));
+  }
+  assert.deepEqual(kit.verify, []);
+  assert.equal(kit.reads().length, 20); // first + 18 follow-ups + one complete
+});
+
+test("recovery 734: a worker never retries a legacy receipt without a turn", async () => {
+  const submits = [];
+  const result = await sending([], {
+    rig(chrome) {
+      const original = chrome.tabs.sendMessage;
+      chrome.tabs.sendMessage = async (id, m) => {
+        if (m.op !== "submit") return original(id, m);
+        submits.push(m);
+        return unsent("no-composer", false);
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(submits.length, 1);
+});
+
+test("recovery 734: a refused copy can be made later, an unconfirmed one cannot", async () => {
+  for (const mode of ["refused", "unconfirmed"]) {
+    const kit = await delayed734([done734]);
+    kit.tabs[0].active = false;
+    const api = kit.chrome.tabs;
+    const send = api.sendMessage,
+      create = api.create;
+    let made = 0;
+    api.sendMessage = async (id, m) => {
+      if (m.op === "rereadSame" && !m.verifyOnly) return { ok: false };
+      if (m.op === "rereadSame" && id === 2)
+        return { stuck: true, promptId: P(1) };
+      return send(id, m);
+    };
+    api.create = async (options) => {
+      if (++made === 1) {
+        if (mode === "unconfirmed") return new Promise(() => {});
+        throw new Error("tab creation refused");
+      }
+      const tab = await create(options);
+      kit.listeners.message(
+        {
+          type: "page",
+          conversation: SHADOWED,
+          hidden: true,
+          streaming: false,
+        },
+        { tab },
+      );
+      return tab;
+    };
+    await kit.read();
+    assert.equal(made, 1);
+    await kit.read();
+    await kit.read();
+    assert.equal(made, mode === "refused" ? 2 : 1);
+    assert.equal(kit.verify.length, mode === "refused" ? 1 : 0);
+    assert.equal(kit.reads().length, 1);
+  }
+});
+
+test("missing view 734: a blank original cannot strand the verified copy on a later read", async () => {
+  const kit = await delayed734([done734], { parked: [150000] });
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  let ready = false;
+  let documentNumber = 0;
+  const checked = [];
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reload") {
+      setImmediate(() =>
+        kit.listeners.message(
+          {
+            type: "page",
+            conversation: SHADOWED,
+            hidden: true,
+            streaming: false,
+          },
+          { tab: { id }, documentId: `fresh-${++documentNumber}` },
+        ),
+      );
+      return true;
+    }
+    if (m.op === "reread") return { ok: true, loaded: false };
+    if (m.op === "rereadSame") {
+      checked.push(m);
+      return ready ? send(id, m) : { ok: false };
+    }
+    return send(id, m);
+  };
+  await kit.read();
+  assert.equal(checked.length, 1);
+  ready = true;
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(checked.length, 2);
+  assert.ok(
+    checked.every(
+      (m) => m.verifyOnly && m.promptId === P(1) && m.progress.id === M(1),
+    ),
+  );
+  assert.equal(kit.reads().length, 1);
+});
+
+test("missing view 734: second undrawn must not pause the host before verification", async () => {
+  // This clock otherwise expires the 150 s guard in one event loop tick,
+  // even before WebCrypto has returned the page proof.
+  const kit = await delayed734(
+    [{ outcome: "read", status: 200, written: false }, done734],
+    { parked: [150000] },
+  );
+  const api = kit.chrome.tabs;
+  const send = api.sendMessage;
+  api.sendMessage = async (id, m) => {
+    if (m.op === "reread")
+      return { ok: true, loaded: true, undrawn: true, promptId: P(1) };
+    if (m.op === "rereadSame" && m.verifyOnly)
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          reread: true,
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: M(1),
+          reply: "verified reply",
+        },
+      };
+    return send(id, m);
+  };
+  await kit.read();
+  await kit.read();
+  const events = kit.posted
+    .filter((m) => m.type === "reread" || m.type === "turn")
+    .map((m) => m.outcome || m.phase);
+  assert.deepEqual(events, ["undrawn", "complete"]);
+});
+
+test("missing view 734: a stalled ledger cannot swallow the page report", async () => {
+  const kit = await delayed734([done734], { stalledLedger: true });
+  const send = kit.chrome.tabs.sendMessage;
+  kit.chrome.tabs.sendMessage = (id, m) =>
+    m.op === "reread"
+      ? Promise.resolve({
+          ok: true,
+          loaded: true,
+          undrawn: true,
+          promptId: P(1),
+        })
+      : send(id, m);
+  const set = kit.chrome.storage.local.set;
+  kit.chrome.storage.local.set = (items) =>
+    "shadowLedger" in items ? new Promise(() => {}) : set(items);
+  await kit.read();
+  assert.deepEqual(
+    kit.posted.filter((m) => m.type === "reread").map((m) => m.outcome),
+    ["undrawn"],
+  );
+  assert.equal(kit.verify.length, 0);
+  assert.equal(kit.reads().length, 0);
+});
+
+test("previous turn 734: a stale page triggers the current check only with both prior ids", async () => {
+  for (const mode of [
+    "ok",
+    "bad reply",
+    "other prompt",
+    "old wait",
+    "duplicate",
+    "no proof",
+  ]) {
+    const kit = await delayed734([done734], { parked: [150000, 65000] });
+    const pair = [SHADOWED, mode === "old wait" ? P(3) : P(1), P(2), M(2)];
+    // Deliver the full watch for a fresh wait, as on a new connection.
+    await kit.watch(null);
+    const watch = () =>
+      kit.listeners.port({
+        type: "watch",
+        shadow: true,
+        conversations: [SHADOWED],
+        live: [SHADOWED],
+        awaiting: [[SHADOWED, P(1)]],
+        previousTurns: mode === "duplicate" ? [pair, pair] : [pair],
+      });
+    await watch();
+    await watch();
+    const tabs = kit.chrome.tabs;
+    const send = tabs.sendMessage;
+    let checks = 0;
+    tabs.sendMessage = async (id, m) => {
+      if (m.op === "reread")
+        return {
+          ok: true,
+          loaded: true,
+          told: true,
+          promptId: mode === "other prompt" ? P(3) : P(2),
+          previousReply: mode === "bad reply" ? M(3) : M(2),
+        };
+      if (m.op === "rereadSame") {
+        checks++;
+        assert.equal(m.promptId, P(1));
+        assert.equal(m.progress.id, M(1));
+        assert.equal(m.progress.chars, 1);
+        assert.equal(m.previous.answer, M(2));
+        assert.equal(m.verifyOnly, true);
+        if (mode === "no proof") return { ok: false };
+        return {
+          verified: {
+            type: "turn",
+            phase: "complete",
+            reread: true,
+            conversation: SHADOWED,
+            promptId: P(1),
+            messageId: M(1),
+            reply: "verified",
+          },
+        };
+      }
+      return send(id, m);
+    };
+    await kit.read();
+    assert.equal(checks, Number(mode === "ok" || mode === "no proof"), mode);
+    const reports = kit.posted.filter(
+      (m) => m.type === "turn" || m.type === "reread",
+    );
+    assert.deepEqual(
+      reports.map((m) => m.phase || m.outcome),
+      mode === "ok" ? ["complete"] : ["told"],
+      mode,
+    );
+    assert.ok(reports.every((m) => !("previousReply" in m)));
+  }
+});
+
+for (const source of [
+  "state sync",
+  "report from the old document",
+  "worker with only state sync",
+  "report predating the current document",
+  "missing document identity",
+]) {
+  test(`a ${source} cannot finish a reload (#746)`, async () => {
+    const conversation = "6af7ec47-c0f4-83ee-9b9e-bf518660767e";
+    const tab = { id: 2, url: `https://chatgpt.com/c/${conversation}` };
+    const posted = [];
+    const { listeners, chrome } = load([tab], {
+      watched: [conversation],
+      posted,
+      now: true,
+      docs: { 2: "old" },
+      faults: { noDocumentId: source === "missing document identity" },
+      parked: source === "missing document identity" ? [] : [45000],
+    });
+    await tick();
+    const report = (documentId) =>
+      listeners.message(
+        { type: "page", conversation, hidden: false },
+        { tab, documentId },
+      );
+    if (!source.startsWith("worker") && !source.startsWith("missing"))
+      report(source.startsWith("report predating") ? "earlier" : "old");
+    const send = chrome.tabs.sendMessage;
+    const events = [];
+    chrome.tabs.sendMessage = async (id, message) => {
+      if (message.op === "state") {
+        events.push("state");
+        return { conversation, hidden: false };
+      }
+      if (message.op === "reload") {
+        if (source === "state sync") {
+          // Reconnecting reads the old document before the new one reports.
+          await listeners.installed({ reason: "update" });
+          await tick();
+        } else if (source.startsWith("report predating")) report("earlier");
+        else report("old");
+        setImmediate(() => {
+          events.push("new page");
+          report("new");
+        });
+        return true;
+      }
+      if (message.op === "asked") {
+        events.push("asked");
+        return shows(true);
+      }
+      return send(id, message);
+    };
+    if (source.startsWith("worker") || source.startsWith("missing")) {
+      await listeners.installed({ reason: "update" });
+      await tick();
+      assert.deepEqual(events.splice(0), ["state"]);
+    }
+    await listeners.port({ type: "find", conversation, request: "h1~send5" });
+    await tick();
+    if (source.startsWith("missing")) {
+      assert.deepEqual(events, []);
+      assert.equal(posted.find((m) => m.type === "found").outcome, "unread");
+      return;
+    }
+    assert.deepEqual(
+      events,
+      source === "state sync"
+        ? ["state", "new page", "asked"]
+        : ["new page", "asked"],
+    );
+    assert.equal(posted.find((m) => m.type === "found").outcome, "there");
+  });
+}
+
+// The first permitted read can be the last one before the host timeout.
+const resume752 = {
+  shadow: true,
+  shadowPrompts: { [SHADOWED]: P(1) },
+  shadowStops: {
+    paused: { status: 429, at: 1_000_000, until: 1_000_000 + HOUR },
+    unread: [],
+    salt: null,
+  },
+};
+test("restore 752: one successful probe after a global 429 must verify the missing turn before reporting failure", async () => {
+  const kit = await delayed734([{ ...done734, more: true }], {
+    stored: structuredClone(resume752),
+    parked: [150000],
+  });
+  const send = kit.chrome.tabs.sendMessage;
+  const calls = [];
+  kit.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "reread")
+      return { ok: true, loaded: true, undrawn: true, promptId: P(1) };
+    if (m.op === "rereadSame" && m.verifyOnly) {
+      calls.push([m.promptId, m.progress.id]);
+      return {
+        verified: {
+          type: "turn",
+          phase: "complete",
+          reread: true,
+          conversation: SHADOWED,
+          promptId: P(1),
+          messageId: M(1),
+          reply: "complete page answer",
+        },
+      };
+    }
+    return send(id, m);
+  };
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 0);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 1);
+  assert.equal(kit.stored.shadowStops.paused, null);
+  assert.deepEqual(calls, [[P(1), M(1)]]);
+  assert.deepEqual(
+    kit.posted
+      .filter((m) => m.type === "reread" || m.type === "turn")
+      .map((m) => m.reply || m.outcome),
+    ["undrawn", "complete page answer"],
+  );
+});
+
+test("restore 752: a rate-limited reread of the same prompt may try again only when due", async () => {
+  const kit = await delayed734([
+    { outcome: "http", status: 429 },
+    { outcome: "http", status: 403 },
+    done734,
+  ]);
+  await kit.read();
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 1);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.stored.shadowStops.paused.status, 403);
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.verify.length, 0);
+  await kit.read(1);
+  assert.equal(kit.reads().length, 3);
+  assert.equal(kit.verify.length, 1);
+  assert.deepEqual(
+    kit
+      .shadows()
+      .filter((m) => m.why === "pause")
+      .map((m) => m.outcome),
+    ["paused", "paused", "resumed"],
+  );
+});
+
+test("restore 752: refreshing the watch during a rejected probe cannot annul the next hour", async () => {
+  const block = Promise.withResolvers();
+  let n = 0;
+  const kit = await delayed734([{ outcome: "http", status: 429 }, done734], {
+    stored: structuredClone(resume752),
+    parked: [65000],
+    gate: () => (++n === 1 ? block.promise : undefined),
+  });
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 1);
+  await kit.watch();
+  block.resolve();
+  await kit.readsDone();
+  assert.equal(kit.shadows().at(-1).outcome, "paused");
+  await kit.read(HOUR - 1);
+  assert.equal(kit.reads().length, 1);
+  await kit.read(1);
+  assert.equal(kit.verify.length, 1);
+});
+
+test("restore 752: recovery respects the wait, final identity, provenance and original follow-up budget", async () => {
+  for (const mode of [
+    "withdraw",
+    "next prompt",
+    "not trusted",
+    "wrong answer",
+    "incomplete",
+    "unknown exchange",
+  ]) {
+    const block = Promise.withResolvers();
+    const answer = structuredClone(done734);
+    if (mode === "wrong answer") answer.final.id = M(7);
+    if (mode === "incomplete") answer.final.complete = false;
+    if (mode === "unknown exchange") answer.exchange = null;
+    const kit = await delayed734([answer], {
+      stored: structuredClone(resume752),
+      trusted: mode !== "not trusted",
+      parked: [65000],
+      gate: () => block.promise,
+    });
+    await kit.read(HOUR);
+    assert.equal(kit.reads().length, 1);
+    if (mode === "withdraw") await kit.watch(null);
+    if (mode === "next prompt") await kit.watch(P(2));
+    block.resolve();
+    await kit.readsDone();
+    assert.equal(kit.stored.shadowStops.paused, null, mode);
+    assert.equal(kit.verify.length, 0, mode);
+    assert.equal(kit.posted.filter((m) => m.type === "turn").length, 0);
+  }
+  const stored = structuredClone(resume752);
+  stored.shadowLedger = {
+    [`${SHADOWED}:${P(1)}`]: [
+      "reread",
+      ...Array.from({ length: 19 }, (_, i) => "check@" + (i + 1)),
+    ],
+  };
+  const kit = await delayed734([done734], { stored });
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 0);
+  assert.equal(kit.verify.length, 0);
+});
+
+test("restore 752: 401 still waits for a changed sign-in before verifying the first good read", async () => {
+  const kit = await delayed734([{ outcome: "http", status: 401 }, done734], {
+    logins: { 2: "1".repeat(16) },
+  });
+  await kit.read();
+  await kit.read(HOUR);
+  assert.equal(kit.reads().length, 1);
+  assert.equal(kit.verify.length, 0);
+  kit.logins[2] = "2".repeat(16);
+  await kit.read();
+  assert.equal(kit.verify.length, 1);
+  assert.equal(kit.reads().length, 2);
+  assert.equal(kit.stored.shadowStops.paused, null);
+});
+
+// #754: isolate the native request, Chrome's delivery and the independently
+// changing page. A command with verify but no text can never press send.
+function open754({ report = true, answer, parked, ...options } = {}) {
+  const posted = [],
+    writes = [],
+    proofs = [];
+  const clock = { now: 500000 };
+  const project = "https://chatgpt.com/g/g-p-123/project";
+  const requestId = "test754~0";
+  const text = "【驿窗送审 test754~0】\nprivate test words";
+  const input = { type: "open", project, requestId, text };
+  let tab;
+  const checking = Promise.withResolvers();
+  const show = (conversation) => {
+    if (conversation) tab.url = "https://chatgpt.com/c/" + conversation;
+    listeners.message({ type: "page", conversation, hidden: true }, { tab });
+  };
+  const { chrome, listeners } = load([], {
+    clock,
+    now: true,
+    posted,
+    onPost(m) {
+      if (m.type === "sendProgress" && m.phase === "checking")
+        checking.resolve();
+    },
+    parked,
+    ...options,
+    onCreate(t) {
+      tab = t;
+      if (report) setImmediate(() => show(null));
+    },
+  });
+  const original = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = async (id, msg) => {
+    if (msg.op === "submit" && msg.text) {
+      writes.push(msg);
+      return (
+        answer?.({ msg, tab, show, clock, listeners }) ?? unsent("draft", false)
+      );
+    }
+    if (msg.op === "submit" && msg.verify) {
+      proofs.push(msg);
+      return { ok: true, promptId: P(1) };
+    }
+    return original(id, msg);
+  };
+  return {
+    chrome,
+    listeners,
+    posted,
+    writes,
+    proofs,
+    show,
+    clock,
+    input,
+    run: () => bounded(listeners.port(input)),
+    checking: () => bounded(checking.promise),
+    results: () => posted.filter((m) => m.type === "opened"),
+    trace: () => posted.filter((m) => m.type === "sendProgress"),
+  };
+}
+
+test("opening 754: an alive page recovers a lost initial report without a second tab", async () => {
+  const k = open754({ report: false });
+  await k.run();
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.writes[0].target, k.input.project);
+  assert.equal(k.writes[0].until, 500000 + pressBy());
+  assert.equal(k.results()[0].reason, "draft");
+});
+
+test("opening 754: a dead page is explicitly unsent before dispatch", async () => {
+  const k = open754({ report: false, dead: new Set([99]) });
+  await k.run();
+  assert.equal(k.writes.length, 0);
+  assert.equal(k.results()[0].pressed, false);
+  assert.equal(k.results()[0].reason, "page-unavailable");
+});
+
+test("opening 754: address and full prompt recover a hung submit without waiting for its timeout", async () => {
+  const k = open754({
+    parked: [pressBy()],
+    answer: ({ show }) => {
+      show(P(4));
+      return never();
+    },
+  });
+  const done = k.run();
+  await done;
+  assert.equal(k.proofs.length, 1);
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
+  assert.equal(k.proofs[0].until, 0);
+  assert.equal(k.results()[0].promptId, P(1));
+  assert.equal(k.results()[0].conversation, P(4));
+  assert.ok(k.trace().some((m) => m.phase === "recovered"));
+});
+
+test("opening 754: early unknown retains one read-only late proof for exactly this request", async () => {
+  const k = open754({
+    parked: [60000],
+    answer: ({ clock }) => {
+      clock.now += pressBy();
+      return never();
+    },
+  });
+  const done = k.run();
+  await k.checking();
+  const before = k.trace().map((m) => m.phase);
+  const early = k.results();
+  k.show(P(2));
+  await done;
+  assert.equal(k.writes.length, 1);
+  assert.deepEqual(
+    k.results().map((m) => [m.requestId, m.ok]),
+    [[k.input.requestId, true]],
+  );
+  assert.equal(k.proofs[0].verify, k.input.text);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
+  assert.equal(k.results()[0].conversation, P(2));
+  assert.deepEqual(
+    early,
+    [],
+    "failing early would close the original receiver",
+  );
+  assert.ok(before.includes("checking"));
+});
+
+test("opening 754: a partial prompt cannot confirm a lost receipt", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(3));
+      return { ok: false, reason: "timeout" };
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  k.chrome.tabs.sendMessage = (id, msg) =>
+    msg.verify ? Promise.resolve({ ok: false }) : original(id, msg);
+  await k.run();
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.results().length, 1);
+  assert.equal(k.results()[0].ok, false);
+  assert.notEqual(k.results()[0].pressed, false);
+});
+
+test("opening 754: same request in flight, one submission and only its own stages", async () => {
+  const k = open754({
+    answer: ({ msg, tab, listeners, show }) => {
+      const mark = (stage, t = tab, trace = msg.trace) =>
+        listeners.message({ type: "sendStage", stage, trace }, { tab: t });
+      mark("clicking", { id: 12 });
+      mark("writing", tab, "another");
+      mark("unexpected");
+      mark("writing");
+      mark("writing");
+      mark("clicking");
+      show(P(1));
+      return { ok: true, promptId: P(2) };
+    },
+  });
+  await Promise.all([k.run(), k.run()]);
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.results().length, 1);
+  const phases = () => k.trace().map((m) => m.phase);
+  assert.deepEqual(phases(), [
+    "opening",
+    "ready",
+    "submitting",
+    "writing",
+    "clicking",
+    "confirming",
+    "confirmed",
+  ]);
+  const complete = {
+    type: "turn",
+    phase: "complete",
+    conversation: P(1),
+    promptId: P(2),
+    messageId: M(1),
+    reply: "private reply",
+    webWritingAt: 500150,
+    webDoneAt: 500200,
+  };
+  k.clock.now += 1100;
+  const emit = (extra) =>
+    k.listeners.message({ ...complete, ...extra }, { tab: { id: 99 } });
+  emit({ promptId: P(4) });
+  emit({ reread: true });
+  assert.ok(!phases().includes("web-done"));
+  emit({});
+  emit({});
+  assert.deepEqual(
+    k
+      .trace()
+      .filter((x) => x.phase.startsWith("web-"))
+      .map((x) => [x.phase, x.observedAt]),
+    [
+      ["web-writing", 500150],
+      ["web-done", 500200],
+      ["web-received", 501100],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(k.trace()), /private|https:|unexpected/);
+});
+
+test("opening 754: a missing submit response is recovered once only with the original receipt", async () => {
+  const retryTurn = { key: "same-document", prompt: null, answer: null };
+  for (const pressed of [false, true, undefined]) {
+    const k = open754({
+      parked: [pressBy()],
+      answer: ({ msg, show }) => {
+        if (!msg.retryTurn) return never();
+        show(P(4));
+        return { ok: true, promptId: P(1) };
+      },
+    });
+    const original = k.chrome.tabs.sendMessage;
+    k.chrome.tabs.sendMessage = async (id, msg) => {
+      if (msg.op === "submitStatus") {
+        assert.equal(msg.trace, k.writes[0].trace);
+        if (pressed !== false) k.show(P(4));
+        return { ok: false, reason: "composer-mismatch", pressed, retryTurn };
+      }
+      return original(id, msg);
+    };
+    const done = k.run();
+    await done;
+    assert.equal(k.results().length, 1);
+    assert.equal(k.writes.length, pressed === false ? 2 : 1);
+    assert.equal(k.results()[0].ok, true);
+    if (pressed === false) {
+      assert.notEqual(k.writes[0].trace, k.writes[1].trace);
+      assert.equal(k.writes[1].retryTurn.key, retryTurn.key);
+      assert.equal(k.writes[1].target, k.input.project);
+      assert.equal(k.writes[1].until, k.writes[0].until);
+    }
+  }
+});
+
+test("opening 754: a closed tab ends a hung dispatch immediately without declaring it unsent", async () => {
+  const k = open754({
+    parked: [pressBy(), 60000],
+    answer: ({ tab, listeners }) => {
+      listeners.removed(tab.id);
+      return never();
+    },
+  });
+  const done = k.run();
+  await done;
+  assert.equal(k.results().length, 1);
+  assert.equal(k.results()[0].reason, "tab-closed");
+  assert.notEqual(k.results()[0].pressed, false);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: hanging ownership reads cannot hold a proven opening or skip a deadline", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(1));
+      return { ok: true, promptId: P(2) };
+    },
+    stalledReads: ["heads", "asks", "strays"],
+  });
+  const done = k.run();
+  await done;
+  assert.equal(k.results().length, 1);
+  assert.equal(k.results()[0].ok, true);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: fast final text may arrive before the opening result", async () => {
+  const k = open754({
+    answer: ({ show, clock, listeners, tab }) => {
+      show(P(1));
+      clock.now += 1300;
+      listeners.message(
+        {
+          type: "turn",
+          phase: "complete",
+          conversation: P(1),
+          promptId: P(2),
+          messageId: M(1),
+          reply: "short",
+          webWritingAt: 500100,
+          webDoneAt: 500200,
+        },
+        { tab },
+      );
+      clock.now += 2500;
+      return { ok: true, promptId: P(2) };
+    },
+  });
+  await k.run();
+  assert.deepEqual(
+    k
+      .trace()
+      .filter((x) => x.phase.startsWith("web-"))
+      .map((x) => x.observedAt),
+    [500100, 500200, 501300],
+  );
+});
+
+test("opening 754: recheck a just drawn prompt without submitting when the page is still rendering", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(1));
+      return { ok: false, reason: "send-failed", pressed: true };
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  let read = 0;
+  k.chrome.tabs.sendMessage = async (id, msg) =>
+    msg.verify && ++read === 1 ? { ok: false } : original(id, msg);
+  await k.run();
+  assert.equal(k.results()[0].ok, true);
+  assert.equal(read, 2);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: do not wait for the deadline after Chrome loses a submit response", async () => {
+  const k = open754({
+    answer: ({ show }) => {
+      show(P(3));
+      throw new Error("closed response channel");
+    },
+  });
+  const original = k.chrome.tabs.sendMessage;
+  let checked = 0;
+  k.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "submitStatus") {
+      checked++;
+      assert.equal(m.trace, k.writes[0].trace);
+      return { ok: true, promptId: P(1) };
+    }
+    return original(id, m);
+  };
+  await k.run();
+  assert.equal(checked, 1);
+  assert.equal(k.results()[0].ok, true);
+  assert.equal(k.writes.length, 1);
+});
+
+test("opening 754: a cached click never proves a partial or different prompt", async () => {
+  for (const promptId of [undefined, P(2)]) {
+    const k = open754({
+      answer: ({ show }) => {
+        show(P(3));
+        throw Error("response lost");
+      },
+    });
+    k.input.text += "x".repeat(285);
+    const send = k.chrome.tabs.sendMessage;
+    let checked = 0;
+    k.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op === "submitStatus") return { ok: true, promptId };
+      if (m.verify) {
+        checked++;
+        return promptId ? { ok: true, promptId: P(1) } : { ok: false };
+      }
+      return send(id, m);
+    };
+    await bounded(k.run());
+    assert.equal(k.results()[0].ok, false);
+    assert.notEqual(k.results()[0].pressed, false);
+    assert.ok(checked > 0);
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: a lost continuation receipt requires current full proof even with cached success", async () => {
+  const text = "【驿窗送审 r1】\n" + "z".repeat(285);
+  for (const id of [null, P(1), P(2)]) {
+    let trace,
+      proof,
+      writes = 0;
+    const sent = await bounded(
+      sending([], {
+        text,
+        rig(chrome) {
+          const send = chrome.tabs.sendMessage;
+          chrome.tabs.sendMessage = async (tab, m) => {
+            if (m.text && m.op === "submit") {
+              writes++;
+              trace = m.trace;
+              throw Error("lost");
+            }
+            if (m.op === "submitStatus") return { ok: true, promptId: P(1) };
+            if (m.verify) {
+              proof = m;
+              return id ? { ok: true, promptId: id } : { ok: false };
+            }
+            return send(tab, m);
+          };
+        },
+      }),
+    );
+    assert.equal(sent.ok, id === P(1));
+    assert.equal(proof?.verify, text);
+    assert.equal(proof?.cancelTrace, trace);
+    assert.notEqual(sent.pressed, false);
+    assert.equal(writes, 1);
+  }
+});
+
+test("opening 754: fifth proof after 90 seconds still reaches the waiting host", async () => {
+  const k = open754({
+    parked: [60000],
+    answer: ({ clock, show }) => {
+      clock.now += 24800;
+      setImmediate(() => {
+        clock.now += 59400;
+        show(P(3));
+      });
+      return { ok: false, reason: "send-failed", pressed: true };
+    },
+  });
+  const host = readFileSync(
+    new URL(
+      "../../../crates/platform/src/clients/chatgpt/mod.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const limit =
+    Number(
+      host.match(
+        /pub const OPEN_TIME: Duration = Duration::from_secs\((\d+)\);/,
+      )[1],
+    ) * 1000;
+  const send = k.chrome.tabs.sendMessage;
+  let readings = 0;
+  k.chrome.tabs.sendMessage = async (id, m) => {
+    if (m.op === "opened") {
+      k.clock.now += ++readings === 5 ? 1200 : 1400;
+      if (readings < 5) return { conversation: P(3), ours: false };
+    }
+    return send(id, m);
+  };
+  await bounded(k.run());
+  assert.deepEqual(
+    k.results().map((m) => m.ok),
+    [true],
+  );
+  assert.equal(k.writes.length, 1);
+  assert.equal(k.proofs.length, 1);
+  assert.equal(k.proofs[0].cancelTrace, k.writes[0].trace);
+  assert.equal(k.clock.now - 500000, 91000);
+  assert.ok(k.clock.now - 500000 < limit);
+});
+
+test("opening 754: record a second actual click separately, require same request for visible copies", async () => {
+  for (const copies of [1, 2, null]) {
+    const k = open754({
+      answer: ({ listeners, msg, tab, show }) => {
+        const clicked = () =>
+          listeners.message(
+            { type: "sendStage", trace: msg.trace, stage: "clicked" },
+            { tab },
+          );
+        clicked();
+        if (copies === 2) clicked();
+        show(P(1));
+        return { ok: true, promptId: P(2) };
+      },
+    });
+    await k.run();
+    k.clock.now += 2000;
+    k.listeners.message(
+      {
+        type: "turn",
+        phase: "complete",
+        conversation: P(1),
+        promptId: P(2),
+        messageId: M(2),
+        reply: "reply",
+        webWritingAt: 500100,
+        webDoneAt: 500200,
+        prompt: copies ? k.input.text : "【驿窗送审 other】",
+        webCopies: copies ?? 1,
+      },
+      { tab: { id: 99 } },
+    );
+    const stages = k.trace().map((m) => m.phase);
+    assert.equal(stages.filter((s) => s === "clicked").length, 1);
+    assert.equal(stages.includes("extra-click"), copies === 2);
+    assert.equal(stages.includes("web-single"), copies === 1);
+    assert.equal(stages.includes("web-duplicate"), copies === 2);
+    assert.deepEqual(
+      k.results().map((r) => r.ok),
+      [true],
+      "diagnostics grant or revoke no receipts",
+    );
+  }
+});
+
+test("opening 754: cut text before binding is never delivered and matching recovery waits for opened", async () => {
+  for (const mode of ["same", "other", "unreadable", "complete"]) {
+    const seen = Promise.withResolvers();
+    let reads = 0,
+      later;
+    const k = open754({
+      answer: ({ show, tab, listeners }) => {
+        show(P(1));
+        const emit = (fields) =>
+          listeners.message(
+            {
+              type: "turn",
+              conversation: P(1),
+              phase: "complete",
+              promptId: P(2),
+              messageId: M(2),
+              prompt: k.input.text,
+              reply: "partial",
+              ...fields,
+            },
+            { tab },
+          );
+        emit({ phase: "start", reply: undefined });
+        emit({
+          cut: true,
+          ...(mode === "other" && { promptId: P(3) }),
+          ...(mode === "unreadable" && { prompt: null }),
+        });
+        later = () => emit({ reply: "complete" });
+        if (mode === "complete") later();
+        return { ok: true, promptId: P(2) };
+      },
+    });
+    const send = k.chrome.tabs.sendMessage;
+    k.chrome.tabs.sendMessage = async (id, m) => {
+      if (m.op === "reread") {
+        reads++;
+        seen.resolve(k.results().length);
+        return {
+          ok: true,
+          loaded: true,
+          told: false,
+          streaming: true,
+          promptId: P(2),
+        };
+      }
+      return send(id, m);
+    };
+    await k.run();
+    const completed = () =>
+      k.posted
+        .filter((m) => m.type === "turn" && m.phase === "complete")
+        .map((m) => m.reply);
+    assert.deepEqual(
+      completed(),
+      mode === "complete" ? ["complete"] : [],
+      mode,
+    );
+    assert.equal(k.results()[0].ok, true);
+    if (mode === "same" || mode === "unreadable")
+      assert.equal(await bounded(seen.promise), 1);
+    if (mode !== "complete") later();
+    assert.deepEqual(completed(), ["complete"]);
+    assert.equal(reads, mode === "same" || mode === "unreadable" ? 1 : 0);
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: an unbound relay cut never becomes a formal reply on another tab", async () => {
+  const k = open754();
+  await k.listeners.port({ type: "watch", conversations: [] });
+  for (const prompt of [null, k.input.text]) {
+    k.listeners.message(
+      {
+        type: "turn",
+        conversation: P(1),
+        promptId: P(2),
+        messageId: M(1),
+        phase: "complete",
+        cut: true,
+        prompt,
+        reply: "partial",
+      },
+      { tab: { id: 11 } },
+    );
+  }
+  assert.equal(k.posted.filter((m) => m.type === "turn").length, 0);
+  assert.equal(k.writes.length, 0);
+});
+
+test("opening 754: the deadline retains only draft risk, never a late success or retry", async () => {
+  for (const delta of [-1, 0, 1]) {
+    const k = open754({
+      answer: ({ clock, msg }) => {
+        clock.now = msg.until + delta;
+        return {
+          ok: false,
+          pressed: false,
+          left: true,
+          reason: "other-conversation",
+          retryTurn: { key: "no" },
+        };
+      },
+    });
+    await k.run();
+    const [r] = k.results();
+    assert.equal(r.left, true);
+    assert.equal(r.ok, false);
+    if (delta >= 0) {
+      assert.equal(r.reason, "timeout");
+      assert.equal(r.pressed, undefined);
+      assert.equal(r.retryTurn, undefined);
+    }
+    assert.equal(k.writes.length, 1);
+  }
+});
+
+test("opening 754: a writer can leave a draft even when the response never arrives", async () => {
+  const k = open754({
+    answer: ({ clock, msg, listeners, tab }) => {
+      listeners.message(
+        { type: "sendStage", trace: msg.trace, stage: "writing" },
+        { tab },
+      );
+      clock.now = msg.until;
+      return never();
+    },
+  });
+  await k.run();
+  const [r] = k.results();
+  assert.equal(r.ok, false);
+  assert.equal(r.left, true);
+  assert.notEqual(r.pressed, false);
+  assert.equal(k.writes.length, 1);
 });

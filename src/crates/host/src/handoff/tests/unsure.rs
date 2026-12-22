@@ -431,3 +431,71 @@ fn the_latest_format_owns_the_answer_instead_of_the_older_ask() {
             .contains("```rust"));
     }
 }
+
+// The channel notifies the listener as well as waking the waiter. A receipt
+// may be processed between recv_timeout expiring and the waiter taking the lock.
+#[test]
+fn relay_recovery_sent_beats_a_timeout_for_the_same_request() {
+    receipt_before_waiter(false);
+}
+
+#[test]
+fn relay_recovery_a_long_send_is_confirmed_by_request_and_key() {
+    receipt_before_waiter(true);
+}
+
+fn receipt_before_waiter(long: bool) {
+    let (_temp, desk) = desk();
+    let desk = std::rc::Rc::new(desk);
+    let mut lines = Fake::default();
+    let Started::Opening { handoff, .. } = ruled(&desk, &lines, "s1", "L2", None, 1).unwrap()
+    else {
+        panic!()
+    };
+    desk.observe(&turn("complete", FIX), 3);
+    desk.drive(&lines, 4);
+    let listener = desk.clone();
+    let id = handoff.id;
+    lines.send_fails.set(true);
+    lines.on_send = Some(Box::new(move || {
+        let request = listener
+            .lock()
+            .get(&id)
+            .unwrap()
+            .gate
+            .pending
+            .as_ref()
+            .unwrap()
+            .request
+            .clone();
+        assert!(listener.observe(
+            &json!({"type":"sent","requestId":request,"ok":true,"promptId":"p2"}),
+            6
+        ));
+    }));
+    let result = if long {
+        engineering(
+            &desk,
+            &lines,
+            "s1",
+            "/w",
+            &format!("{PR}\nhead_sha {HEAD}\n{}", "长".repeat(800)),
+            5,
+        )
+    } else {
+        ruled(&desk, &lines, "s1", "L2", None, 5)
+    };
+    assert_eq!(lines.requests.borrow().len(), 1);
+    let Ok(Started::Sent {
+        handoff,
+        repeated: false,
+    }) = result
+    else {
+        panic!("the listener confirmed this send, but the waiting sender reported failure")
+    };
+    assert!(handoff.auto && handoff.halt.is_none() && handoff.gate.pending.is_none());
+    assert_eq!(
+        handoff.last_asked().unwrap().asked_id.as_deref(),
+        Some("p2")
+    );
+}

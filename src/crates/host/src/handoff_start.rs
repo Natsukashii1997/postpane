@@ -45,7 +45,8 @@ impl HandoffStarts for HandoffStarter {
             .name("agenthud-handoff-start".into())
             .spawn(move || {
                 let words = match messages.start_handoff(&card) {
-                    Ok(session) => started(&card, &session),
+                    Ok(crate::messages::handoff::Started::Yes(session)) => started(&card, &session),
+                    Ok(crate::messages::handoff::Started::Unsure(reason)) => unsure(&card, &reason),
                     Err(reason) => {
                         agent_hud_runtime::note!(
                             "Handoff card {:?} of session {}: start failed: {reason}",
@@ -90,6 +91,17 @@ pub(crate) fn failed(card: &HandoffStart, reason: &str) -> String {
     )
 }
 
+/// What the card's session is told when its session may have started
+/// without confirming: not started twice, looked for first.
+pub(crate) fn unsure(card: &HandoffStart, reason: &str) -> String {
+    format!(
+        "【驿窗】常浩在驿窗侧栏点了交接卡「{title}」的「开始」，驿窗在后台开新会话时没能确认开没开成：{reason}。\
+         新会话可能已经在后台跑：不要再调用 start_session，这张卡也先别撤；请用一句话告诉常浩结果没能确认、先别重开，\
+         后台会话第一轮停下后才会出现在 Claude 桌面应用里，过一阵还找不到再在 Claude 里点这张卡开始，不要再开第二次。",
+        title = card.title
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +127,15 @@ mod tests {
         assert!(told.contains("没能在后台开出新会话：Claude Code refused"));
         assert!(told.contains("这张卡还留着"));
         assert!(!told.contains("dismiss_task"));
+    }
+
+    #[test]
+    fn a_card_that_may_have_started_is_not_told_to_start_again() {
+        let told = unsure(&card(), "The start's outcome could not be saved");
+        assert!(!told.contains("没能在后台开出新会话"), "{told}");
+        assert!(told.contains("不要再开"), "{told}");
+        // It may still be running in the background (#721 review round 3).
+        assert!(told.contains("先别重开"), "{told}");
+        assert!(told.contains("could not be saved"), "{told}");
     }
 }

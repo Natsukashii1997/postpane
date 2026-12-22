@@ -29,6 +29,9 @@ fn a_session_is_told_once_when_its_review_could_not_open() {
         .1
         .contains("驿窗接力「修登录」出错：驿窗没能确认 ChatGPT 审核会话已打开（timeout）"));
     assert!(told[0].1.contains("重试") && told[0].1.contains("先不要再调用 relay_to_chatgpt"));
+    // #754: no acknowledgement is not proof that the words never left.
+    assert!(!told[0].1.contains("送审目前没发出去"));
+    assert!(told[0].1.contains("先用 relay_list") && told[0].1.contains("确认未发"));
     assert!(last_step_text(&desk, 3).ends_with(&format!("；{}", told_back())));
     assert!(!desk.tell(&failing, 4), "told once");
     assert_eq!(sent_as(&failing, "reply").len(), 1);
@@ -348,4 +351,66 @@ fn trouble_that_cannot_reach_the_session_says_how_it_went() {
         last_step_text(&desk, late).ends_with("已发到 Codex 会话")
             || last_step_text(&desk, late).ends_with("sent to the Codex session")
     );
+}
+
+#[test]
+fn missing_view_734_busy_codex_only_gets_a_still_current_timeout() {
+    for action in ["end", "answer", "resume", "still waiting"] {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        let h = codex_opened(&desk, &lines, None);
+        assert!(desk.lock().asked_as(&h.id, Some("p1")));
+        let late = 2 + book::REPLY_WAIT_MS + 1;
+        let busy = json!({"sessions":[{"source":"codex","id":"t1","state":"running"}]});
+        let idle = json!({"sessions":[{"source":"codex","id":"t1","state":"idle"},{"source":"codex","id":"other","state":"running"}]});
+        assert!(desk.tell_ready(&lines, late, &busy));
+        assert!(
+            sent_as(&lines, "codex").is_empty(),
+            "must not leave an irreversible queue entry"
+        );
+        let waiting =
+            json!({"sessions":[{"source":"codex","id":"t1","state":"waitingForApproval"}]});
+        assert!(!desk.tell_ready(&lines, late + 1, &waiting));
+        let quiet = json!({"sessions":[{"source":"codex","id":"t1","state":"idle","liveFacts":{"turnStartedAt":"2026-01-01T12:00:00Z","endedAt":null}}]});
+        assert!(!desk.tell_ready(&lines, late + 2, &quiet));
+        assert!(sent_as(&lines, "codex").is_empty());
+        match action {
+            "end" => assert!(desk.lock().end(&h.id, late + 3)),
+            "answer" => assert!(desk.lock().replied("c-new", "done", Some("m1"), late + 3)),
+            "resume" => {
+                desk.act(&lines, &h.id, "resume", late + 3).unwrap();
+            }
+            _ => {}
+        }
+        let expected = action == "still waiting";
+        assert_eq!(desk.tell_ready(&lines, late + 4, &idle), expected);
+        assert!(!desk.tell_ready(&lines, late + 5, &idle));
+        let sent = sent_as(&lines, "codex");
+        assert_eq!(sent.len(), usize::from(expected));
+        if expected {
+            assert!(sent[0].1.contains("relay_list") && sent[0].1.contains(&h.id));
+            assert!(
+                !sent[0].1.contains("请向常浩说明还在等") && !sent[0].1.contains("30 分钟没回信")
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_view_734_undrawn_waits_across_restart_and_drops_a_resolved_notice() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    let h = codex_opened(&desk, &lines, None);
+    let result = json!({"type":"reread","conversation":"c-new","outcome":"undrawn"});
+    desk.observe(&result, 5);
+    assert!(desk.observe(&result, 6));
+    let busy = json!({"sessions":[{"id":"t1","source":"codex","state":"running"}]});
+    desk.tell_ready(&lines, 7, &busy);
+    assert!(sent_as(&lines, "codex").is_empty());
+    let fresh = Desk::new(Some(temp.path().join("data")));
+    assert!(fresh.lock().get(&h.id).unwrap().untold(0).is_some());
+    fresh.tell_ready(&lines, 8, &busy);
+    assert!(fresh.lock().end(&h.id, 9));
+    fresh.tell_ready(&lines, 10, &json!({"sessions":[]}));
+    assert!(sent_as(&lines, "codex").is_empty());
 }

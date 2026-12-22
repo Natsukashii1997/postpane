@@ -71,6 +71,8 @@ pub const REPLY_MOST_MS: i64 = 2 * 60 * 60 * 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waited {
     Silent,
+    /// The question is acknowledged, the page has not yielded a verified answer.
+    Unverified,
     /// 一直没读到回信，原因看得出：标签页关了、不应答、插件没连上（#544）。
     Unread(Seen),
     Quiet,
@@ -105,10 +107,7 @@ impl Handoff {
             return Some(Waited::TooLong);
         }
         match self.writing_at() {
-            None => {
-                let unread = read.unread().filter(|_| read.epoch == self.phase_at);
-                Some(unread.map_or(Waited::Silent, Waited::Unread))
-            }
+            None => Some(self.no_writing()),
             Some(at) if now - at <= WRITING_FRESH_MS => None,
             Some(_) => Some(read.unread().map_or(Waited::Quiet, Waited::Unread)),
         }
@@ -117,16 +116,11 @@ impl Handoff {
     pub fn waited_out(&self, now: i64, no_answer: &str) -> Option<String> {
         Some(match self.wait_over(now)? {
             Waited::Silent => no_answer.to_owned(),
-            Waited::Unread(seen) => l10n::text(
-                &format!("{}，自动往返停下，交还常浩", Waited::Unread(seen).why()),
-                match seen {
-                    Seen::Closed => "The ChatGPT tab of this conversation was closed; left to you",
-                    Seen::Disconnected => "The Chrome extension is not connected; left to you",
-                    Seen::Stale => "The ChatGPT tab lost its connection midway and could not be loaded again; left to you",
-                    Seen::Unready => "PostPane cannot read this answer in the ChatGPT tab (not open yet, or no answer there and none being written); left to you",
-                    _ => "The ChatGPT tab does not answer (signed out or an error page?); left to you",
-                },
+            Waited::Unverified => l10n::text(
+                &format!("{}，自动往返停下，交还常浩", Waited::Unverified.why()),
+                "PostPane could not verify an answer on the ChatGPT page within 30 minutes; left to you",
             ),
+            Waited::Unread(seen) => waited::unread_out(seen),
             Waited::Quiet => l10n::text(
                 &format!("{}，自动往返停下，交还常浩", Waited::Quiet.why()),
                 "ChatGPT stopped writing midway (not writing for 5 minutes); left to you",
@@ -162,6 +156,7 @@ impl Waited {
             Waited::Unread(Seen::Stale) => waited::STALE.to_owned(),
             Waited::Unread(Seen::Unready) => waited::UNREADY.to_owned(),
             Waited::Failed => waited::FAILED.to_owned(),
+            Waited::Unverified => waited::unverified(),
             Waited::Silent => format!("ChatGPT {} 分钟没回信", REPLY_WAIT_MS / 60_000),
             Waited::Unread(Seen::Closed) => {
                 "ChatGPT 那个会话的标签页已经关了，驿窗读不到回信".to_owned()
@@ -205,7 +200,8 @@ impl Book {
         if read.stopped || read.failed {
             return (false, false);
         }
-        let wait = AGAIN_MS << read.attempts.min(MISSES_MOST);
+        let backoff = AGAIN_MS << read.attempts.min(MISSES_MOST);
+        let wait = h.read_interval(read.attempts, backoff);
         if read.at != 0 && now - read.at < wait {
             return (false, false);
         }

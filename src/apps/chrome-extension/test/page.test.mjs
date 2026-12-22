@@ -426,6 +426,14 @@ const composer = async ({
         if (text.length <= limit && window.pastes.length <= attachFrom) {
           let kept = text.slice(0, Math.ceil(text.length * keep));
           if (alter) kept = "某" + kept.slice(1);
+          // Chromium's insertText takes seconds here, and up to minutes on a
+          // hosted Mac, over thousands of newlines: they go in as they are.
+          const blank = /^\n{1000,}/.exec(kept)?.[0];
+          if (blank) {
+            box.append(blank);
+            document.getSelection().collapse(box, box.childNodes.length);
+            kept = kept.slice(blank.length);
+          }
           document.execCommand("insertText", false, kept);
         } else attach();
       });
@@ -738,8 +746,8 @@ test("moved to another conversation before send is pressed, it is not pressed", 
     pressed: false,
   });
   assert.equal(await boxOf(drafted), "另一个会话的草稿");
-  // Out of time and moved at once: told as out of time, and the piece that
-  // went in is taken out of the other conversation's box all the same.
+  // Out of time and moved at once: even taking back the first piece would
+  // be a write after the agreed cutoff (#754). Keep it and report it.
   const both = await composer();
   const lateToo = await both.evaluate((text) => {
     const until = Date.now() + 20000;
@@ -751,8 +759,18 @@ test("moved to another conversation before send is pressed, it is not pressed", 
     document.addEventListener("paste", moved, { once: true });
     return PostPanePage.submit(document, text, until, () => shows);
   }, text);
-  assert.deepEqual(lateToo, { ok: false, reason: "timeout", pressed: false });
-  assert.equal(await boxOf(both), "");
+  assert.deepEqual(lateToo, {
+    ok: false,
+    reason: "timeout",
+    pressed: false,
+    left: true,
+  });
+  assert.equal(await both.evaluate(() => window.pastes.length), 1);
+  assert.equal(
+    (await boxOf(both)).replace(/\s/g, ""),
+    (await both.evaluate(() => window.pastes[0])).replace(/\s/g, ""),
+  );
+  assert.equal(await both.evaluate(() => window.sent), undefined);
   await fresh.close();
   await never.close();
   await last.close();
@@ -1222,6 +1240,62 @@ test("a throttled composer wait expires by wall time", async () => {
   }
 });
 
+// #756：网页停在 Codex 模式时，输入框不在 form 里（2026-12-21 实测）。
+// 不打字、不点发送，回单独的原因；真没有输入框、或只有正在编辑的消息和
+// 「写作」块时，仍是 no-composer。
+for (const [name, main, reason] of [
+  [
+    "the Codex composer, in no form",
+    '<div><div class="ProseMirror" contenteditable="true" role="textbox"></div><button type="button" aria-label="发送">↑</button></div>',
+    "codex-mode",
+  ],
+  [
+    "a message being edited",
+    '<div data-chatgpt-search-unit-key="b:2:user"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+  [
+    "a message being edited, known by its author only",
+    '<div data-message-author-role="user"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+  [
+    "a writing block",
+    '<div data-testid="chatgpt-writing-block"><div class="ProseMirror" contenteditable="true"></div></div>',
+    "no-composer",
+  ],
+]) {
+  test(`#756 no composer in a form, but ${name}: ${reason}`, async () => {
+    const fresh = await browser.newPage();
+    try {
+      await fresh.setContent(`<main>${main}</main>`);
+      await fresh.addScriptTag({ path: script });
+      const result = await fresh.evaluate(async () => {
+        const nativeTimer = window.setTimeout.bind(window);
+        let now = 0;
+        window.clicks = 0;
+        document.addEventListener("click", () => window.clicks++);
+        Date.now = () => now;
+        window.setTimeout = (callback, ms) =>
+          nativeTimer(() => {
+            now += Math.max(1000, ms);
+            callback();
+          }, 0);
+        const answer = await PostPanePage.submit(document, "送审正文");
+        const box = document.querySelector(".ProseMirror");
+        return { answer, words: box.textContent, clicks: window.clicks };
+      });
+      assert.deepEqual(result, {
+        answer: { ok: false, reason, pressed: false },
+        words: "",
+        clicks: 0,
+      });
+    } finally {
+      await fresh.close();
+    }
+  });
+}
+
 // #433：条件通过 DOM 变化唤醒，不等后台标签页被限流的计时器。
 test("DOM changes wake composer waits while timers are parked", async () => {
   const fresh = await browser.newPage();
@@ -1559,4 +1633,111 @@ test("a writing widget whose block cannot be told is not read as the answer", as
     ),
   );
   await two.close();
+});
+
+test("recovery 734: a restored same-length opening after typed fallback is never sent", async () => {
+  const fresh = await composer({ secure: true, keep: 0 });
+  try {
+    await fresh.evaluate(() => {
+      const box = document.querySelector(".ProseMirror");
+      const edit = document.execCommand.bind(document);
+      document.execCommand = (op, ...args) => {
+        const ok = edit(op, ...args);
+        if (op === "insertText" && args[1] === "check B")
+          box.textContent = "check A";
+        return ok;
+      };
+    });
+    const result = await open(
+      fresh,
+      "check B",
+      await printsOf(fresh, ["check A"]),
+    );
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    assert.equal(result.pressed, false);
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("recovery 734: an attachment arriving with the paste prevents the click", async () => {
+  const fresh = await composer({ secure: true });
+  try {
+    await fresh.evaluate(() =>
+      document.addEventListener(
+        "paste",
+        () =>
+          document
+            .querySelector("form")
+            .insertAdjacentHTML(
+              "afterbegin",
+              "<div data-composer-attachments><div></div></div>",
+            ),
+        { once: true },
+      ),
+    );
+    const result = await open(fresh, "check B", []);
+    assert.equal(await fresh.evaluate(() => window.sent), undefined);
+    assert.equal(result.pressed, false);
+    assert.equal(
+      await fresh.locator("[data-composer-attachments] > *").count(),
+      1,
+    );
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("recovery 734: another draft restoring as the old one clears is not pasted into", async () => {
+  const fresh = await composer({ secure: true, draft: "check A" });
+  try {
+    await fresh.evaluate(() => {
+      const edit = document.execCommand.bind(document);
+      document.execCommand = (op, ...args) => {
+        const ok = edit(op, ...args);
+        if (op === "delete") {
+          document.querySelector(".ProseMirror").textContent = "my words";
+          document.getElementById("slot").disabled = true;
+        }
+        return ok;
+      };
+    });
+    const result = await open(
+      fresh,
+      "check B",
+      await printsOf(fresh, ["check A"]),
+    );
+    assert.equal(result.pressed, false);
+    assert.equal(await fresh.locator(".ProseMirror").textContent(), "my words");
+    assert.deepEqual(await fresh.evaluate(() => window.pastes), []);
+  } finally {
+    await fresh.close();
+  }
+});
+
+// Time can run out in the last DOM and full-text comparisons, too.
+test("send 754: the final send-button check cannot extend the deadline", async () => {
+  const fresh = await composer();
+  const result = await fresh.evaluate(async () => {
+    const button = document.getElementById("slot");
+    const get = button.getAttribute.bind(button);
+    const now = Date.now;
+    const until = now() + 20000;
+    let checks = 0;
+    button.getAttribute = (name) => {
+      if (name === "aria-disabled" && !button.disabled && ++checks === 2)
+        Date.now = () => now() + 20000;
+      return get(name);
+    };
+    const reply = await PostPanePage.submit(document, "pending", until);
+    return { reply, sent: window.sent, checks };
+  });
+  assert.ok(result.checks >= 2);
+  assert.equal(result.sent, undefined);
+  assert.deepEqual(result.reply, {
+    ok: false,
+    reason: "timeout",
+    pressed: false,
+  });
+  await fresh.close();
 });

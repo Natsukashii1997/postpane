@@ -76,18 +76,25 @@ fn the_extension_opens_a_conversation_and_reports_its_reply() {
     );
     assert_eq!(load_watched(&data)[0].id, "68a1");
 
-    // A refused send says why.
-    let sender = channel.clone();
-    let sending = std::thread::spawn(move || sender.send("68a1", "再写短一点"));
-    let send = next(&mut extension);
-    assert_eq!(send["conversation"], "68a1");
-    write_frame(
-        &mut extension,
-        &json!({"type":"sent","requestId":send["requestId"],"ok":false,"reason":"busy"}),
-        OUTBOUND_LIMIT,
-    )
-    .unwrap();
-    assert_eq!(sending.join().unwrap().unwrap_err(), refused("busy"));
+    // A busy page may recommend waiting to retry only when it did not
+    // click. An old extension that omits the flag requires inspection.
+    for (pressed, expected) in [
+        (None, "send-failed"),
+        (Some(true), "send-failed"),
+        (Some(false), "busy"),
+    ] {
+        let sender = channel.clone();
+        let sending = std::thread::spawn(move || sender.send("68a1", "再写短一点"));
+        let send = next(&mut extension);
+        assert_eq!(send["conversation"], "68a1");
+        let mut receipt =
+            json!({"type":"sent","requestId":send["requestId"],"ok":false,"reason":"busy"});
+        if let Some(value) = pressed {
+            receipt["pressed"] = json!(value);
+        }
+        write_frame(&mut extension, &receipt, OUTBOUND_LIMIT).unwrap();
+        assert_eq!(sending.join().unwrap().unwrap_err(), refused(expected));
+    }
 
     // A finished turn is recorded as a completion in the hook inbox.
     write_frame(
@@ -325,6 +332,11 @@ fn a_send_that_did_not_go_says_whether_send_was_pressed() {
     drop(extension);
     let failed = sending.join().unwrap().unwrap_err();
     assert!(matches!(failed, SendFailed::Unsure(_)), "{failed:?}");
+    assert!(failed.text().contains("回执") || failed.text().contains("receipt"));
+    wait_for(|| {
+        std::fs::read_to_string(folder(&data).join("send-progress.jsonl"))
+            .is_ok_and(|s| s.contains("host-disconnected"))
+    });
 }
 
 /// #488: what a shadow read found is kept for this user alone.
@@ -359,6 +371,24 @@ fn a_shadow_file_others_may_read_is_not_written_to() {
     assert_eq!(std::fs::read_to_string(shadow::path(&data)).unwrap(), "");
 }
 
+/// #756：没有明说「没点过发送」时，不能照 Codex 模式的文案说没有发送。
+#[test]
+fn codex_mode_promises_unsent_only_when_the_page_says_so() {
+    for (reply, expected) in [
+        (
+            json!({"ok":false,"reason":"codex-mode","pressed":false}),
+            "codex-mode",
+        ),
+        (
+            json!({"ok":false,"reason":"codex-mode","pressed":true}),
+            "send-failed",
+        ),
+        (json!({"ok":false,"reason":"codex-mode"}), "send-failed"),
+    ] {
+        assert_eq!(String::from(Unasked::Refused(reply)), refused(expected));
+    }
+}
+
 /// #434：所有已知失败原因都有说明和下一步，未知原因也不透出裸码。
 #[test]
 fn failure_reasons_explain_the_next_action_without_raw_codes() {
@@ -372,6 +402,11 @@ fn failure_reasons_explain_the_next_action_without_raw_codes() {
             "no-composer",
             "没有找到 ChatGPT 输入框",
             "The ChatGPT composer was not found",
+        ),
+        (
+            "codex-mode",
+            "ChatGPT 网页停在 Codex 模式，这段话没有发送",
+            "The ChatGPT page is in Codex mode; these words were not sent",
         ),
         (
             "draft",

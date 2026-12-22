@@ -1,3 +1,6 @@
+#[path = "reply_tests.rs"]
+mod reply_tests;
+
 use super::journal::{self, digest, write_attempt, Attempt};
 use super::*;
 use serde_json::{json, Value};
@@ -816,6 +819,249 @@ mod native {
             json!({"type":"response","requestId":request["requestId"],"resultType":"success","handledByClientId":"owner","result":result}),
         );
     }
+    fn review_request() -> SendRequest {
+        SendRequest {
+            operation: Operation::Enqueue,
+            session_id: THREAD.into(),
+            ..request(Provider::Codex)
+        }
+    }
+    fn review_client(fixture: &Fixture) -> LocalClients {
+        LocalClients::new(
+            fixture.paths(),
+            vec![SessionTarget {
+                session_id: THREAD.into(),
+                ..target(Provider::Codex)
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn desktop_reply_748_never_writes_to_an_owner_without_a_turn_precondition() {
+        let fixture = Fixture::new();
+        let path = fixture.paths().codex_data.join("ipc/ipc.sock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        let listener = UnixListener::bind(&path).unwrap();
+        // An owner prepared to report that the original turn is active.
+        // A client-side snapshot cannot bind the later Desktop v1 write.
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let init = frame_read(&mut socket);
+            if init["done"] == true {
+                return;
+            }
+            desktop_response(&mut socket, &init, json!({"clientId":"fixture-client"}));
+            let owner = frame_read(&mut socket);
+            desktop_response(&mut socket, &owner, json!({}));
+            assert_eq!(frame_read(&mut socket)["params"]["following"], true);
+            frame_send(
+                &mut socket,
+                json!({"type":"broadcast","method":"thread-stream-state-changed","sourceClientId":"owner","version":11,"params":{"hostId":"local","conversationId":THREAD,"change":{"type":"snapshot","conversationState":{"turns":[{"turnId":"original","status":"inProgress"}]}}}}),
+            );
+            assert_eq!(frame_read(&mut socket)["params"]["following"], false);
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0, "unsafe Desktop mutation");
+        });
+        let receipt = review_client(&fixture)
+            .send_codex_reply(review_request(), "original")
+            .unwrap();
+        let mut done = UnixStream::connect(&path).ok();
+        if let Some(socket) = done.as_mut() {
+            frame_send(socket, json!({"done": true}));
+        }
+        worker.join().unwrap();
+        drop(done);
+        // No CLI or queue server is available here.
+        assert_eq!(receipt.state, DeliveryState::Failed);
+    }
+    fn review_daemon(listener: &UnixListener) -> tungstenite::WebSocket<UnixStream> {
+        review_daemon_init(listener, || {})
+    }
+
+    fn review_daemon_init(
+        listener: &UnixListener,
+        during_init: impl FnOnce(),
+    ) -> tungstenite::WebSocket<UnixStream> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        listener.set_nonblocking(true).unwrap();
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "no daemon connection");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("daemon accept failed: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut ws = tungstenite::accept(socket).unwrap();
+        let init = ws_read(&mut ws);
+        assert_eq!(init["method"], "initialize");
+        during_init();
+        ws_reply(&mut ws, &init, json!({}));
+        assert_eq!(ws_read(&mut ws)["method"], "initialized");
+        ws
+    }
+
+    #[test]
+    fn cli_reply_748_replaced_during_turn_lookup_does_not_write() {
+        changed_before_write(Some("original"));
+    }
+
+    #[test]
+    fn cli_reply_748_replaced_during_queue_connection_does_not_write() {
+        changed_before_write(None);
+    }
+
+    fn changed_before_write(origin: Option<&str>) {
+        use std::sync::atomic::AtomicBool;
+        let fixture = Fixture::new();
+        let path = fixture
+            .paths()
+            .codex_data
+            .join("app-server-control/app-server-control.sock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+        let listener = UnixListener::bind(path).unwrap();
+        let current = AtomicBool::new(true);
+        thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let mut ws = review_daemon_init(&listener, || {
+                    if origin.is_none() {
+                        current.store(false, Ordering::SeqCst);
+                    }
+                });
+                let tui = TcpListener::bind("127.0.0.1:0").unwrap();
+                if origin.is_some() {
+                    let loaded = ws_read(&mut ws);
+                    assert_eq!(loaded["method"], "thread/loaded/list");
+                    ws_reply(&mut ws, &loaded, json!({"data":[THREAD], "nextCursor":null}));
+                    let inventory = ws_read(&mut ws);
+                    assert_eq!(inventory["method"], "mcpServerStatus/list");
+                    let port = tui.local_addr().unwrap().port();
+                    current.store(false, Ordering::SeqCst);
+                    ws_reply(&mut ws, &inventory,
+                        json!({"data":[{"name":"codex_tui","httpOrigin":format!("http://127.0.0.1:{port}")}]}));
+                }
+                if let Ok(frame) = ws.read() {
+                    assert!(frame.is_close(), "wrote a superseded reply");
+                }
+            });
+            let receipt = review_client(&fixture)
+                .offer_current_codex_reply(
+                    review_request(),
+                    origin,
+                    || None,
+                    || current.load(Ordering::SeqCst),
+                )
+                .unwrap();
+            peer.join().unwrap();
+            assert_eq!(receipt.state, DeliveryState::Failed);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        });
+    }
+
+    #[test]
+    fn cli_reply_748_only_a_matching_turn_accepts_and_only_a_definite_miss_queues() {
+        for (outcome, expected) in [
+            ("accepted", DeliveryState::Steered),
+            ("unloaded", DeliveryState::Queued),
+            ("refused", DeliveryState::Queued),
+            ("disconnect", DeliveryState::Uncertain),
+            ("changed", DeliveryState::Uncertain),
+            ("mixed", DeliveryState::Uncertain),
+            ("server-error", DeliveryState::Uncertain),
+        ] {
+            let fixture = Fixture::new();
+            let path = fixture
+                .paths()
+                .codex_data
+                .join("app-server-control/app-server-control.sock");
+            fs::create_dir_all(path.parent().unwrap()).unwrap(); // plain directory
+            let listener = UnixListener::bind(path).unwrap();
+            let worker = thread::spawn(move || {
+                let mut ws = review_daemon(&listener);
+                let loaded = ws_read(&mut ws);
+                assert_eq!(loaded["method"], "thread/loaded/list");
+                let threads = if outcome == "unloaded" {
+                    vec![]
+                } else {
+                    vec![THREAD]
+                };
+                ws_reply(&mut ws, &loaded, json!({"data":threads, "nextCursor":null}));
+                let message_id = format!("agent-hud:{REQUEST}");
+                if outcome != "unloaded" {
+                    let tui = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = tui.local_addr().unwrap().port();
+                    let inventory = ws_read(&mut ws);
+                    assert_eq!(inventory["method"], "mcpServerStatus/list");
+                    assert_eq!(inventory["params"]["threadId"], THREAD);
+                    ws_reply(
+                        &mut ws,
+                        &inventory,
+                        json!({"data":[{"name":"codex_tui","httpOrigin":format!("http://127.0.0.1:{port}")}]}),
+                    );
+                    let steer = ws_read(&mut ws);
+                    tui.set_nonblocking(true).unwrap();
+                    assert!(tui.accept().is_ok());
+                    assert_eq!(steer["method"], "turn/steer");
+                    assert_eq!(steer["params"]["threadId"], THREAD);
+                    assert_eq!(steer["params"]["expectedTurnId"], "original");
+                    assert_eq!(steer["params"]["clientUserMessageId"], message_id);
+                    assert_eq!(steer["params"]["input"][0]["text"], review_request().text);
+                    match outcome {
+                        "accepted" => ws_reply(&mut ws, &steer, json!({"turnId":"original"})),
+                        "changed" => ws_reply(&mut ws, &steer, json!({"turnId":"different"})),
+                        "disconnect" => (),
+                        "mixed" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"result":{"turnId":"original"},"error":null}).to_string().into()
+                        )).unwrap(),
+                        "server-error" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"error":{"code":-32603,"message":"internal error"}}).to_string().into()
+                        )).unwrap(),
+                        "refused" => ws.send(tungstenite::Message::Text(
+                            json!({"id":steer["id"],"error":{"code":-32602,"message":"turn no longer active"}}).to_string().into()
+                        )).unwrap(),
+                        _ => unreachable!(),
+                    }
+                }
+                drop(ws);
+                if expected == DeliveryState::Queued {
+                    let mut ws = review_daemon(&listener);
+                    let queued = ws_read(&mut ws);
+                    assert_eq!(queued["method"], "thread/queue/add");
+                    assert_eq!(queued["params"]["threadId"], THREAD);
+                    assert_eq!(queued["params"]["clientUserMessageId"], message_id);
+                    assert_eq!(queued["params"]["input"][0]["text"], review_request().text);
+                    ws_reply(&mut ws, &queued, json!({"queuedSubmission":{}}));
+                }
+                listener
+            });
+            let req = review_request();
+            let receipt = review_client(&fixture)
+                .send_codex_reply(req.clone(), "original")
+                .unwrap();
+            assert_eq!(receipt.state, expected, "{outcome}");
+            let listener = worker.join().unwrap();
+            assert_eq!(review_client(&fixture).send(req).unwrap().state, expected);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
     #[test]
     fn desktop_start_and_steer_preserve_owner_and_request_identity() {
         for active in [false, true] {
@@ -1306,4 +1552,116 @@ fn session_gates_go_once_no_one_holds_them_and_still_keep_one_session_in_order()
     drop((held, again));
     drop(service.gate(Provider::Codex, "one-more"));
     assert!(size(&service) <= 1, "{} gates kept", size(&service));
+}
+
+#[test]
+fn codex_reply_748_one_journal_identity_even_if_the_caller_disappears() {
+    struct Route {
+        fail: Option<Failure>,
+        calls: AtomicUsize,
+    }
+    impl CodexTransport for Route {
+        fn steer_reply(
+            &self,
+            data: &Path,
+            target: &SessionTarget,
+            req: &SendRequest,
+            timeout: Duration,
+        ) -> Result<Receipt> {
+            assert_eq!(req.operation, Operation::Steer);
+            self.deliver(data, target, req, timeout)
+        }
+
+        fn deliver(
+            &self,
+            _: &Path,
+            target: &SessionTarget,
+            req: &SendRequest,
+            _: Duration,
+        ) -> Result<Receipt> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.text, "fixture prompt only");
+            assert_eq!(req.request_id, REQUEST);
+            if n == 0 {
+                assert_eq!(req.operation, Operation::Steer);
+                assert_eq!(req.expected_turn_id.as_deref(), Some("turn-a"));
+                if let Some(err) = self.fail.clone() {
+                    return Err(err);
+                }
+            } else {
+                assert_eq!(n, 1);
+                assert_eq!(req.operation, Operation::Enqueue);
+                assert!(req.expected_turn_id.is_none());
+            }
+            let mut receipt = FakeCodex {
+                calls: Arc::new(AtomicUsize::default()),
+                uncertain: false,
+            }
+            .deliver(Path::new(""), target, req, Duration::ZERO)?;
+            receipt.state = if n == 0 {
+                DeliveryState::Steered
+            } else {
+                DeliveryState::Queued
+            };
+            receipt.turn_id = req.expected_turn_id.clone();
+            Ok(receipt)
+        }
+    }
+    for (error, expected, count) in [
+        (None, DeliveryState::Steered, 1),
+        (
+            Some(Failure::Rejected("no longer active".into())),
+            DeliveryState::Queued,
+            2,
+        ),
+        (
+            Some(Failure::Unavailable("no owner".into())),
+            DeliveryState::Queued,
+            2,
+        ),
+        (
+            Some(Failure::AcceptanceUncertain),
+            DeliveryState::Uncertain,
+            1,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut send = request(Provider::Codex);
+        send.operation = Operation::Enqueue;
+        send.session_id = THREAD.into();
+        let route = Arc::new(Route {
+            fail: error,
+            calls: AtomicUsize::default(),
+        });
+        let load = || {
+            LocalClients::with_transport(
+                fixture.paths(),
+                vec![SessionTarget {
+                    session_id: THREAD.into(),
+                    ..target(Provider::Codex)
+                }],
+                route.clone(),
+                Duration::from_secs(1),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            load()
+                .send_codex_reply(send.clone(), "turn-a")
+                .unwrap()
+                .state,
+            expected
+        );
+        assert_eq!(load().send(send.clone()).unwrap().state, expected);
+        assert_eq!(
+            load()
+                .send_codex_reply(send.clone(), "turn-b")
+                .unwrap()
+                .state,
+            expected
+        );
+        send.text.push('!');
+        assert_eq!(load().send(send).unwrap_err(), Failure::IdentityConflict);
+        assert_eq!(route.calls.load(Ordering::SeqCst), count);
+    }
 }

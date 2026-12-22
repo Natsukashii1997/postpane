@@ -426,7 +426,7 @@ impl ClaudeChannel {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let reason = value
+        let mut reason = value
             .get("refused")
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -445,6 +445,7 @@ impl ClaudeChannel {
             .and_then(Value::as_u64)
             .is_some_and(|at| at <= millis(now))
         {
+            reason = Some(crate::delivery::EXPIRED_BY_CLOCK.into());
             PromptState::Expired
         } else if self.cancel_path(session, id)?.exists() {
             PromptState::CancelRequested

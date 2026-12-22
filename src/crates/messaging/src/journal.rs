@@ -66,6 +66,11 @@ pub struct Message {
     /// that message's id, never its words.
     #[serde(default)]
     pub replied_by: Option<String>,
+    /// Never handed to any client: held for a session that could not be
+    /// reached, and expired or taken back before it went (#721). Such a
+    /// message has no receipt nor answer to look for, and holds no round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -86,6 +91,25 @@ impl Journal {
             .unwrap_or_default()
             .messages;
         Self { path, messages }
+    }
+    /// Replaces `message` and saves, saying whether the disk has it now; on
+    /// failure the journal is left as it was.
+    pub fn replace_saved(&mut self, message: Message) -> std::result::Result<(), String> {
+        let Some(index) = self.messages.iter().position(|row| row.id == message.id) else {
+            return Err("No such message".into());
+        };
+        let before = std::mem::replace(&mut self.messages[index], message);
+        let saved = delivery::atomic_json(
+            &self.path,
+            &File {
+                messages: self.messages.clone(),
+            },
+        );
+        if let Err(error) = saved {
+            self.messages[index] = before;
+            return Err(error.to_string());
+        }
+        Ok(())
     }
     pub fn save(&self) {
         let _ = delivery::atomic_json(
@@ -108,7 +132,8 @@ impl Journal {
     pub fn find(&self, id: &str) -> Option<&Message> {
         self.messages.iter().find(|message| message.id == id)
     }
-    /// What `session` was sent and did not refuse, newest first.
+    /// What `session` was handed and did not refuse, newest first: a
+    /// message still held, or taken back, never reached it (#721).
     pub fn received<'a>(
         &'a self,
         client: &'a str,
@@ -117,26 +142,62 @@ impl Journal {
         self.messages.iter().rev().filter(move |message| {
             message.to.client == client
                 && super::same_session(&message.to.session_id, session)
-                && message.state != "refused"
+                && !unsent(message)
+                // No evidence it was ever handed over (#721 review round 6).
+                && message.state != GOING_IN
+        })
+    }
+    /// What `session` may have been handed: messages Agent HUD stopped while
+    /// handing over, with no word from the plugin yet (#721 review round 7).
+    pub fn unproven<'a>(
+        &'a self,
+        client: &'a str,
+        session: &'a str,
+    ) -> impl Iterator<Item = &'a Message> + 'a {
+        self.messages.iter().rev().filter(move |message| {
+            message.to.client == client
+                && super::same_session(&message.to.session_id, session)
+                && message.state == GOING_IN
         })
     }
     /// Cross-AI review rounds in `chain` so far (#631): what `asker`, who
-    /// began it, handed a session of another AI and was not refused.
+    /// began it, handed a session of another AI and was not refused. A
+    /// message held or taken back is no round (#721).
     pub fn rounds(&self, chain: &str, asker: &str) -> u32 {
         let rounds = self.messages.iter().filter(|message| {
             message.chain == chain
-                && message.state != "refused"
+                && !unsent(message)
                 && message.to.client != message.from.client
                 && super::same_session(&message.from.session_id, asker)
         });
         rounds.count() as u32
     }
-    /// Messages not yet answered nor ended without one.
+    /// Messages not yet answered nor ended without one; a held one waits
+    /// for its session to come back (#721).
     pub fn pending(&self) -> bool {
         self.messages.iter().any(|message| {
-            !message.answered
-                && !matches!(message.state.as_str(), "refused" | "expired" | "uncertain")
+            message.state == "held"
+                || !message.answered
+                    && !message.held
+                    && !matches!(
+                        message.state.as_str(),
+                        "refused" | "expired" | "uncertain" | "withdrawn"
+                    )
         })
+    }
+    /// The highest pass `chain` has got to among messages that went (#721
+    /// review round 2): a held message that goes in later counts from it.
+    pub fn top_count(&self, chain: &str) -> u32 {
+        self.messages
+            .iter()
+            .filter(|message| message.chain == chain && !unsent(message))
+            .map(|message| message.count)
+            .max()
+            .unwrap_or(0)
+    }
+    /// Whether any message is still held for its session's return.
+    pub fn pending_held(&self) -> bool {
+        self.messages.iter().any(|message| message.state == "held")
     }
     /// The ids of replies: messages that went back to the sender of the
     /// message they answer (send_message with reply_to).
@@ -149,7 +210,8 @@ impl Journal {
                     .as_deref()
                     .and_then(|parent| self.find(parent))
                     .is_some_and(|parent| {
-                        super::same_session(&parent.from.session_id, &message.to.session_id)
+                        parent.from.client == message.to.client
+                            && super::same_session(&parent.from.session_id, &message.to.session_id)
                     })
             })
             .map(|message| message.id.clone())
@@ -165,4 +227,16 @@ impl Journal {
             .retain(|message| message.sent_at_ms >= now - KEPT_MS);
         self.messages.len() != before
     }
+}
+
+/// A held message whose words are being handed over: written down before
+/// they go. Found after a restart, its receipt tells whether its client was
+/// ever called (`Messaging::prove_going_in`); until it can be read, it reads
+/// uncertain, still counts as a round, and claims no answer nor pass.
+pub const GOING_IN: &str = "goingIn";
+
+/// A message that never went in: refused, held for a session that could not
+/// be reached, or taken back by a replacement (#721).
+pub fn unsent(message: &Message) -> bool {
+    message.held || matches!(message.state.as_str(), "refused" | "held" | "withdrawn")
 }

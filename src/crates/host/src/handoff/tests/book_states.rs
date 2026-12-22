@@ -455,3 +455,46 @@ fn t10_random_moves_keep_every_invariant() {
     }
     assert!(first.is_empty(), "{first:#?}");
 }
+
+fn round_returned() -> (Book, String) {
+    let (mut book, id) = open_one(10);
+    assert!(book.replied("c1", "第一封", Some("m1"), 12));
+    assert!(book.returned(&id, StepKind::Back, "回信", "p1", true, 13));
+    (book, id)
+}
+
+#[test]
+fn relay_recovery_past_receipt_does_not_unqueue_a_newer_letter() {
+    let (mut book, id) = round_returned();
+    assert!(book.asked(&id, None, "复审", 14));
+    assert!(book.replied("c1", "第二封", Some("m2"), 15));
+    assert!(book.returned(&id, StepKind::Back, "第二封", "p2", true, 16));
+    assert!(book.queued(&id, 16));
+    assert!(book.delivery(&id, "p1", Delivery::Started, 17));
+    let h = book.get(&id).unwrap();
+    assert_eq!((h.queued_at, h.phase_at), (Some(16), 16));
+    assert!(book.delivery(&id, "p2", Delivery::Taken, 18));
+    assert_eq!(book.get(&id).unwrap().queued_at, None);
+}
+
+#[test]
+fn relay_recovery_past_expiry_does_not_stop_a_fresh_review() {
+    let (mut book, id) = round_returned();
+    assert!(book.asked(&id, None, "复审", 14));
+    assert!(book.undelivered(&id, "p1", Delivery::Expired, "过期", 15));
+    let h = book.get(&id).unwrap();
+    assert!(h.auto && h.halt.is_none());
+    assert_eq!(h.phase, Phase::Delivered);
+}
+
+#[test]
+fn relay_recovery_late_poll_never_downgrades_a_started_turn() {
+    let (mut book, id) = round_returned();
+    assert!(book.delivery(&id, "p1", Delivery::Started, 14));
+    assert!(!book.delivery(&id, "p1", Delivery::Taken, 15));
+    assert!(!book.undelivered(&id, "p1", Delivery::Expired, "过期", 16));
+    assert_eq!(
+        book.get(&id).unwrap().steps.last().unwrap().delivery,
+        Some(Delivery::Started)
+    );
+}

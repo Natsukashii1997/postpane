@@ -1,0 +1,41 @@
+# 只有主干上的这份工作流有重新排队的权限，绝不运行 PR 代码或消费它的产物。
+name: ci-recovery
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: recover-ci-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: >-
+      github.repository == 'Natsukashii1997/postpane' &&
+      github.run_attempt == '1' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-capacity.mjs
+          sparse-checkout-cone-mode: false
+      - name: 核对原始记录，限一次换机
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          node --input-type=module <<'JS'
+          import { runRecovery } from './scripts/ci-capacity.mjs';
+          await runRecovery(Number(process.env.CI_RUN));
+          JS

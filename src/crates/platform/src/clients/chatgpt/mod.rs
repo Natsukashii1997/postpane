@@ -21,6 +21,7 @@ pub(crate) use commands::focus;
 pub mod files;
 mod manifest;
 mod presence;
+mod progress;
 mod self_check;
 mod sending;
 pub mod shadow;
@@ -52,8 +53,8 @@ mod host;
 pub const INBOUND_LIMIT: usize = 8 * 1024 * 1024;
 /// Chrome refuses a message to an extension above 1 MB.
 pub const OUTBOUND_LIMIT: usize = 1024 * 1024;
-/// How long a new conversation may take to open and send its first words.
-pub const OPEN_TIME: Duration = Duration::from_secs(90);
+/// First send, address, proof, bookkeeping and return (25 + 60 + 9 + 3.5 + 2.5s).
+pub const OPEN_TIME: Duration = Duration::from_secs(100);
 /// How long words may take to reach a conversation.
 pub const SEND_TIME: Duration = Duration::from_secs(30);
 
@@ -152,6 +153,9 @@ struct Connection {
 struct State {
     connection: Option<Connection>,
     presence: presence::Presence,
+    // Diagnostics only. A progress frame cannot resolve a pending request
+    // or an opening, including when it describes a click or recovery.
+    progress: progress::Progress,
     next: u64,
     hello: Value,
     last_seen: Option<i64>,
@@ -228,6 +232,7 @@ impl Shared {
         }
         state.last_seen = Some(now_ms());
         match message["type"].as_str() {
+            Some("sendProgress") => state.progress.stage(&message),
             Some("hello") => state.hello = version::hello(&message),
             Some("tabs") => state.tabs = message["conversations"].clone(),
             Some("turn") if message["phase"] == "start" => {
@@ -328,15 +333,10 @@ impl Shared {
                 state.pending.remove(&id);
                 return Err(Unasked::Unposted(not_connected()));
             }
+            state.progress.posted(&self.data, &id, &message);
         }
         let reply = receiver.recv_timeout(timeout);
-        self.lock().pending.remove(&id);
-        match reply {
-            Ok(reply) if reply["ok"] == true => Ok(reply),
-            Ok(reply) => Err(Unasked::Refused(reply)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(Unasked::Silent(refused("timeout"))),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Unasked::Silent(not_connected())),
-        }
+        self.lock().finished(&id, reply)
     }
     fn status(&self) -> Value {
         let state = self.lock();
