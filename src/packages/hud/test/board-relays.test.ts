@@ -99,6 +99,39 @@ test("在动的接力不算等你；发起会话正等审批的照样算（#654�
   assert.equal(boardWaitingTotal(line(both)), 2);
 });
 
+test("发起会话在等你、没有审批卡：接力在动时照样算，接力也要你管时合成一件（#654 审查 P2-01、P2-04）", () => {
+  const waiting = [
+    session({ place: "claude", id: "c-1", title: "导入", state: "waiting" }),
+  ];
+  const moving = answered({
+    sessions: waiting,
+    handoffs: answered().handoffs?.map((handoff) => ({
+      ...handoff,
+      auto: true,
+      phase: "working",
+    })),
+  });
+  assert.deepEqual(counts(line(moving)), { claude: 1 });
+  assert.equal(boardWaitingTotal(line(moving)), 1);
+  // The relay's own row says to look there: one thing, not two.
+  const both = answered({ sessions: waiting });
+  assert.deepEqual(counts(line(both)), { claude: 1, chatgpt: 1 });
+  assert.equal(boardWaitingTotal(line(both)), 1);
+});
+
+test("设置里关掉的那家不因为接力冒出来，这单仍算在另一家（#654 审查 P2-03）", () => {
+  const base = answered();
+  const off = (id: string) =>
+    answered({
+      providers: base.providers.map((provider) =>
+        provider.id === id ? { ...provider, enabled: false } : provider,
+      ),
+    });
+  assert.deepEqual(counts(line(off("chatgpt"))), { claude: 1 });
+  assert.equal(boardWaitingTotal(line(off("chatgpt"))), 1);
+  assert.deepEqual(counts(line(off("claude"), ["codex"])), { chatgpt: 1 });
+});
+
 test("布局只选了几家时，没选的那家的接力不算（#654）", () => {
   const places = line(answered(), ["claude", "codex"], ["codex"]);
   assert.deepEqual(places, []);

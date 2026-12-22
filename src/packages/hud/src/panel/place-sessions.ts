@@ -104,21 +104,26 @@ export interface PlaceWaiting {
 /** The board's 「等你」 line: each place with work waiting on you, not that
  * 「待核对」 nor in the backlog, and how much. Hermes waits on no one
  * (ADR-0001). With the `snapshot`, the relays that are the person's count
- * too, as on the peek and the card (#654, owner 2026-12-22), in place of the
- * sessions they stand for; a session asking for something counts itself.
- * A relay's place with no block and no session is listed last. `sources`:
- * the agents the layout picks, none for every. */
+ * too (#654, owner 2026-12-22), each in place of the session it stands for;
+ * a session with a request to answer counts itself beside its relay, and so
+ * does any session whose relay is under way. A relay's place with no block
+ * and no session is listed last, unless it is switched off. `sources`: the
+ * agents the layout picks, none for every. */
 export function boardWaiting(
   places: readonly BoardPlace[],
   now = Date.now(),
-  snapshot?: Pick<Snapshot, "sessions" | "handoffs">,
+  snapshot?: Pick<Snapshot, "providers" | "sessions" | "handoffs">,
   sources?: readonly string[],
 ): PlaceWaiting[] {
-  const handoffs = snapshot?.handoffs ?? [];
+  const off = new Set(
+    (snapshot?.providers ?? [])
+      .filter((provider) => !provider.detected || !provider.enabled)
+      .map((provider) => placeId(provider.id)),
+  );
   const picked = sources && new Set(sources.map(placeId));
   const listed = new Set(places.map((place) => placeId(place.source)));
   const unlisted = (snapshot ? PLACES : [])
-    .filter(([id, place]) => place.relay && !listed.has(id))
+    .filter(([id, place]) => place.relay && !listed.has(id) && !off.has(id))
     .map(([id]) => ({ key: `relays:${id}`, source: id, rows: [] }));
   return [...places, ...unlisted]
     .filter((place) => placeOf(place.source).kind !== "feishu")
@@ -127,19 +132,19 @@ export function boardWaiting(
         snapshot && (!picked || picked.has(placeId(place.source)))
           ? placeRelays(snapshot, place.source, now)
           : undefined;
-      const relays = (own?.waiting ?? []).map((entry) => entry.handoff.id);
+      const yours = (own?.waiting ?? []).map((entry) => entry.handoff);
       const sessions = place.rows.filter(
         (entry) =>
           entry.status === "waiting" &&
           !entry.stale &&
           !inBacklog(entry, now) &&
-          (entry.approval || !relayRow(entry.session, handoffs)),
+          (entry.approval || !relayRow(entry.session, yours)),
       );
       return {
         key: place.key,
         source: place.source,
-        count: sessions.length + relays.length,
-        relays,
+        count: sessions.length + yours.length,
+        relays: yours.map((handoff) => handoff.id),
       };
     })
     .filter((place) => place.count > 0);
