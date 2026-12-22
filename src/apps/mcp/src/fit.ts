@@ -1,93 +1,17 @@
-/** The most bytes of JSON one answer of a listing takes (#776). Claude Code
- * sets an MCP answer aside in a file above 25,000 tokens or 50,000 characters,
- * so an agent does not see it. Bytes follow tokens closer than characters do:
- * measured on 2026-12-22, a snapshot and a page of sessions of 43,000 to
- * 44,000 bytes each took about 22,000 tokens. This is about 18,000. */
-export const ROOM = 36_000;
+import { ROOM, isRow, pointer, rowsOf, size, type Row } from "./pages.ts";
 
-/** The most bytes a section of the snapshot takes in the overview that
- * no rule below shortens: one that grew past it is only pointed at. */
+/** The most bytes one section takes in the overview that no rule below
+ * shortens, and all of those together: past it the longest is only pointed at,
+ * so what runs and waits keeps its room. */
 const GREAT = 12_000;
+const READINGS = 24_000;
 
-type Row = Record<string, unknown>;
-const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "");
-const isRow = (value: unknown): value is Row =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const pick = (row: Row, keys: string[]): Row =>
   Object.fromEntries(
     keys
       .filter((key) => row[key] !== null && row[key] !== undefined)
       .map((key) => [key, row[key]]),
   );
-
-/** The first of `items` that fit in `room`, at least one, however long, so a
- * page always goes on. */
-function prefix(items: unknown[], room: number): unknown[] {
-  let left = room;
-  const end = items.findIndex((item) => (left -= size(item) + 1) < 0);
-  return end < 0 ? items : items.slice(0, Math.max(end, 1));
-}
-
-/** A page of `items` the app gave from `offset` on, cut to what fits, its
- * `nextOffset` then where it was cut. */
-export function page(answer: unknown, offset: number): unknown {
-  if (!isRow(answer) || !Array.isArray(answer.items)) return answer;
-  const { items, ...rest } = answer;
-  // The next offset may take more digits than the app's.
-  const kept = prefix(items, ROOM - size({ ...rest, items: [] }) - 20);
-  return kept.length === items.length
-    ? answer
-    : { ...answer, items: kept, nextOffset: offset + kept.length };
-}
-
-/** A page of sessions. What the list may be filtered by, every project and
- * day, is only counted: it took more than the sessions did on each page. */
-export function sessions(answer: unknown, offset: number): unknown {
-  if (!isRow(answer)) return answer;
-  const { projects, days, ...rest } = answer;
-  const listed = Object.fromEntries(
-    Object.entries({ projects, days })
-      .filter(([, all]) => Array.isArray(all) && all.length > 0)
-      .map(([list, all]) => [
-        list,
-        { total: rowsOf(all).length, more: `hud_sessions list="${list}"` },
-      ]),
-  );
-  return page(
-    Object.keys(listed).length > 0 ? { ...rest, listed } : answer,
-    offset,
-  );
-}
-
-/** The rows of a section: its own, or those it keeps as `items`. */
-const rowsOf = (value: unknown): unknown[] =>
-  Array.isArray(value)
-    ? value
-    : isRow(value) && Array.isArray(value.items)
-      ? value.items
-      : [];
-
-/** One section of `whole` as it is: a list a page at a time. */
-export function section(found: unknown, name: string, offset: number): Row {
-  const whole = isRow(found) ? found : {};
-  if (!Object.hasOwn(whole, name))
-    throw new Error(
-      `No such section. The sections are: ${Object.keys(whole).join(", ")}.`,
-    );
-  const value = whole[name];
-  const rows = rowsOf(value);
-  if (rows.length === 0 && !Array.isArray(value))
-    return { section: name, value };
-  return page(
-    {
-      section: name,
-      total: rows.length,
-      nextOffset: null,
-      items: rows.slice(offset),
-    },
-    offset,
-  ) as Row;
-}
 
 const newest = (key: string) => (a: Row, b: Row) => {
   const [left, right] = [a[key], b[key]];
@@ -137,7 +61,7 @@ const LISTS: Record<
         "tokens",
         "parentId",
       ]),
-    more: 'hud_sessions, scope="active" for those running or waiting',
+    more: 'hud_snapshot section="sessions"',
   },
   handoffs: {
     states: "status",
@@ -190,18 +114,15 @@ export function overview(snapshot: unknown): unknown {
   if (!isRow(snapshot)) return snapshot;
   const seen: Row = { ...snapshot };
   const listed: Record<string, Row> = {};
-  for (const [name, value] of Object.entries(snapshot)) {
-    const aside = ASIDE.includes(name);
-    const total = rowsOf(value).length;
-    const shortened = name in LISTS || name === "providers";
-    if (aside ? total === 0 : shortened || size(value) <= GREAT) continue;
+  const aside = (name: string) => {
     const more =
       name === "capabilities"
         ? "hud_capabilities"
         : `hud_snapshot section="${name}"`;
-    listed[name] = { shown: 0, total, more };
+    listed[name] = pointer(snapshot[name], more);
     delete seen[name];
-  }
+  };
+  for (const name of ASIDE) if (rowsOf(seen[name])?.length) aside(name);
   if (Array.isArray(seen.providers)) {
     const all = seen.providers.filter(isRow);
     const used = all.filter((row) => row.detected && row.enabled);
@@ -211,6 +132,16 @@ export function overview(snapshot: unknown): unknown {
       more: 'hud_snapshot section="providers"',
     };
     seen.providers = used;
+  }
+  const readings = Object.keys(seen)
+    .filter((name) => !(name in LISTS))
+    .map((name) => ({ name, bytes: size(seen[name]) }))
+    .sort((a, b) => b.bytes - a.bytes);
+  let read = readings.reduce((total, { bytes }) => total + bytes, 0);
+  for (const { name, bytes } of readings) {
+    if (bytes <= GREAT && read <= READINGS) break;
+    aside(name);
+    read -= bytes;
   }
   const lists: Record<string, { rows: Row[]; sizes: number[]; sum: number }> =
     {};
@@ -232,7 +163,8 @@ export function overview(snapshot: unknown): unknown {
   }
   if (Object.keys(listed).length === 0) return snapshot;
   seen.listed = listed;
-  let over = size(seen) - ROOM;
+  // The last row of a list has no comma to give back.
+  let over = size(seen) - ROOM + Object.keys(lists).length;
   while (over > 0) {
     const [longest] = Object.values(lists).sort((a, b) => b.sum - a.sum);
     const last = longest?.sizes.pop();
