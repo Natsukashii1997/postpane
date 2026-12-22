@@ -369,7 +369,7 @@ test("a third task beside 写稿 and 发送 keeps its own row, and so do two 写
   assert.equal(
     table([
       step("w", "学习报告·写稿2", "0 10 * * *"),
-      step("s", "学习报告·发送", "45 10 * * *"),
+      step("s", "学习报告·发送2", "45 10 * * *"),
     ]).length,
     2,
   );
