@@ -6,7 +6,8 @@ import { agentArtworkKey as vendorKey } from "../agent-artwork.ts";
 import { sourceID, sourcesForMark } from "../resting-agents.ts";
 import type { LiveSession } from "./agent-board.ts";
 import { inBacklog } from "./backlog.ts";
-import { placeOf } from "../places.ts";
+import { PLACES, placeId, placeOf } from "../places.ts";
+import { placeRelays, relayRow } from "../workspace.ts";
 
 /** Past this many running sessions, a place's fold into one line. */
 export const RUNNING_FOLD = 3;
@@ -91,21 +92,64 @@ export function boardPlaces(
   return places;
 }
 
-/** The board's 「等你」 line: each place with sessions waiting on you, not
- * those 「待核对」, and how many. Hermes waits on no one (ADR-0001). */
-export function boardWaiting(places: readonly BoardPlace[], now = Date.now()) {
-  return places
+/** One place on the board's 「等你」 line: how many things wait on you
+ * there, and which of them are relays. */
+export interface PlaceWaiting {
+  key: string;
+  source: string;
+  count: number;
+  relays: string[];
+}
+
+/** The board's 「等你」 line: each place with work waiting on you, not that
+ * 「待核对」 nor in the backlog, and how much. Hermes waits on no one
+ * (ADR-0001). With the `snapshot`, the relays that are the person's count
+ * too, as on the peek and the card (#654, owner 2026-12-22), in place of the
+ * sessions they stand for; a session asking for something counts itself.
+ * A relay's place with no block and no session is listed last. `sources`:
+ * the agents the layout picks, none for every. */
+export function boardWaiting(
+  places: readonly BoardPlace[],
+  now = Date.now(),
+  snapshot?: Pick<Snapshot, "sessions" | "handoffs">,
+  sources?: readonly string[],
+): PlaceWaiting[] {
+  const handoffs = snapshot?.handoffs ?? [];
+  const picked = sources && new Set(sources.map(placeId));
+  const listed = new Set(places.map((place) => placeId(place.source)));
+  const unlisted = (snapshot ? PLACES : [])
+    .filter(([id, place]) => place.relay && !listed.has(id))
+    .map(([id]) => ({ key: `relays:${id}`, source: id, rows: [] }));
+  return [...places, ...unlisted]
     .filter((place) => placeOf(place.source).kind !== "feishu")
-    .map((place) => ({
-      key: place.key,
-      source: place.source,
-      count: place.rows.filter(
+    .map((place) => {
+      const own =
+        snapshot && (!picked || picked.has(placeId(place.source)))
+          ? placeRelays(snapshot, place.source, now)
+          : undefined;
+      const relays = (own?.waiting ?? []).map((entry) => entry.handoff.id);
+      const sessions = place.rows.filter(
         (entry) =>
-          entry.status === "waiting" && !entry.stale && !inBacklog(entry, now),
-      ).length,
-    }))
+          entry.status === "waiting" &&
+          !entry.stale &&
+          !inBacklog(entry, now) &&
+          (entry.approval || !relayRow(entry.session, handoffs)),
+      );
+      return {
+        key: place.key,
+        source: place.source,
+        count: sessions.length + relays.length,
+        relays,
+      };
+    })
     .filter((place) => place.count > 0);
 }
+
+/** How many things wait on you on the whole board: a relay counts under its
+ * doer and under ChatGPT, once here. */
+export const boardWaitingTotal = (places: readonly PlaceWaiting[]) =>
+  places.reduce((sum, place) => sum + place.count - place.relays.length, 0) +
+  new Set(places.flatMap((place) => place.relays)).size;
 
 /** The card's 「等待处理 · n」: its waiting rows not 「待核对」 nor in the
  * backlog, as the peek and the board count them (#640, PP644-P2-02). The
