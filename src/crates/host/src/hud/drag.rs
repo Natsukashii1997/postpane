@@ -210,7 +210,7 @@ pub(super) fn preview_drag(
             current.offset = config.offset;
         }
     } else {
-        configure(app, config, state, owner, display, true)?;
+        super::place_drag(app, config, state, owner, display)?;
         set_drag_cursor(app, owner, true);
     }
     state.drag.as_mut().unwrap().preview = Some(preview.clone());

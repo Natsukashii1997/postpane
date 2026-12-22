@@ -26,7 +26,9 @@ function clock() {
 /** A host as the real one keeps it: the page instance that claimed the
  * window last, the depth the window was read back at, and a revision that
  * moves at every change of what is known. Each request waits until the test
- * answers it: placed; "fail", the placement failed half way (unknown);
+ * answers it: placed; "fail", the placement failed half way (unknown) and
+ * the request with it; "unplaced", the same, answered with what the host
+ * knows, as the real one does (#726);
  * "refuse", refused before anything moved; "unsure", placed somewhere it
  * could not confirm. A request for where the window already is answers at
  * once, the revision unmoved, as the real host's same-depth shortcut does. */
@@ -35,7 +37,7 @@ function host(depth: number | null, known = true) {
   const calls: {
     depth: number | null;
     epoch: number | null;
-    answer: (how?: "fail" | "refuse" | "unsure") => void;
+    answer: (how?: "fail" | "unplaced" | "refuse" | "unsure") => void;
   }[] = [];
   const reply = (epoch: number, accepted: boolean): DepthReply => ({
     epoch,
@@ -58,6 +60,11 @@ function host(depth: number | null, known = true) {
               state.known = false;
               state.revision++;
               return reject(new Error("failed"));
+            }
+            if (how === "unplaced") {
+              state.known = false;
+              state.revision++;
+              return resolve(reply(epoch!, true));
             }
             if (epoch === null) return resolve(reply(++state.epoch, true));
             if (epoch !== state.epoch) return resolve(reply(epoch, false));
@@ -233,9 +240,10 @@ test("from 192 a wider 384 goes at once; from whole a narrower one waits (#725 P
 
 test("same target refused again and again waits 0.5, 1, 2, 4 then 5 s (#725 P2-07)", async () => {
   const native = host(192);
-  const { it, timers } = follower(native);
+  const { it, timers, measured } = follower(native);
+  measured.depth = 384;
   await claimed(native);
-  it.follow(null, false);
+  it.follow(384, false);
   const waits: number[] = [];
   for (let round = 0; round < 5; round++) {
     native.calls.shift()!.answer("fail");
@@ -245,7 +253,7 @@ test("same target refused again and again waits 0.5, 1, 2, 4 then 5 s (#725 P2-0
       timers.advance(100);
       waited += 100;
       // The same target measured again does not cut the wait short.
-      it.follow(null, false);
+      it.follow(384, false);
     }
     waits.push(waited);
   }
@@ -337,5 +345,224 @@ test("a host report re-decides from scratch: a narrower depth waits 0.9 s again 
   assert.deepEqual(
     native.calls.map((call) => call.depth),
     [192],
+  );
+});
+
+/** Measures `depth` anew every second for a minute, as a sidebar whose DOM
+ * keeps changing does, `answer` saying how the host takes each request. */
+async function minute(
+  native: ReturnType<typeof host>,
+  { it, timers }: ReturnType<typeof follower>,
+  depth: number | null,
+  answer: (asked: number | null) => "fail" | "unplaced" | "unsure" | undefined,
+) {
+  const sent: (number | null)[] = [];
+  for (let ms = 0; ms < 60000; ms += 100) {
+    if (ms % 1000 === 0) it.follow(depth, false);
+    while (native.calls.length > 0) {
+      const call = native.calls.shift()!;
+      sent.push(call.depth);
+      call.answer(answer(call.depth));
+      await tick();
+    }
+    timers.advance(100);
+  }
+  return sent;
+}
+
+for (const how of ["fail", "unplaced", "unsure"] as const)
+  test(`a host that keeps failing (${how}) is asked 6 times in a minute, however often the same depth is measured (#726)`, async () => {
+    const native = host(192);
+    const page = follower(native);
+    page.measured.depth = 384;
+    await claimed(native);
+    const sent = await minute(native, page, 384, () => how);
+    assert.equal(sent.length, 6);
+  });
+
+test("the whole canvas placed in between gives a failing depth no new tries, and giving up leaves the window whole (#726)", async () => {
+  const native = host(192);
+  const page = follower(native);
+  page.measured.depth = 384;
+  await claimed(native);
+  const sent = await minute(native, page, 384, (asked) =>
+    asked === null ? undefined : "unplaced",
+  );
+  assert.deepEqual(sent, [
+    384,
+    null,
+    384,
+    null,
+    384,
+    null,
+    384,
+    null,
+    384,
+    null,
+  ]);
+  assert.equal(page.it.actual, null);
+  // Another depth measured is another matter: it goes once still.
+  page.measured.depth = 288;
+  page.it.follow(288, false);
+  page.timers.advance(900);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [288],
+  );
+});
+
+test("a host report starts the 0.9 s anew when a shrink was already waiting (#726)", async () => {
+  const native = host(null);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(192, false);
+  timers.advance(800);
+  it.hostSaid({ depth: null, known: true, revision: 50 });
+  timers.advance(899);
+  assert.equal(native.calls.length, 0);
+  timers.advance(1);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [192],
+  );
+});
+
+test("another depth measured while a placement fails: whole at once, then that depth once still (#726)", async () => {
+  const native = host(null);
+  const { it, timers, measured } = follower(native);
+  await claimed(native);
+  it.follow(192, true);
+  const narrowing = native.calls.shift()!;
+  measured.depth = 288;
+  it.follow(288, false);
+  narrowing.answer("fail");
+  await tick();
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  timers.advance(899);
+  assert.equal(native.calls.length, 0);
+  timers.advance(1);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [288],
+  );
+});
+
+test("a failed placement with nothing measured since is retried whole first, then narrow once still (#726)", async () => {
+  const native = host(null);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(192, true);
+  native.calls.shift()!.answer("fail");
+  await tick();
+  timers.advance(500);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  timers.advance(899);
+  assert.equal(native.calls.length, 0);
+  timers.advance(1);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [192],
+  );
+});
+
+for (const how of ["fail", "unplaced"] as const)
+  test(`a failure (${how}) arriving after a newer host report leaves what the report said (#726)`, async () => {
+    const native = host(null);
+    const { it, timers } = follower(native);
+    await claimed(native);
+    it.follow(192, true);
+    const narrowing = native.calls.shift()!;
+    // The host placed the window at 192 on its own after that failure.
+    it.hostSaid({ depth: 192, known: true, revision: 50 });
+    narrowing.answer(how);
+    await tick();
+    assert.equal(it.actual, 192);
+    timers.advance(60000);
+    assert.equal(native.calls.length, 0, "already there: nothing to retry");
+  });
+
+test("a host that recovers during the last wait is asked again (#766 review P2-01)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  // The fifth wait: the host places the window on its own and says so.
+  native.state.depth = 192;
+  native.state.known = true;
+  native.state.revision++;
+  it.hostSaid({ depth: 192, known: true, revision: native.state.revision });
+  timers.advance(5000);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [384],
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, 384);
+});
+
+test("the last try for the whole canvas is made though the depth was measured again meanwhile (#766 review P2-02)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  it.follow(384, true);
+  timers.advance(5000);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+    "the tries for 384 are used up: the whole canvas cuts nothing off",
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, null);
+});
+
+test("the whole canvas goes at once though the host reported during the last wait (#766 review P2-03)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  native.state.depth = 192;
+  native.state.known = true;
+  native.state.revision++;
+  it.hostSaid({ depth: 192, known: true, revision: native.state.revision });
+  assert.equal(native.calls.length, 0, "the same depth waits its wait out");
+  // The pointer opens the panel before that wait is over.
+  it.follow(null, false);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
   );
 });

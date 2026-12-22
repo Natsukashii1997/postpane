@@ -11,7 +11,12 @@ import { agentVendorName } from "../agent-artwork";
 import { liveSessions } from "./agent-board";
 import { useBoardInks } from "./AgentBoard";
 import { BoardHeading, OnCard } from "./BoardHeading";
-import { boardPlaces, boardWaiting, sessionScope } from "./place-sessions";
+import {
+  boardPlaces,
+  boardWaiting,
+  boardWaitingTotal,
+  sessionScope,
+} from "./place-sessions";
 import { BlockSessions } from "./PlaceRows";
 import { SourceProviderBlock } from "./QuotaSection";
 import { SourceBalances } from "./SourceBalances";
@@ -122,6 +127,7 @@ export function useBoardBlocks({
     liveSessions(snapshot.sessions.filter(scope.has), snapshot.approvals),
     removed,
   );
+  const now = Date.parse(snapshot.generatedAt);
   const places = boardPlaces(
     snapshot,
     blocks.map((block) => block.key),
@@ -177,7 +183,11 @@ export function useBoardBlocks({
         })),
     ],
     waiting: (
-      <BoardWaiting places={boardWaiting(places)} light={light} Logo={Logo} />
+      <BoardWaiting
+        places={boardWaiting(places, now, snapshot, scope.sources)}
+        light={light}
+        Logo={Logo}
+      />
     ),
   };
 }
@@ -212,7 +222,7 @@ function BoardWaiting({
         tone="ask"
         light={light}
         color={inks.red}
-        count={places.reduce((sum, place) => sum + place.count, 0)}
+        count={boardWaitingTotal(places)}
         ink={inks.red}
       />
       {places.map((place) => (

@@ -6,8 +6,8 @@
 use std::sync::PoisonError;
 
 use super::{
-    configure, emit_geometry, host, owner_for_window, resolve_display, HudState, HudWindows,
-    InteractiveRegion, LogicalRect, Shared,
+    configure, emit_geometry, host, owner_for_window, resolve_display, Display, HudConfig,
+    HudState, HudWindows, InteractiveRegion, LogicalRect, Shared,
 };
 
 mod model;
@@ -60,9 +60,15 @@ pub async fn hud_set_depth(
             let before = state.geometry.as_ref().map(|geometry| geometry.canvas);
             let placed = configure(&app, config, &mut state, &shared, display, false);
             state.depth.asking = false;
-            placed?;
+            // Answered, not refused: the answer says at which revision the
+            // window is no longer known, so a page can tell a failure from
+            // before a newer geometry (#726).
+            if let Err(error) = placed {
+                agent_hud_runtime::note!("Agent HUD depth: {error}");
+            }
             // A display measured anew may have changed the canvas: the page
-            // lays out on the new one (#725 P2-12).
+            // lays out on the new one (#725 P2-12), also when only what
+            // follows the placement failed (#726).
             let after = state.geometry.as_ref().map(|geometry| geometry.canvas);
             if let Some(geometry) = state.geometry.as_ref().filter(|_| moved(before, after)) {
                 emit_geometry(&app, geometry);
@@ -88,6 +94,18 @@ pub(super) fn grow_for_drag(
         return Ok(());
     };
     let (config, display) = (drag.config.clone(), drag.display.clone());
+    place_drag(app, config, state, owner, display)
+}
+
+/// Places a drag's window, which goes on only once read back whole: at pickup
+/// (#725 P2-11) and at every edge it moves to (#726).
+pub(super) fn place_drag(
+    app: &tauri::AppHandle,
+    config: HudConfig,
+    state: &mut HudState,
+    owner: &Shared,
+    display: Display,
+) -> Result<(), String> {
     configure(app, config, state, owner, display, true)?;
     state.depth.grown()
 }

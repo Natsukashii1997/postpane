@@ -1536,6 +1536,20 @@
         reply({ ok: false, reason: "other-conversation" });
         return false;
       }
+      if (page.chatLimited(document)) {
+        reply(
+          sibling
+            ? { ok: false }
+            : {
+                ok: true,
+                loaded: false,
+                limited: true,
+                told: false,
+                streaming: false,
+              },
+        );
+        return false;
+      }
       const ready = () => !page.streaming(document) && page.answered(document);
       const seen = readReply();
       const loaded = page.answered(document) || page.streaming(document);
@@ -1859,6 +1873,10 @@
     // The daily self-check (#544-6): what of the page PostPane cannot find,
     // and its structure with every word replaced, for a test fixture.
     if (command.op === "snapshot") {
+      if (page.chatLimited(document)) {
+        reply({ ok: false });
+        return false;
+      }
       reply({
         ok: true,
         conversation: page.conversationId(location.href),

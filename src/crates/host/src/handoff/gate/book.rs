@@ -17,7 +17,7 @@ mod resumed;
 #[path = "book_writing.rs"]
 mod writing;
 pub use checked::Checked;
-pub use reading::{Reading, Waited};
+pub use reading::{Reading, Waited, LIMITED_READ};
 
 /// Reviews one leave of the person's gives, unless set otherwise.
 pub const LIMIT: u32 = agent_hud_runtime::chatgpt::files::REVIEW_DEFAULT;

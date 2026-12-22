@@ -64,6 +64,26 @@
     return match ? match[1] : null;
   }
 
+  // This is the conversation's load error, not an error inside an answer.
+  // An unfamiliar alert or a changed page must still get the normal check.
+  function chatLimited(doc) {
+    if (
+      doc.querySelector(
+        [SEL.composer, SEL.turn, SEL.prompt, SEL.assistant].join(", "),
+      )
+    )
+      return false;
+    return [...doc.querySelectorAll(`main ${SEL.broke}`)].some((notice) => {
+      const retry = notice.nextElementSibling;
+      return (
+        notice.textContent.trim() ===
+          "由于受到临时限制，此聊天暂时无法加载。请稍后重试。" &&
+        retry?.matches('button[type="button"]') &&
+        retry.textContent.trim() === "再试一次"
+      );
+    });
+  }
+
   // A new conversation has no id yet. Bind to the requested entry page,
   // not any other page with no conversation. Projects may refresh their
   // human-readable slug, but retain their full 32-hex id.
@@ -1199,10 +1219,10 @@
       // The last DOM scan itself can cross the cutoff.
       if (Date.now() >= until) throw LATE;
     };
-    const wait = async (check, ms) => {
+    const wait = async (check, ms, spare = 0) => {
       const got = await waitFor(
         check,
-        Math.max(0, Math.min(ms, until - Date.now())),
+        Math.max(0, Math.min(ms, until - spare - Date.now())),
         doc,
         signal,
       );
@@ -1296,7 +1316,11 @@
   ) {
     const initialPrompt = lastPromptId(doc);
     if (streaming(doc)) return unsent("busy");
-    const box = await wait(() => doc.querySelector(SEL.composer), 15000);
+    // Given up before the cutoff, the page still gets to say send was never
+    // pressed; at the cutoff itself the worker stops listening and takes it
+    // as not known (#758). A hidden tab's timer may wake a second late.
+    const find = () => doc.querySelector(SEL.composer);
+    const box = await wait(find, 15000, 2000);
     if (lastPromptId(doc) !== initialPrompt)
       return { ok: false, reason: "busy" };
     if (!box)
@@ -1671,6 +1695,7 @@
     SEL,
     WATCHED,
     shape,
+    chatLimited,
     snapshot,
     conversationId,
     openingTarget,

@@ -2770,3 +2770,166 @@ for (const change of [
     },
   );
 }
+
+const limitedChat = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
+/** Reads conversation `id` again while the answer to `prompt` is awaited. */
+const readingFor = (id, prompt) =>
+  worker.evaluate(
+    async ([id, prompt]) => {
+      awaiting.set(id, { prompt });
+      try {
+        return await readAgain(id);
+      } finally {
+        awaiting.delete(id);
+      }
+    },
+    [id, prompt],
+  );
+/** Conversation `n` limited in a tab behind another that shows `words`,
+ * the answer to p8. */
+async function limitedBehind(n, words) {
+  const opened = await cutPage(n);
+  served.set(opened.url, answer(words));
+  const other = await context.newPage();
+  await other.goto(opened.url);
+  await other.bringToFront();
+  served.set(opened.url, limitedChat);
+  await opened.page.reload();
+  // Both tabs are listed, and the other can tell its answer: on a slow
+  // machine it could be asked before, and the limited one loaded again.
+  for (let tries = 0; ; tries++) {
+    const said = await worker.evaluate(async (id) => {
+      const tabs = [...pages].filter(([, p]) => p.conversation === id);
+      return Promise.all(
+        tabs.map(([tab]) =>
+          chrome.tabs
+            .sendMessage(tab, { op: "reread", conversation: id })
+            .then((read) => (read?.limited ? "limited" : !!read?.told))
+            .catch(() => null),
+        ),
+      );
+    }, opened.id);
+    if (said.length === 2 && said.includes("limited") && said.includes(true))
+      break;
+    assert.ok(tries < 100, `the two tabs never stood as set: ${said}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const close = async () => {
+    await other.close();
+    await opened.page.close();
+  };
+  return { ...opened, close };
+}
+
+test("a limited tab does not hide the answer another tab of the same chat shows (#770 review P2-01)", async () => {
+  const { id, url, close } = await limitedBehind(73702, "另一页的完整回信");
+  try {
+    const before = loads.get(url);
+    const read = await readingFor(id, "p8");
+    assert.deepEqual([read.outcome, read.heldBy], ["told", undefined]);
+    assert.equal(loads.get(url), before, "asked, not loaded again");
+    // Not known which prompt is awaited: loaded again first, then asked.
+    const unknown = await reading(id);
+    assert.deepEqual([unknown.outcome, unknown.reloaded], ["told", true]);
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("another tab left at an older turn does not keep the limited one from loading again (#770 review P2-03)", async () => {
+  const { id, url, close } = await limitedBehind(73703, "上一轮的回信");
+  try {
+    // The limit is over, and nobody has touched the limited tab.
+    served.set(
+      url,
+      answer("本轮的回信").replace('"p8"', '"p10"').replace('"m9"', '"m11"'),
+    );
+    const before = loads.get(url);
+    const read = await readingFor(id, "p10");
+    assert.deepEqual([read.outcome, read.promptId], ["told", "p10"]);
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a check of an answer cut short does not take what another tab still shows (#770 review P2-04)", async () => {
+  const { id, url, close } = await limitedBehind(73705, "写到一半");
+  try {
+    const before = loads.get(url);
+    // Asked for what ChatGPT has now (#669): the other tab was not loaded
+    // again, so what it shows proves nothing.
+    const read = await worker.evaluate((id) => readAgain(id, true), id);
+    assert.deepEqual(
+      [read.outcome, read.heldBy, read.reloaded],
+      ["unloaded", "limited", true],
+    );
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a limited tab behind others is not brought in front (#770 review P3-05)", async () => {
+  const { page, id, url } = await cutPage(73704);
+  served.set(url, limitedChat);
+  await page.reload();
+  await listed(id);
+  const front = await context.newPage();
+  try {
+    await front.bringToFront();
+    const read = await reading(id);
+    assert.deepEqual(
+      [read.outcome, read.heldBy, read.reloaded, read.fronted],
+      ["unloaded", "limited", true, false],
+    );
+  } finally {
+    await front.close();
+    await page.close();
+  }
+});
+
+test("a temporary chat limit is unloaded, even in front or on a fresh read, until the same chat returns", async () => {
+  const { page, id, url } = await cutPage(73701);
+  served.set(url, limitedChat);
+  await page.reload();
+  await listed(id);
+  await page.evaluate(
+    () =>
+      (document.querySelector("button").onclick = () =>
+        (window.retried = true)),
+  );
+  // Loaded again once a read, as any page gone bad is: the notice stays on
+  // the page however long the limit is over (#770 review P1-01).
+  for (const read of [
+    () => reading(id),
+    () => worker.evaluate((id) => readAgain(id, true), id),
+  ]) {
+    const before = loads.get(url);
+    const found = await read();
+    assert.deepEqual(
+      [
+        found.outcome,
+        found.heldBy,
+        found.missing,
+        found.reloaded,
+        found.fronted,
+      ],
+      ["unloaded", "limited", undefined, true, false],
+    );
+    assert.equal(loads.get(url), before + 1);
+  }
+  assert.equal(await page.evaluate(() => !!window.retried), false);
+  assert.deepEqual(await heardOf(id, "turn"), []);
+  // The limit is over. Nobody touches the tab: the next read has it.
+  served.set(url, answer("原来的完整回信"));
+  assert.equal((await reading(id)).outcome, "told");
+  assert.deepEqual(
+    (await heardOf(id, "turn"))
+      .filter((m) => m.phase === "complete")
+      .map((m) => [m.promptId, m.messageId, m.reply]),
+    [["p8", "m9", "原来的完整回信"]],
+  );
+  await page.close();
+});
