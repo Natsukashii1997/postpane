@@ -42,6 +42,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     ? (tools ? { result: { tools } } : { error: { message: 'The app is not running' } })
     : request.method === 'host_tool' ? { result: { echoed: request.params.name } }
     : request.method === 'sessions' && request.params.search === 'refused' ? { error: { message: 'The app is not running' } }
+    : ${name.startsWith("glance")} && ['snapshot', 'refresh', 'sessions', 'set_setting'].includes(request.method)
+      ? { result: (${busy})(request) }
     : ['snapshot', 'refresh', 'sessions', 'session_detail', 'set_setting'].includes(request.method)
       ? { result: { nextOffset: null, items: [{ id: 's1', title: '修登录', tokens: 12, liveFacts: { prompt: '问😀'.repeat(400), message: '短答' } }] } }
     : request.method === 'relay_to_chatgpt'
@@ -116,6 +118,26 @@ async function connect(engineFile, env = {}, options = {}, cwd = undefined) {
     }),
   );
   return client;
+}
+/** Runs inside the stand-in engine: an app with much going on. */
+function busy({ method, params }) {
+  const row = (i) => ({
+    id: `s${i}`,
+    title: `会话 ${i}`,
+    state: i < 5 ? "waiting" : "idle",
+    updatedAt: `2026-12-22T10:00:0${i % 10}Z`,
+    logPath: "/path".repeat(100),
+  });
+  const all = Array.from({ length: 300 }, (_, i) => row(i));
+  if (method !== "sessions")
+    return { totals: { total: 7 }, capabilities: [{ id: "x" }], sessions: all };
+  const items = all.slice(params.offset, params.offset + params.limit);
+  const next = params.offset + items.length;
+  const projects = Array.from(
+    { length: 1200 },
+    (_, i) => `~/work/project-${i}`,
+  );
+  return { items, total: 300, nextOffset: next < 300 ? next : null, projects };
 }
 const tool = {
   name: "some_tool",
@@ -934,6 +956,58 @@ test("listings cut long texts and say how long they were; one session's detail s
     });
     assert.equal(refused.isError, true);
     assert.equal(refused.content[0].text, "The app is not running");
+  } finally {
+    await client.close();
+  }
+});
+
+test("the snapshot and a page of sessions fit one answer, the rest a call away (#776)", async () => {
+  const fake = engine("glance", []);
+  const client = await connect(fake.file);
+  const read = async (name, args = {}) => {
+    const answer = await client.callTool({ name, arguments: args });
+    assert.ok(Buffer.byteLength(answer.content[0].text) <= 36_000, name);
+    return answer;
+  };
+  try {
+    for (const [name, args] of [
+      ["hud_snapshot"],
+      ["hud_refresh"],
+      ["hud_set_preference", { key: "animations", value: true }],
+    ]) {
+      const { structuredContent: seen } = await read(name, args);
+      assert.equal(seen.sessions.length, 5, name);
+      assert.equal(seen.listed.sessions.total, 300, name);
+      assert.deepEqual(seen.totals, { total: 7 }, name);
+    }
+    // Following nextOffset gives every session once, by either tool.
+    for (const [name, args] of [
+      ["hud_sessions", { limit: 200 }],
+      ["hud_snapshot", { section: "sessions" }],
+    ]) {
+      const ids = [];
+      for (let offset = 0, pages = 0; offset !== null; pages++) {
+        assert.ok(pages < 20, name);
+        const { structuredContent } = await read(name, { ...args, offset });
+        ids.push(...structuredContent.items.map((item) => item.id));
+        offset = structuredContent.nextOffset;
+      }
+      assert.deepEqual(
+        ids,
+        Array.from({ length: 300 }, (_, i) => `s${i}`),
+        name,
+      );
+    }
+    const { structuredContent: named } = await read("hud_sessions", {
+      list: "projects",
+      offset: 1190,
+    });
+    assert.equal(named.total, 1200);
+    assert.equal(named.items.at(-1), "~/work/project-1199");
+    assert.equal(named.nextOffset, null);
+    const unknown = await read("hud_snapshot", { section: "nothing" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /totals, capabilities, sessions/);
   } finally {
     await client.close();
   }
