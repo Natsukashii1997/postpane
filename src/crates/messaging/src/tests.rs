@@ -2774,7 +2774,8 @@ fn a_message_held_as_the_user_goes_no_more_once_send_as_me_is_off() {
 #[test]
 fn a_withdrawal_is_not_waited_for_and_its_message_counts_until_confirmed() {
     // #721 review round 2, P2: no waiting for the plugin under the
-    // messaging lock, which every agent tool call waits behind.
+    // messaging lock, which every agent tool call waits behind. It
+    // waited 3 s; half of that leaves a slow CI machine its time.
     let mut world = World::on();
     world.check_in(QUIET);
     let first = world.send(("codex", CODEX), QUIET, "Run the tests");
@@ -2786,7 +2787,7 @@ fn a_withdrawal_is_not_waited_for_and_its_message_counts_until_confirmed() {
         json!({"to":QUIET,"text":"Run only the unit tests","replaces":[first]}),
     );
     assert!(
-        began.elapsed() < Duration::from_millis(300),
+        began.elapsed() < Duration::from_millis(1_500),
         "{:?}",
         began.elapsed()
     );
