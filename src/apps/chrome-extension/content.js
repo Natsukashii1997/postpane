@@ -1844,19 +1844,20 @@
     // starts between the two.
     // Not loaded again, it says why (#702).
     if (command.op === "reload") {
-      const blocked = () =>
-        inUse()
-          ? "in-use"
-          : (busyWith(command) ??
-            (page.chatLimited(document) ? "limited" : null));
-      const why = blocked();
+      const why = inUse() ? "in-use" : busyWith(command);
       if (why) {
         if (why === "sending") readLater();
         reply({ reload: false, why });
         return false;
       }
       reachable().then((there) => {
-        const why = !there ? "offline" : stopped ? "stopped" : blocked();
+        const why = !there
+          ? "offline"
+          : stopped
+            ? "stopped"
+            : inUse()
+              ? "in-use"
+              : busyWith(command);
         if (why === "sending") readLater();
         reply(why ? { reload: false, why } : true);
         if (!why) location.reload();

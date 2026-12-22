@@ -49,7 +49,7 @@ impl Handoff {
         }
         if matches!(
             outcome,
-            Some("closed" | "unreachable" | "stale" | "unopened" | "unloaded")
+            Some("closed" | "unreachable" | "stale" | "unopened" | "unloaded" | "limited")
         ) {
             if self.gate.resumed.soon {
                 let read = &mut self.gate.rereading;

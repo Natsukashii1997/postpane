@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "book_waited.rs"]
 mod waited;
+pub use waited::LIMITED_READ;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +31,9 @@ pub struct Reading {
     /// 读到页面还没打开，或这一轮还没有回答也没在写（`unopened`、`unloaded`，PP670-P1-08）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unready: bool,
+    /// 页面写着 ChatGPT 临时限制、聊天加载不出来（#737）；同时也算 `unready`，旧版照旧读得懂。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
 }
 
 /// 最近一次读的结果里，说得出「读不到」原因的几种；其余都是 `Other`。
@@ -49,6 +53,8 @@ pub enum Seen {
     Stale,
     #[serde(skip)]
     Unready,
+    #[serde(skip)]
+    Limited,
 }
 
 impl Seen {
@@ -140,6 +146,7 @@ impl Waited {
         match self {
             Waited::Unread(Seen::Stale) => waited::STALE_HINT,
             Waited::Unread(Seen::Unready) => waited::UNREADY_HINT,
+            Waited::Unread(Seen::Limited) => waited::LIMITED_HINT,
             Waited::Failed => waited::FAILED_HINT,
             Waited::Unread(Seen::Closed) => "常浩重新打开那个 ChatGPT 对话，驿窗就能读到。",
             Waited::Unread(Seen::Disconnected) => {
@@ -155,6 +162,7 @@ impl Waited {
         match self {
             Waited::Unread(Seen::Stale) => waited::STALE.to_owned(),
             Waited::Unread(Seen::Unready) => waited::UNREADY.to_owned(),
+            Waited::Unread(Seen::Limited) => waited::LIMITED.to_owned(),
             Waited::Failed => waited::FAILED.to_owned(),
             Waited::Unverified => waited::unverified(),
             Waited::Silent => format!("ChatGPT {} 分钟没回信", REPLY_WAIT_MS / 60_000),
@@ -239,8 +247,7 @@ impl Book {
                     ..Default::default()
                 };
             }
-            changed |= read.seen != Seen::Disconnected || read.stale || read.unready;
-            (read.seen, read.stale, read.unready) = (Seen::Disconnected, false, false);
+            changed |= read.off();
         }
         changed
     }
@@ -279,10 +286,7 @@ impl Book {
 }
 
 fn stop_reading(h: &mut Handoff, now: i64) -> bool {
-    let reason = l10n::text(
-        &format!("驿窗连续 {READ_MOST} 次没能读回 ChatGPT 回信，已停止自动重读。请打开对应的 ChatGPT 标签页核对；需要再读时，在接力卡点「继续自动」。"),
-        &format!("PostPane could not read back the ChatGPT answer in {READ_MOST} attempts and stopped automatic rereads. Please check its ChatGPT tab; choose Resume auto on the handoff card to try again."),
-    );
+    let reason = waited::stopped_reading(h.gate.rereading.limited);
     h.gate.rereading.stopped = true;
     if h.auto {
         h.halt = Some(reason.clone());

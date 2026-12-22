@@ -1352,6 +1352,11 @@ async function readAgain(conversation, anew = false) {
   // words, nor without the network: then it is not known what is there.
   let held = false;
   const why = {};
+  // A chat ChatGPT limits for now (#737) keeps its notice up however long
+  // the limit is over: loaded again once too. First another tab of it is
+  // asked, which costs ChatGPT nothing (#770 review).
+  if (answer?.limited)
+    answer = (await toldElsewhere(tabId, conversation)) ?? answer;
   // No composer is required for a read. Trying to reload a writing
   // page would be refused, also skipping the safe sibling/redraw checks.
   const readingStream =
@@ -1368,7 +1373,8 @@ async function readAgain(conversation, anew = false) {
     if (!held) at.reloaded = true;
   }
   // Loaded again in the background, it may draw nothing (L-96).
-  const blank = !!at.reloaded && doubtful(answer) && !answer.streaming;
+  const blank =
+    !!at.reloaded && doubtful(answer) && !answer.streaming && !answer.limited;
   // A hidden page can keep its stop button long after another copy
   // has drawn the answer. Never reload or resubmit in this branch.
   let redraw = false;
@@ -1391,9 +1397,9 @@ async function readAgain(conversation, anew = false) {
     if (redrawn) answer = redrawn;
     else if (redraw) fronted = false;
   }
-  // An explicit limit is no evidence of a redesign. Neither reload the
-  // chat nor spend another read on it. Keep the host's normal backoff.
-  if (answer?.limited || why.why === "limited")
+  // An explicit limit is no evidence of a redesign, nor of a page to bring
+  // in front. The host's normal backoff says when to look again.
+  if (answer?.limited)
     return {
       outcome: "unloaded",
       heldBy: "limited",
@@ -1435,6 +1441,20 @@ async function answeredElsewhere(tabId, conversation, answer) {
   return proof?.told && proof.promptId === answer.promptId ? proof : null;
 }
 
+// What another listed tab of the conversation says, its answer told: a tab
+// limited for now has no prompt of its own to compare, so PostPane holds the
+// answer to the words it waits on, as with any read.
+async function toldElsewhere(tabId, conversation) {
+  const other = [...pages].find(
+    ([id, p]) => id !== tabId && p.conversation === conversation,
+  );
+  if (!other) return null;
+  const said = await by(Date.now() + ASK_BY, () =>
+    chrome.tabs.sendMessage(other[0], { op: "reread", conversation }),
+  );
+  return said?.told ? said : null;
+}
+
 // No visible change is a reason to ask the renderer, never proof of
 // completion. Limit a redraw to once per 20 minutes of unchanged output.
 const stillStreams = new Map();
@@ -1469,7 +1489,7 @@ function shouldRedraw(tabId, conversation, answer) {
  * is not that once the answer is told: a tab in the background may not draw
  * it (L-96). */
 function doubtful(answer) {
-  if (!answer || answer.limited) return false;
+  if (!answer) return false;
   const missing = (answer.missing ?? []).filter(
     (part) => !(answer.told && part === "composer"),
   );
