@@ -110,9 +110,10 @@ export class DepthFollower {
     if (!this.heard(report, false)) return;
     // The host moved the window: what was wanted before is compared anew,
     // and a target that kept failing has its tries again; a wait under way
-    // is still waited out, so nothing goes at once (#766 review P2-01).
+    // is still waited out by the same depth alone (#766 review P2-01, P2-03).
     if (!this.sending) this.target = undefined;
-    this.failed = null;
+    if (this.failed)
+      this.failed = this.retry === null ? null : { ...this.failed, tries: 0 };
     this.refollow();
   }
 

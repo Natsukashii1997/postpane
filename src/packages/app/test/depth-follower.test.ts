@@ -541,3 +541,28 @@ test("the last try for the whole canvas is made though the depth was measured ag
   await tick();
   assert.equal(it.actual, null);
 });
+
+test("the whole canvas goes at once though the host reported during the last wait (#766 review P2-03)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  native.state.depth = 192;
+  native.state.known = true;
+  native.state.revision++;
+  it.hostSaid({ depth: 192, known: true, revision: native.state.revision });
+  assert.equal(native.calls.length, 0, "the same depth waits its wait out");
+  // The pointer opens the panel before that wait is over.
+  it.follow(null, false);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+  );
+});
