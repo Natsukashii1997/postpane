@@ -92,7 +92,7 @@ fn attached(prompt: &str) -> bool {
 /// Whether a finished turn in `conversation` may be the answer waited for,
 /// and nothing says so: its prompt shows only as an attachment, the words
 /// sent were long enough to be made one, and an id is missing (#579, #647).
-/// It is not taken; the person is asked to look (`left_unread`).
+/// It is not taken; the person is asked to look (`unreadable_prompt`).
 pub(super) fn unnamed(
     book: &Book,
     conversation: &str,

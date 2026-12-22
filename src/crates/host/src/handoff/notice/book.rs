@@ -83,7 +83,7 @@ pub enum Cause {
     Confirmed,
     /// `opened`: another handoff took its conversation (#544).
     TakenOver,
-    /// `left_unread`: finished, its prompt not to be read (#579, #647).
+    /// `unreadable_prompt`: finished, its prompt not to be read (#579, #647).
     PromptUnread,
 }
 

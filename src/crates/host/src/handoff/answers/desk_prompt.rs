@@ -1,6 +1,6 @@
 //! A user turn with no readable bubble is not a review answer (#431).
 //! Show its cause through the existing stop/failure line, without new UI.
-use super::book::{Book, Cause};
+use super::book::Cause;
 use super::Desk;
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
@@ -12,38 +12,38 @@ pub(super) fn prompt_unread() -> String {
     )
 }
 
-/// ChatGPT finished a turn in `conversation` whose prompt cannot be read, so
-/// whose answer it is is not known: a round trip waiting there stops, and
-/// its session is told to have the person look. Whether the book changed.
-pub(super) fn left_unread(book: &mut Book, conversation: &str, at: i64) -> bool {
-    let why = prompt_unread();
-    let Some(handoff) = book
-        .for_conversation(conversation)
-        .filter(|h| h.in_flight())
-        .cloned()
-    else {
-        return false;
-    };
-    if handoff.auto {
-        let stopped = book.stop(&handoff.id, &why, true, at);
-        if stopped {
-            book.caused_last(&handoff.id, Cause::PromptUnread);
-        }
-        return stopped;
-    }
-    // Keep a person's pause (or another stop), and report once in the card's
-    // existing failure row. Repeated reads add nothing; the stop's reason
-    // may go on to say that the session was told.
-    let said = |text: Option<&str>| text.is_some_and(|text| text.starts_with(&why));
-    if said(handoff.halt.as_deref()) || said(handoff.steps.last().and_then(|s| s.text.as_deref())) {
-        return false;
-    }
-    book.trouble(&handoff.id, &why, at)
-}
-
 impl Desk {
+    /// ChatGPT finished a turn in `conversation` whose prompt cannot be
+    /// read, so whose answer it is is not known: a round trip waiting there
+    /// stops, and its session is told to have the person look (#773).
     pub(super) fn unreadable_prompt(&self, conversation: &str, at: i64) -> bool {
-        self.change(|book| left_unread(book, conversation, at))
+        let why = prompt_unread();
+        self.change(|book| {
+            let Some(handoff) = book
+                .for_conversation(conversation)
+                .filter(|h| h.in_flight())
+                .cloned()
+            else {
+                return false;
+            };
+            if handoff.auto {
+                let stopped = book.stop(&handoff.id, &why, true, at);
+                if stopped {
+                    book.caused_last(&handoff.id, Cause::PromptUnread);
+                }
+                return stopped;
+            }
+            // Keep a person's pause (or another stop), and report once in
+            // the card's existing failure row. Repeated reads add nothing;
+            // the reason may go on to say that the session was told.
+            let said = |text: Option<&str>| text.is_some_and(|text| text.starts_with(&why));
+            if said(handoff.halt.as_deref())
+                || said(handoff.steps.last().and_then(|s| s.text.as_deref()))
+            {
+                return false;
+            }
+            book.trouble(&handoff.id, &why, at)
+        })
     }
 
     /// One line in `chatgpt/turns.jsonl` for a turn the extension reported:

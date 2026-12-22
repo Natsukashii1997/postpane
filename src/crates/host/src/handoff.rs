@@ -1161,7 +1161,8 @@ impl Desk {
         // make an answer to the earlier ones count for them. Every answer
         // kept in full (#347), in the same change as it is booked: nothing
         // cuts it between (L3 P2-10).
-        self.change_if(
+        let mut unread = false;
+        let took = self.change_if(
             |book| {
                 // The same answer again, whole (#669): whatever was asked
                 // since, it is the one before that. Told again: nothing.
@@ -1169,8 +1170,8 @@ impl Desk {
                     return false;
                 };
                 if !whole && !belongs::fits(book, conversation, prompt, prompt_id) {
-                    return belongs::unnamed(book, conversation, prompt, prompt_id)
-                        && prompt::left_unread(book, conversation, at);
+                    unread = belongs::unnamed(book, conversation, prompt, prompt_id);
+                    return false;
                 }
                 let took = whole || book.replied(conversation, reply, message_id, at);
                 if let Some(id) = id.filter(|_| took) {
@@ -1179,7 +1180,8 @@ impl Desk {
                 took
             },
             |changed| *changed,
-        )
+        );
+        took || (unread && self.unreadable_prompt(conversation, at))
     }
 
     /// Whether a turn in `conversation` must wait: it is bound to no handoff
