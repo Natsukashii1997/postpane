@@ -1219,10 +1219,10 @@
       // The last DOM scan itself can cross the cutoff.
       if (Date.now() >= until) throw LATE;
     };
-    const wait = async (check, ms) => {
+    const wait = async (check, ms, spare = 0) => {
       const got = await waitFor(
         check,
-        Math.max(0, Math.min(ms, until - Date.now())),
+        Math.max(0, Math.min(ms, until - spare - Date.now())),
         doc,
         signal,
       );
@@ -1316,7 +1316,11 @@
   ) {
     const initialPrompt = lastPromptId(doc);
     if (streaming(doc)) return unsent("busy");
-    const box = await wait(() => doc.querySelector(SEL.composer), 15000);
+    // Given up before the cutoff, the page still gets to say send was never
+    // pressed; at the cutoff itself the worker stops listening and takes it
+    // as not known (#758). A hidden tab's timer may wake a second late.
+    const find = () => doc.querySelector(SEL.composer);
+    const box = await wait(find, 15000, 2000);
     if (lastPromptId(doc) !== initialPrompt)
       return { ok: false, reason: "busy" };
     if (!box)
