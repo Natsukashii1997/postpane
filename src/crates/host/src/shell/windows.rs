@@ -53,7 +53,13 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The window follows the pointer while its button stays down.
-pub(crate) fn drag_window(window: &tauri::WebviewWindow) {
-    let _ = window.start_dragging();
+/// The window follows the pointer while its button stays down. `began` is
+/// called once the drag starts, and not at all when it could not.
+pub(crate) fn drag_window(
+    window: &tauri::WebviewWindow,
+    began: impl FnOnce(&tauri::WebviewWindow) + Send + 'static,
+) {
+    if window.start_dragging().is_ok() {
+        began(window);
+    }
 }

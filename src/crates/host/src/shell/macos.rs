@@ -96,8 +96,13 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
 /// Starts dragging `window` while the left button is still down. macOS is
 /// handed a press made now at the pointer: the event current when the page's
 /// request arrives may no longer be the press, and a window dragged from a
-/// stale event jumps or does not move (#730 PP730-P1-01).
-pub(crate) fn drag_window(window: &tauri::WebviewWindow) {
+/// stale event jumps or does not move (#730 PP730-P1-01). `began` is called
+/// just before the drag, and not at all when none starts: the button is
+/// already up, or there is no window or press to drag with (PP730-P2-05).
+pub(crate) fn drag_window(
+    window: &tauri::WebviewWindow,
+    began: impl FnOnce(&tauri::WebviewWindow) + Send + 'static,
+) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
     let target = window.clone();
     let _ = window.run_on_main_thread(move || {
@@ -125,6 +130,7 @@ pub(crate) fn drag_window(window: &tauri::WebviewWindow) {
             1.0,
         );
         if let Some(press) = press {
+            began(&target);
             native.performWindowDragWithEvent(&press);
         }
     });

@@ -9,7 +9,8 @@
 //!   alert(title, body, ok)    a blocking message, before the app starts
 //!   open_in_browser(url)      a web page in the default browser
 //!   web_content_hooks(b)      a page whose content process ended is logged and reloaded
-//!   drag_window(w)            the window follows the pointer while its button stays down
+//!   drag_window(w, began)     the window follows the pointer while its button stays down;
+//!                             `began` is called only when the drag starts
 mod web_process;
 
 #[cfg(target_os = "macos")]

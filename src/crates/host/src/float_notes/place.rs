@@ -69,10 +69,13 @@ pub(crate) fn users_move(showing: &Showing, at: (f64, f64), screens: &[Screen]) 
 
 /// The header was pressed with the panel at `at` among `screens`: a drag
 /// starts there, whatever moved the window or the screens before.
-pub(crate) fn press(showing: &mut Showing, at: (f64, f64), screens: Vec<Screen>) {
+/// Whether an earlier drag ended at `at` and is not kept yet (#730 P2-04).
+pub(crate) fn press(showing: &mut Showing, at: (f64, f64), screens: Vec<Screen>) -> bool {
+    let ended = users_move(showing, at, &screens);
     showing.dragged = true;
     showing.placed = at;
     showing.screens = screens;
+    ended
 }
 
 static SHOWING: Mutex<Option<Showing>> = Mutex::new(None);
@@ -134,20 +137,24 @@ pub(crate) fn last_ball() -> Option<(Rect, Rect)> {
         .map(|showing| (showing.ball, showing.area))
 }
 
-/// Where the window is now: its top-left corner in points, its screen, and
-/// all the screens. Read before any lock is taken: these ask the main thread.
-fn now(notes: &WebviewWindow) -> Option<((f64, f64), Screen, Vec<Screen>)> {
+/// Where the window is now, as it would be kept, and all the screens. Read
+/// before any lock is taken: these ask the main thread.
+fn now(notes: &WebviewWindow) -> Option<(Kept, Vec<Screen>)> {
     let scale = notes.scale_factor().ok()?;
-    let at = notes.outer_position().ok()?.to_logical::<f64>(scale);
+    let tauri::LogicalPosition { x, y } = notes.outer_position().ok()?.to_logical::<f64>(scale);
     let screen = screen_of(&notes.current_monitor().ok()??);
     let all = screens(notes).iter().map(screen_of).collect();
-    Some(((at.x, at.y), screen, all))
+    Some((Kept { screen, x, y }, all))
 }
 
 /// Looks where the window is and keeps it when the person dragged it there.
 /// `turn` is the look a settled move asked for: a later move, a look made on
 /// hiding or opening, or 回到猫球旁 since then, cancels it.
 fn look(notes: &WebviewWindow, turn: Option<u64>) {
+    // A look already cancelled asks the main thread nothing.
+    if turn.is_some_and(|turn| turn != *lock(&LOOKS)) {
+        return;
+    }
     let now = now(notes);
     let mut looks = lock(&LOOKS);
     match turn {
@@ -155,20 +162,15 @@ fn look(notes: &WebviewWindow, turn: Option<u64>) {
         Some(_) => {}
         None => *looks += 1,
     }
-    let Some((at, screen, screens)) = now else {
+    let Some((here, screens)) = now else {
         return;
     };
     let ours = lock(&SHOWING)
         .as_ref()
-        .is_some_and(|showing| users_move(showing, at, &screens));
+        .is_some_and(|showing| users_move(showing, (here.x, here.y), &screens));
     if ours {
-        write(Some(&Kept {
-            screen,
-            x: at.0,
-            y: at.1,
-        }));
+        write(Some(&here));
     }
-    drop(looks);
 }
 
 /// Called before the panel hides or opens again: a drag still settling is
@@ -241,13 +243,19 @@ pub(super) fn place_at(
         .map_err(|error| error.to_string())
 }
 
-/// The header was pressed: a drag starts from where the panel is now.
+/// A drag starts, from where the panel is now. An earlier one still settling
+/// ended there: it is kept first, and its look cancelled.
 pub(super) fn drag_began(notes: &WebviewWindow) {
-    let Some((at, _, screens)) = now(notes) else {
+    let Some((here, screens)) = now(notes) else {
         return;
     };
-    if let Some(showing) = lock(&SHOWING).as_mut() {
-        press(showing, at, screens);
+    let mut looks = lock(&LOOKS);
+    *looks += 1;
+    let ended = lock(&SHOWING)
+        .as_mut()
+        .is_some_and(|showing| press(showing, (here.x, here.y), screens));
+    if ended {
+        write(Some(&here));
     }
 }
 
@@ -417,6 +425,28 @@ mod tests {
         press(&mut showing, (300.0, 120.0), screens.clone());
         assert!(users_move(&showing, (500.0, 120.0), &screens));
         assert!(!users_move(&showing, (300.0, 120.0), &screens));
+    }
+
+    #[test]
+    fn a_press_before_the_last_drag_settled_keeps_where_that_drag_ended() {
+        let mut showing = showing();
+        let screens = vec![screen("Built-in", 0.0)];
+        assert!(!press(&mut showing, (1006.0, 200.0), screens.clone()));
+        // Dragged to 300, 120, then the header is pressed again at once.
+        assert!(press(&mut showing, (300.0, 120.0), screens.clone()));
+        // That press went nowhere: nothing more to keep.
+        assert!(!users_move(&showing, (300.0, 120.0), &screens));
+        // Or it became a second drag, which ends somewhere else.
+        assert!(users_move(&showing, (500.0, 160.0), &screens));
+    }
+
+    #[test]
+    fn a_press_after_only_the_system_moved_the_window_keeps_nothing() {
+        let mut showing = showing();
+        let one = vec![screen("Built-in", 0.0)];
+        assert!(!press(&mut showing, (900.0, 200.0), one.clone()));
+        let two = vec![screen("Built-in", 0.0), screen("DELL", 1440.0)];
+        assert!(!press(&mut showing, (700.0, 200.0), two));
     }
 
     #[test]

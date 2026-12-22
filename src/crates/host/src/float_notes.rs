@@ -235,8 +235,7 @@ pub(crate) async fn toggle_float_notes(
                 move |url| {
                     if url.as_str() == DRAG {
                         if let Some(notes) = app.get_webview_window(LABEL) {
-                            place::drag_began(&notes);
-                            crate::shell::drag_window(&notes);
+                            crate::shell::drag_window(&notes, place::drag_began);
                         }
                         return false;
                     }
