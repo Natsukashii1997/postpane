@@ -10,6 +10,8 @@ use std::{
     time::Instant,
 };
 
+mod sweep;
+
 fn places(root: &Path) -> Places {
     let dsh = root.join("dsh");
     fs::create_dir_all(&dsh).unwrap(); // plain directory: Harness's own home
@@ -598,3 +600,15 @@ fn an_ask_of_a_host_that_stopped_after_it_was_shown_is_taken_away() {
     assert!(plugin_waiting(&requests).is_empty());
     assert!(requests.views(crate::hooks::now_ms()).is_empty());
 }
+
+/// Dates `path` back to `age` ago.
+fn age_file(path: &Path, age: Duration) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - age)
+        .unwrap();
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
