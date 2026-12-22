@@ -67,6 +67,17 @@ pub(crate) fn users_move(showing: &Showing, at: (f64, f64), screens: &[Screen]) 
     showing.dragged && moved && screens == showing.screens.as_slice()
 }
 
+/// Whether the panel, looked at now, is where the person dragged it. The
+/// screens having changed ends that drag for good: the window system moves
+/// windows then, and what it did must not pass for the person's move once
+/// the same screens are back (#731 review P2-07).
+pub(crate) fn looked(showing: &mut Showing, at: (f64, f64), screens: &[Screen]) -> bool {
+    if screens != showing.screens.as_slice() {
+        showing.dragged = false;
+    }
+    users_move(showing, at, screens)
+}
+
 /// The header was pressed with the panel at `at` among `screens`: a drag
 /// starts there, whatever moved the window or the screens before.
 /// Whether an earlier drag ended at `at` and is not kept yet (#730 P2-04).
@@ -166,8 +177,8 @@ fn look(notes: &WebviewWindow, turn: Option<u64>) {
         return;
     };
     let ours = lock(&SHOWING)
-        .as_ref()
-        .is_some_and(|showing| users_move(showing, (here.x, here.y), &screens));
+        .as_mut()
+        .is_some_and(|showing| looked(showing, (here.x, here.y), &screens));
     if ours {
         write(Some(&here));
     }
@@ -456,6 +467,22 @@ mod tests {
         let two = [screen("Built-in", 0.0), screen("DELL", 1440.0)];
         assert!(!users_move(&dragged, (300.0, 120.0), &two));
         assert!(!users_move(&dragged, (300.0, 120.0), &[]));
+    }
+
+    #[test]
+    fn a_screen_unplugged_and_back_does_not_pass_the_systems_move_for_a_drag() {
+        let mut showing = showing();
+        let two = vec![screen("Built-in", 0.0), screen("DELL", 1440.0)];
+        press(&mut showing, (900.0, 200.0), two.clone());
+        assert!(looked(&mut showing, (1800.0, 120.0), &two));
+        // DELL goes: the system moves the panel to the other screen.
+        let one = [screen("Built-in", 0.0)];
+        assert!(!looked(&mut showing, (700.0, 200.0), &one));
+        // DELL is back, the panel still where the system put it.
+        assert!(!looked(&mut showing, (700.0, 200.0), &two));
+        // A new drag is the person's again.
+        press(&mut showing, (700.0, 200.0), two.clone());
+        assert!(looked(&mut showing, (1700.0, 90.0), &two));
     }
 
     #[test]
