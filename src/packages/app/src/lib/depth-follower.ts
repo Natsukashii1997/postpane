@@ -109,9 +109,10 @@ export class DepthFollower {
   hostSaid(report: DepthReport) {
     if (!this.heard(report, false)) return;
     // The host moved the window: what was wanted before is compared anew,
-    // and a target that kept failing may be tried again.
+    // and a target that kept failing has its tries again; a wait under way
+    // is still waited out, so nothing goes at once (#766 review P2-01).
     if (!this.sending) this.target = undefined;
-    if (this.failed && this.retry === null) this.failed = null;
+    this.failed = null;
     this.refollow();
   }
 
@@ -217,7 +218,13 @@ export class DepthFollower {
     if (this.inert() || this.sending || this.retry !== null) return;
     if (this.epoch === null || depth === undefined || depth === this.actual)
       return;
-    if (this.spent(depth)) return;
+    if (this.spent(depth)) {
+      // The last try is the whole canvas's, though the depth was measured
+      // again and took its place as the target (#766 review P2-02).
+      if (depth !== null && this.actual !== null && !this.spent(null))
+        this.aim(null);
+      return;
+    }
     const wanted = this.last?.depth;
     const before = this.revision;
     this.sending = true;

@@ -490,3 +490,54 @@ for (const how of ["fail", "unplaced"] as const)
     timers.advance(60000);
     assert.equal(native.calls.length, 0, "already there: nothing to retry");
   });
+
+test("a host that recovers during the last wait is asked again (#766 review P2-01)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  // The fifth wait: the host places the window on its own and says so.
+  native.state.depth = 192;
+  native.state.known = true;
+  native.state.revision++;
+  it.hostSaid({ depth: 192, known: true, revision: native.state.revision });
+  timers.advance(5000);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [384],
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, 384);
+});
+
+test("the last try for the whole canvas is made though the depth was measured again meanwhile (#766 review P2-02)", async () => {
+  const native = host(192);
+  const { it, timers } = follower(native);
+  await claimed(native);
+  it.follow(384, true);
+  for (const wait of [500, 1000, 2000, 4000]) {
+    native.calls.splice(0).at(-1)!.answer("unplaced");
+    await tick();
+    timers.advance(wait);
+  }
+  native.calls.splice(0).at(-1)!.answer("unplaced");
+  await tick();
+  it.follow(384, true);
+  timers.advance(5000);
+  assert.deepEqual(
+    native.calls.map((call) => call.depth),
+    [null],
+    "the tries for 384 are used up: the whole canvas cuts nothing off",
+  );
+  native.calls.shift()!.answer();
+  await tick();
+  assert.equal(it.actual, null);
+});
