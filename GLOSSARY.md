@@ -4,7 +4,8 @@
 
 | 术语 | 含义 | 不要叫 |
 |---|---|---|
-| 工作场所 | Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家，常浩做事的地方；结构相同，能力各异（ADR-0001；Antigravity 自 #640 起，能力表 `hud/places.ts`） | 智能体卡、各家面板 |
+| 工作场所 | Claude、Codex、ChatGPT、Antigravity、DeepSeek 五家（Antigravity 2026-12-02 纳入，#640），常浩做事的地方；结构相同，能力各异，差异只写在能力表（ADR-0001） | 智能体卡、各家面板 |
+| 能力表 | 每家能做什么的一张表：工作场所 / 飞书工作台 / 其他，读额度 / 余额 / 读不到，接力里发起 / 审核 / 不参与，回执怎么收（ADR-0001 第 6 条） | 各家配置、能力清单 |
 | 飞书工作台 | Hermes：两个飞书机器人的在岗、定时任务、最近被问、断线；不进「等你」和接力 | 工作场所之一 |
 | 工作实例 | 工作场所里的一个会话、任务或回合，带它的观察通道 | 场所、条目 |
 | 观察通道 | 驿窗知道一个工作实例状态的途径：会话记录、钩子、桌面观察器、Chrome 插件、提问流等 | 数据源（太宽） |
@@ -22,7 +23,7 @@
 | 外层展出卡 | 点开小签看到的卡：卡头、等你、在跑、刚回复 | 待审批卡（只是其中一种） |
 | 内层接力卡 | 从外层卡头纸飞机、会话行的「接力」小签或 ChatGPT 卡的接力行进入的接力时间线；卡上「上一单 / 下一单」按要你管 → 在动 → 静着切（#427） | 接力看板 |
 | 概览通道 | 悬停小收据和整张看板，和操作路径并行 | 第四层 |
-| 个性化白名单 | 允许各家不同的地方：小人与动效、印章颜色、脚印读数、ChatGPT 两栏内容、DeepSeek 余额、Hermes 整块 | — |
+| 个性化白名单 | 允许各家不同的地方，清单只写在 ADR-0001 第 6 条，这里不再抄一份 | — |
 | 三种「先看哪条」 | 有意不同，不要统一：**小签**（侧栏边上的提醒）和待审批卡、「等待处理」、回复卡下方「待审批」都是最新在前（DECIDED 第 29、106 行，#653）；**面板会话行**挂这个会话最旧的那条请求（`hud/panel/agent-board.ts`，按会话看最早欠下的）；**小人**盯最急的：权限 > 提问 > 方案，同级最旧（`hud/bots/mark-director.ts` `wantOf`）。另外喂给小签队列的 `waitingRequests`（`hud/panel/backlog.ts`）按最旧排，是队列的输入顺序，显示时再取最新（#563） | 排序不一致 |
 | 助手列表（设置页） | 设置 →「智能体」里能调用、能开关的助手，置顶 Claude、Codex、Hermes、Grok Bot，其余折进「其他助手」（2026-11-04 定，`app/settings/agents/AgentList.tsx`）。和侧栏的五个工作场所不是一回事：一个管「接哪些」，一个管「怎么展示」 | 工作场所 |
 | 固定场景 | `src/packages/hud/test/scenes/` 里的合成快照，契约测试和预览台共用 | mock、假数据 |
@@ -69,6 +70,7 @@
 | 术语 | 代码名 |
 |---|---|
 | 工作场所 | place、workspace；`hud/workspace.ts` 的 `workspaceOf` |
+| 能力表 | `hud/places.ts` 的 `placeOf`、`Place` |
 | 等你 | waiting、request、approval；后端 `crates/core/src/requests.rs` |
 | 待核对 | stale；`hud/stale.ts` 的 `isStale` |
 | 在跑 | running、working、busy；`hud/stale.ts` 的 `isBusy` |
