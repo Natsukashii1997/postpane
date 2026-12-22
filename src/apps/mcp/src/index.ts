@@ -290,7 +290,7 @@ serveStdio(() => {
     "hud_refresh",
     {
       description:
-        "Read the latest snapshot already published by the running app. The app owns background refresh; this tool does not start provider reads or another collector.",
+        "Read the latest snapshot already published by the running app. The app owns background refresh; this tool does not start provider reads or another collector. Texts over 500 characters are cut and say their full length.",
       inputSchema: z.object({}),
       annotations: readOnly,
     },
@@ -314,7 +314,7 @@ serveStdio(() => {
     "hud_sessions",
     {
       description:
-        "Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. Return the nextOffset to continue the same filters. Texts over 500 characters are cut and say their full length.",
+        "Page the running app’s already indexed sessions without refreshing providers or scanning transcripts. Recent is the display scope; active selects current work, all includes retained history. Filters use exact source/project IDs; search matches the recorded session presentation. Return the nextOffset to continue the same filters. Texts over 500 characters are cut and say their full length; hud_session gives one session’s whole.",
       inputSchema: z.object({
         offset: z.number().int().min(0).default(0),
         limit: z.number().int().min(1).max(200).default(100),
@@ -416,7 +416,7 @@ serveStdio(() => {
     "hud_set_preference",
     {
       description:
-        "Save a user-requested presentation preference in PostPane. Does not change client configuration.",
+        "Save a user-requested presentation preference in PostPane. Does not change client configuration. Answers with the snapshot, texts over 500 characters cut.",
       inputSchema: z.object({
         key: z.enum(["appearance", "animations"]),
         value: z.union([z.enum(["dark", "light", "system"]), z.boolean()]),

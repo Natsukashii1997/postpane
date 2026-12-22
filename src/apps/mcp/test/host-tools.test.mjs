@@ -41,6 +41,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const reply = request.method === 'host_tools'
     ? (tools ? { result: { tools } } : { error: { message: 'The app is not running' } })
     : request.method === 'host_tool' ? { result: { echoed: request.params.name } }
+    : request.method === 'sessions' && request.params.search === 'refused' ? { error: { message: 'The app is not running' } }
     : ['snapshot', 'refresh', 'sessions', 'session_detail', 'set_setting'].includes(request.method)
       ? { result: { nextOffset: null, items: [{ id: 's1', title: '修登录', tokens: 12, liveFacts: { prompt: '问😀'.repeat(400), message: '短答' } }] } }
     : request.method === 'relay_to_chatgpt'
@@ -926,6 +927,13 @@ test("listings cut long texts and say how long they were; one session's detail s
       cut,
     );
     assert.deepEqual(await read("hud_session", { id: "s1" }), answer(whole));
+    // What the app refuses is still an error, its words as they are.
+    const refused = await client.callTool({
+      name: "hud_sessions",
+      arguments: { search: "refused" },
+    });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.content[0].text, "The app is not running");
   } finally {
     await client.close();
   }

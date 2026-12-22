@@ -79,8 +79,9 @@ as the turn's sub-agent timeline. Existing content stays visible while that sess
 facts refresh; unrelated snapshots do not re-read a cold detail. These queries
 use committed local facts and do not start collection or provider requests.
 Local MCP exposes the same queries as `hud_sessions` and `hud_session`. Listings and the snapshot
-cut texts over 500 characters and say their full length (#765); `hud_session`
-gives them whole. Synthetic
+cut texts over 500 characters and say their full length (#765); a session's
+own texts are whole in `hud_session`, while a waiting approval's plan or diff
+is given only by its start. Synthetic
 responses are available only after explicit `--demo`; failures never activate
 sample data.
 
