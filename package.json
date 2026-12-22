@@ -32,6 +32,8 @@
     "test:plugins": "node --test src/crates/platform/src/deepseek_plugin/*.test.mjs",
     "test:host": "node --test src/crates/host/src/*.test.mjs",
     "test:extension": "node scripts/test-extension.mjs",
+    "test:extension:live": "node scripts/test-extension.mjs live",
+    "test:extension:rest": "node scripts/test-extension.mjs rest",
     "test:core": "cargo test --workspace",
     "mcp": "pnpm --filter @agent-hud/mcp run start"
   },
