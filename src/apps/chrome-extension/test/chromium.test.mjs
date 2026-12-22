@@ -2771,27 +2771,93 @@ for (const change of [
   );
 }
 
-test("a limited tab does not hide the answer another tab of the same chat shows (#770 review P2-01)", async () => {
-  const { page, id, url } = await cutPage(73702);
-  const limited = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
-  served.set(url, answer("另一页的完整回信"));
+const limitedChat = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
+/** Reads conversation `id` again while the answer to `prompt` is awaited. */
+const readingFor = (id, prompt) =>
+  worker.evaluate(
+    async ([id, prompt]) => {
+      awaiting.set(id, { prompt });
+      try {
+        return await readAgain(id);
+      } finally {
+        awaiting.delete(id);
+      }
+    },
+    [id, prompt],
+  );
+/** Conversation `n` limited in a tab behind another that shows `words`,
+ * the answer to p8. */
+async function limitedBehind(n, words) {
+  const opened = await cutPage(n);
+  served.set(opened.url, answer(words));
   const other = await context.newPage();
-  await other.goto(url);
-  served.set(url, limited);
+  await other.goto(opened.url);
+  await other.bringToFront();
+  served.set(opened.url, limitedChat);
+  await opened.page.reload();
+  await listed(opened.id);
+  const close = async () => {
+    await other.close();
+    await opened.page.close();
+  };
+  return { ...opened, close };
+}
+
+test("a limited tab does not hide the answer another tab of the same chat shows (#770 review P2-01)", async () => {
+  const { id, url, close } = await limitedBehind(73702, "另一页的完整回信");
+  try {
+    const before = loads.get(url);
+    const read = await readingFor(id, "p8");
+    assert.deepEqual([read.outcome, read.heldBy], ["told", undefined]);
+    assert.equal(loads.get(url), before, "asked, not loaded again");
+    // Not known which prompt is awaited: loaded again first, then asked.
+    const unknown = await reading(id);
+    assert.deepEqual([unknown.outcome, unknown.reloaded], ["told", true]);
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("another tab left at an older turn does not keep the limited one from loading again (#770 review P2-03)", async () => {
+  const { id, url, close } = await limitedBehind(73703, "上一轮的回信");
+  try {
+    // The limit is over, and nobody has touched the limited tab.
+    served.set(
+      url,
+      answer("本轮的回信").replace('"p8"', '"p10"').replace('"m9"', '"m11"'),
+    );
+    const before = loads.get(url);
+    const read = await readingFor(id, "p10");
+    assert.deepEqual([read.outcome, read.promptId], ["told", "p10"]);
+    assert.equal(loads.get(url), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a limited tab behind others is not brought in front (#770 review P3-05)", async () => {
+  const { page, id, url } = await cutPage(73704);
+  served.set(url, limitedChat);
   await page.reload();
   await listed(id);
-  const before = loads.get(url);
-  const read = await reading(id);
-  assert.deepEqual([read.outcome, read.heldBy], ["told", undefined]);
-  assert.equal(loads.get(url), before, "asked, not loaded again");
-  await other.close();
-  await page.close();
+  const front = await context.newPage();
+  try {
+    await front.bringToFront();
+    const read = await reading(id);
+    assert.deepEqual(
+      [read.outcome, read.heldBy, read.reloaded, read.fronted],
+      ["unloaded", "limited", true, false],
+    );
+  } finally {
+    await front.close();
+    await page.close();
+  }
 });
 
 test("a temporary chat limit is unloaded, even in front or on a fresh read, until the same chat returns", async () => {
   const { page, id, url } = await cutPage(73701);
-  const limited = `<main><div><span role="alert">由于受到临时限制，此聊天暂时无法加载。请稍后重试。</span><button type="button">再试一次</button></div></main>`;
-  served.set(url, limited);
+  served.set(url, limitedChat);
   await page.reload();
   await listed(id);
   await page.evaluate(

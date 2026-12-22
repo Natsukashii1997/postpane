@@ -1354,9 +1354,9 @@ async function readAgain(conversation, anew = false) {
   const why = {};
   // A chat ChatGPT limits for now (#737) keeps its notice up however long
   // the limit is over: loaded again once too. First another tab of it is
-  // asked, which costs ChatGPT nothing (#770 review).
-  if (answer?.limited)
-    answer = (await toldElsewhere(tabId, conversation)) ?? answer;
+  // asked for the answer awaited, which costs ChatGPT nothing (#770 review).
+  if (answer?.limited && wait?.prompt)
+    answer = (await toldElsewhere(tabId, conversation, wait.prompt)) ?? answer;
   // No composer is required for a read. Trying to reload a writing
   // page would be refused, also skipping the safe sibling/redraw checks.
   const readingStream =
@@ -1372,6 +1372,10 @@ async function readAgain(conversation, anew = false) {
     if (!held || anew) answer = await (held ? ask() : settled());
     if (!held) at.reloaded = true;
   }
+  // Not known which prompt is awaited: another tab's answer may be an older
+  // one's, so it is asked only once loading again did not help.
+  if (answer?.limited && !wait?.prompt)
+    answer = (await toldElsewhere(tabId, conversation)) ?? answer;
   // Loaded again in the background, it may draw nothing (L-96).
   const blank =
     !!at.reloaded && doubtful(answer) && !answer.streaming && !answer.limited;
@@ -1441,10 +1445,11 @@ async function answeredElsewhere(tabId, conversation, answer) {
   return proof?.told && proof.promptId === answer.promptId ? proof : null;
 }
 
-// What another listed tab of the conversation says, its answer told: a tab
-// limited for now has no prompt of its own to compare, so PostPane holds the
-// answer to the words it waits on, as with any read.
-async function toldElsewhere(tabId, conversation) {
+// What another listed tab of the conversation says, its answer told, for a
+// tab limited for now. Only an answer to `prompt` when it is known: a tab
+// left at an older turn must not keep the limited one from loading again.
+// PostPane holds it to the words it waits on, as with any read.
+async function toldElsewhere(tabId, conversation, prompt) {
   const other = [...pages].find(
     ([id, p]) => id !== tabId && p.conversation === conversation,
   );
@@ -1452,7 +1457,7 @@ async function toldElsewhere(tabId, conversation) {
   const said = await by(Date.now() + ASK_BY, () =>
     chrome.tabs.sendMessage(other[0], { op: "reread", conversation }),
   );
-  return said?.told ? said : null;
+  return said?.told && (!prompt || said.promptId === prompt) ? said : null;
 }
 
 // No visible change is a reason to ask the renderer, never proof of
