@@ -139,34 +139,80 @@ fn words_sent_after_the_wait_gave_up_keep_the_prompt_the_extension_names_later()
     assert_eq!(phase(&desk, &handoff.id), Phase::Replied);
 }
 
+/// #579, #647 (owner, 2026-12-22): with no id known, a prompt the page shows
+/// only as an attachment says nothing of whose it is, long words or short.
 #[test]
-fn words_with_no_prompt_known_count_an_attachment_only_when_long() {
-    // Long words from before ids: the attachment is theirs.
+fn words_with_no_prompt_known_never_count_an_attachment() {
+    for brief in [long_brief().as_str(), "改动如下"] {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let handoff = opened_with(&desk, &lines, brief, None);
+        for (at, id) in [(3, Some("p1")), (4, None)] {
+            desk.observe(
+                &answered(ATTACHED, id, "审查出口：通过\n结论：通过", "m1"),
+                at,
+            );
+            assert_eq!(phase(&desk, &handoff.id), Phase::Delivered);
+        }
+        // Nor any other prompt of the person's.
+        desk.observe(&answered("粘贴的文本 讲讲这个", None, "我的回答", "m8"), 5);
+        assert_eq!(phase(&desk, &handoff.id), Phase::Delivered);
+        // The very words, drawn as sent, are still its own.
+        desk.observe(
+            &answered(brief, None, "审查出口：返修\n结论：需修改", "m2"),
+            6,
+        );
+        assert_eq!(phase(&desk, &handoff.id), Phase::Replied);
+    }
+}
+
+/// #647: a later round not known to have gone in takes no older answer whose
+/// prompt is an attachment; once its prompt is known, that one's alone.
+#[test]
+fn a_round_not_confirmed_takes_no_older_attachment() {
     let (_temp, desk) = desk_of(5);
     let lines = Fake::default();
-    let handoff = opened_with(&desk, &lines, &long_brief(), None);
+    let handoff = opened_with(&desk, &lines, "改动如下", Some("p1"));
     desk.observe(
-        &answered(ATTACHED, Some("p1"), "审查出口：返修\n结论：需修改", "m1"),
+        &answered("改动如下", Some("p1"), "审查出口：返修\n结论：需修改", "m1"),
         3,
     );
-    assert_eq!(phase(&desk, &handoff.id), Phase::Replied);
-    // Short words never became one: an attachment is the person's own.
-    let (_temp, desk) = desk_of(5);
-    let lines = Fake::default();
-    let handoff = opened_with(&desk, &lines, "改动如下", None);
-    desk.observe(&answered(ATTACHED, None, "我的回答", "m9"), 3);
-    assert_eq!(phase(&desk, &handoff.id), Phase::Delivered);
-    // Nor any other prompt of the person's.
-    desk.observe(&answered("粘贴的文本 讲讲这个", None, "我的回答", "m8"), 4);
-    assert_eq!(phase(&desk, &handoff.id), Phase::Delivered);
+    desk.act(&lines, &handoff.id, "back", 3).unwrap();
+    lines.send_fails.set(true);
+    assert!(desk
+        .start(&lines, "s1", None, "t", None, &long_brief(), false, 4)
+        .is_err());
+    let rounds = || {
+        let book = desk.lock();
+        let kept = book.get(&handoff.id).unwrap();
+        kept.steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Reply)
+            .count()
+    };
+    desk.observe(
+        &answered(ATTACHED, Some("p0"), "审查出口：通过\n结论：通过", "m0"),
+        5,
+    );
+    assert_eq!(rounds(), 1, "an older answer is not this round's");
+    let request = lines.requests.borrow().last().unwrap().clone();
+    desk.observe(
+        &json!({"type":"sent","requestId":request,"ok":true,"promptId":"p2"}),
+        6,
+    );
+    desk.observe(
+        &answered(ATTACHED, Some("p2"), "审查出口：返修\n结论：需修改", "m2"),
+        7,
+    );
+    assert_eq!(rounds(), 2, "its own is, by its prompt");
 }
 
 /// The owner's 「#348 解冲突定向复核」 (`h1a1f38f8b6200`), replayed: a long
-/// first brief went in with no id known (the extension of 19:27), ChatGPT
-/// answered in 9 minutes, nothing was told for 30, the round trip stopped.
-/// Read again by the new extension, the answer is taken and goes back (S1).
+/// first brief went in with no id known, ChatGPT answered in 9 minutes, the
+/// round trip stopped at 30. Read again, an answer whose prompt shows only
+/// as an attachment is left to the owner since #579: it stays stopped.
 #[test]
-fn the_owners_stuck_review_is_taken_when_read_again() {
+fn the_owners_stuck_review_is_left_to_the_owner_when_no_prompt_is_known() {
     let (_temp, desk) = desk_of(5);
     let lines = Fake::default();
     let handoff = opened_with(&desk, &lines, &long_brief(), None);
@@ -176,23 +222,15 @@ fn the_owners_stuck_review_is_taken_when_read_again() {
     );
     let late = 3 + book::REPLY_WAIT_MS + 1;
     assert!(desk.late(late));
-    assert!(
-        !desk.lock().get(&handoff.id).unwrap().auto,
-        "stopped for no answer"
-    );
-    let reply = "1. 解冲突成立\n审查出口：通过\n结论：通过";
-    let read_again = json!({"type":"turn","phase":"complete","conversation":"c-new","reply":reply,
+    let read_again = json!({"type":"turn","phase":"complete","conversation":"c-new",
+        "reply":"1. 解冲突成立\n审查出口：通过\n结论：通过",
         "messageId":"1eec6d53","prompt":ATTACHED,"promptId":"6482f36e","reread":true});
     desk.observe(&read_again, late + 60_000);
-    assert_eq!(phase(&desk, &handoff.id), Phase::Replied);
     desk.catch_up(&lines, late + 61_000);
-    assert_eq!(replies(&lines), 1, "the answer goes back once");
-    assert!(sent_as(&lines, "reply")[0].1.contains("解冲突成立"));
-    assert_eq!(
-        desk.lock().get(&handoff.id).unwrap().status,
-        Status::Closed,
-        "a pass ends it"
-    );
+    assert_eq!(replies(&lines), 0, "nothing goes back as its answer");
+    let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert!(!kept.auto && kept.live(), "stopped, open for the owner");
+    assert!(kept.halt.is_some(), "and says why");
 }
 
 /// #544: the words are held to only when the page names no prompt

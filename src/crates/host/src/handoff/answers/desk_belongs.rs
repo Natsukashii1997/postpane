@@ -23,9 +23,9 @@
 //! the prompt each finished turn answers. Two ids decide alone, whatever the
 //! page shows: a long brief ChatGPT made an attachment showed no words, and
 //! its answer waited unclaimed. The words above are held to only when an id
-//! is missing (words from before, or a page that showed none); then a turn
-//! whose prompt is only that attachment counts for words long enough to
-//! have been made one.
+//! is missing (words from before, or a page that showed none). A prompt that
+//! is only that attachment says nothing of whose it is, so then its turn is
+//! not taken and is left to the person (#579, #647; owner, 2026-12-22).
 use super::Desk;
 use crate::handoff::book::{tagged, untagged, Book, Handoff, StepKind, EXCERPT};
 use serde_json::Value;
@@ -72,23 +72,13 @@ pub(super) fn answers(handoff: &Handoff, prompt: Option<&str>, prompt_id: Option
     };
     words
         .filter(|text| !text.trim().is_empty())
-        .is_some_and(|text| {
-            held_to(prompt, text, &handoff.request()) || (cut(text) && attached(prompt))
-        })
+        .is_some_and(|text| held_to(prompt, text, &handoff.request()))
 }
 
-/// Whether a step kept only the start of the words (`EXCERPT` characters
-/// and 「…」): words long enough for ChatGPT to make an attachment of.
+/// Whether a step kept only the start of the words: `EXCERPT` characters
+/// and 「…」.
 fn cut(asked: &str) -> bool {
     asked.chars().count() == EXCERPT + 1 && asked.ends_with('…')
-}
-
-/// Whether a prompt is only the attachment ChatGPT made of a long paste:
-/// its name and kind, 「粘贴的文本 (1).txt文档」 or "Pasted text.txt Document".
-fn attached(prompt: &str) -> bool {
-    let name: String = prompt.split_whitespace().collect();
-    let pasted = name.starts_with("粘贴的文本") || name.to_lowercase().starts_with("pastedtext");
-    pasted && name.contains(".txt") && name.chars().count() <= 60
 }
 
 /// Whether `prompt`, held to as the module says, is `asked` as a step keeps
