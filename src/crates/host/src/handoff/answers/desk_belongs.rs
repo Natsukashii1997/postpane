@@ -111,6 +111,18 @@ pub(super) fn unnamed(
         })
 }
 
+/// Whether prompt `prompt_id` in `conversation` is known to be other words
+/// than its live handoff's last (#775): both ids are there and differ. While
+/// newer words are not known to have gone in, the id kept is of those before
+/// them, and tells nothing.
+pub(super) fn another(book: &Book, conversation: &str, prompt_id: Option<&str>) -> bool {
+    prompt_id.is_some()
+        && book.for_conversation(conversation).is_some_and(|h| {
+            let asked = h.last_asked().and_then(|step| step.asked_id.as_deref());
+            h.unanswered().is_none() && asked.is_some() && asked != prompt_id
+        })
+}
+
 /// Whether `prompt`, held to as the module says, is `asked` as a step keeps
 /// it, the words of `request`.
 fn held_to(prompt: &str, asked: &str, request: &str) -> bool {
@@ -175,7 +187,11 @@ impl Desk {
                 message["promptId"].as_str(),
             )
         };
-        if message["phase"] == "complete" && (message["unreadable"] == true || unnamed()) {
+        let unreadable = || {
+            message["unreadable"] == true
+                && !another(&self.lock(), conversation, message["promptId"].as_str())
+        };
+        if message["phase"] == "complete" && (unreadable() || unnamed()) {
             "unreadable"
         } else if took {
             "taken"

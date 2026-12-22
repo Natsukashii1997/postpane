@@ -42,18 +42,86 @@ fn unreadable_prompt_is_not_accepted_even_when_its_id_matches() {
     assert!(!desk.tell(&lines, 9));
 }
 
-/// #773 review P2-04: the person's own attachment, by its id. It stops the
-/// round trip as before; the session is not told it may be the answer.
+/// The person's own attachment in that conversation, by its id (#775): it is
+/// no trouble of the review's, which goes on waiting. Its own answer, when
+/// that cannot be read, still stops it and is told of, once.
 #[test]
-fn an_unreadable_prompt_known_to_be_another_is_not_told_of() {
+fn an_unreadable_prompt_known_to_be_another_changes_nothing() {
+    let (temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p-asked".into());
+    let handoff = opened(&desk, &lines);
+    let before = desk.lock().get(&handoff.id).unwrap().steps.len();
+    assert!(!desk.observe(&unreadable(), 3));
+    let waiting = desk.lock().get(&handoff.id).unwrap().clone();
+    assert!(waiting.auto && waiting.in_flight() && waiting.halt.is_none());
+    assert_eq!(waiting.steps.len(), before, "nothing on the card");
+    assert!(!desk.tell(&lines, 4));
+    let log = std::fs::read_to_string(turns_path(&temp.path().join("data"))).unwrap();
+    let row: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(row["outcome"], "unmatched");
+    assert_eq!(row["promptUnreadable"], true);
+
+    let mut own = unreadable();
+    own["promptId"] = json!("p-asked");
+    own["messageId"] = json!("own-answer");
+    assert!(desk.observe(&own, 5));
+    assert_eq!(desk.projection(6)[0]["halt"], hint());
+    assert!(desk.tell(&lines, 7));
+    assert_eq!(replies(&lines), 1);
+    assert!(!desk.observe(&own, 8));
+    assert!(!desk.tell(&lines, 9));
+}
+
+/// Another prompt's attachment adds no line to a handoff the person paused.
+#[test]
+fn an_unreadable_prompt_known_to_be_another_adds_nothing_to_a_pause() {
     let (_temp, desk) = desk();
     let lines = Fake::default();
     *lines.asked_as.borrow_mut() = Some("p-asked".into());
-    opened(&desk, &lines);
-    assert!(desk.observe(&unreadable(), 3));
-    assert_eq!(desk.projection(4)[0]["halt"], hint());
-    assert!(!desk.tell(&lines, 5));
-    assert_eq!(replies(&lines), 0);
+    let handoff = opened(&desk, &lines);
+    desk.act(&lines, &handoff.id, "pause", 3).unwrap();
+    let before = desk.lock().get(&handoff.id).unwrap().steps.len();
+    assert!(!desk.observe(&unreadable(), 4));
+    assert_eq!(desk.lock().get(&handoff.id).unwrap().steps.len(), before);
+}
+
+/// While newer words are not known to have gone in, the last id kept is the
+/// words' before them: a prompt with another id may be the newer ones.
+#[test]
+fn an_unreadable_prompt_may_be_the_words_not_known_to_have_gone_in() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p-asked".into());
+    let Started::Opening { handoff, .. } = ruled(&desk, &lines, "s1", "L2", None, 1).unwrap()
+    else {
+        panic!()
+    };
+    let mut first = reply_as(asked(), FIX, "m1");
+    first["promptId"] = json!("p-asked");
+    desk.observe(&first, 3);
+    desk.drive(&lines, 4);
+    lines.send_fails.set(true);
+    assert!(ruled(&desk, &lines, "s1", "L2", None, 5).is_err());
+    lines.send_fails.set(false);
+    let before = desk.lock().get(&handoff.id).unwrap().clone();
+    assert!(before.unanswered().is_some());
+    assert!(
+        !before.auto,
+        "stopped already, as not known to have gone in"
+    );
+    let told = replies(&lines);
+    assert!(desk.observe(&unreadable(), 6));
+    let kept = desk.lock().get(&handoff.id).unwrap().clone();
+    // One more line on the card; why it stopped stays, and no notice goes.
+    assert_eq!(kept.halt, before.halt);
+    assert_eq!(kept.steps.len(), before.steps.len() + 1);
+    assert!(!desk.tell(&lines, 7));
+    assert_eq!(replies(&lines), told);
+    assert_eq!(
+        kept.steps.last().unwrap().text.as_deref(),
+        Some(hint().as_str())
+    );
 }
 
 /// #773 review P2-05: an older version cannot read a new `cause` and sets
