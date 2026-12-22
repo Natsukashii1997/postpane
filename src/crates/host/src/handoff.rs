@@ -1169,7 +1169,8 @@ impl Desk {
                     return false;
                 };
                 if !whole && !belongs::fits(book, conversation, prompt, prompt_id) {
-                    return false;
+                    return belongs::unnamed(book, conversation, prompt, prompt_id)
+                        && prompt::left_unread(book, conversation, at);
                 }
                 let took = whole || book.replied(conversation, reply, message_id, at);
                 if let Some(id) = id.filter(|_| took) {

@@ -2,6 +2,7 @@
 //! prompt they went in as, ChatGPT's id for it, not by how the page draws
 //! them. A long brief ChatGPT made an attachment drew no words, and its
 //! answer waited unclaimed (19:27 「#348 解冲突定向复核」).
+use super::super::prompt::prompt_unread;
 use super::*;
 
 const ATTACHED: &str = "粘贴的文本 (1)(1).txt文档";
@@ -220,17 +221,58 @@ fn the_owners_stuck_review_is_left_to_the_owner_when_no_prompt_is_known() {
         &json!({"type":"turn","phase":"start","conversation":"c-new","prompt":ATTACHED}),
         3,
     );
-    let late = 3 + book::REPLY_WAIT_MS + 1;
-    assert!(desk.late(late));
-    let read_again = json!({"type":"turn","phase":"complete","conversation":"c-new",
+    let answer = json!({"type":"turn","phase":"complete","conversation":"c-new",
         "reply":"1. 解冲突成立\n审查出口：通过\n结论：通过",
-        "messageId":"1eec6d53","prompt":ATTACHED,"promptId":"6482f36e","reread":true});
-    desk.observe(&read_again, late + 60_000);
-    desk.catch_up(&lines, late + 61_000);
-    assert_eq!(replies(&lines), 0, "nothing goes back as its answer");
+        "messageId":"1eec6d53","prompt":ATTACHED,"promptId":"6482f36e"});
+    // Answered in 9 minutes: said so then, not as no answer at 30 (#773
+    // review P2-01), and told once however often it is read.
+    let at = 9 * 60_000;
+    assert!(desk.observe(&answer, at));
+    assert!(desk.tell(&lines, at + 1));
+    assert!(!desk.observe(&answer, at + 2));
+    assert!(!desk.tell(&lines, at + 3));
+    assert!(!desk.late(at + book::REPLY_WAIT_MS + 1));
     let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert!(kept.last_reply().is_none(), "not taken as its answer");
     assert!(!kept.auto && kept.live(), "stopped, open for the owner");
-    assert!(kept.halt.is_some(), "and says why");
+    assert!(kept.halt.unwrap().starts_with(&prompt_unread()));
+    let told = sent_as(&lines, "reply");
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].1.contains("请常浩打开") && !told[0].1.contains("没回信"),
+        "{}",
+        told[0].1
+    );
+}
+
+/// #773 review P3-01: sent with an id, answered with none.
+#[test]
+fn an_attachment_with_no_id_is_not_an_answer_to_words_with_one() {
+    let (_temp, desk) = desk_of(5);
+    let lines = Fake::default();
+    let handoff = opened_with(&desk, &lines, &long_brief(), Some("p1"));
+    desk.observe(
+        &answered(ATTACHED, None, "审查出口：通过\n结论：通过", "m1"),
+        3,
+    );
+    let kept = desk.lock().get(&handoff.id).cloned().unwrap();
+    assert_eq!((kept.phase, kept.auto), (Phase::Delivered, false));
+}
+
+/// An attachment of the person's own stops nothing: another id says so, or
+/// words too short for ChatGPT to make one of.
+#[test]
+fn an_attachment_known_to_be_another_prompt_stops_nothing() {
+    for (brief, asked, id) in [
+        (long_brief(), Some("p1"), Some("p9")),
+        ("改动如下".to_owned(), None, Some("p9")),
+    ] {
+        let (_temp, desk) = desk_of(5);
+        let lines = Fake::default();
+        let handoff = opened_with(&desk, &lines, &brief, asked);
+        assert!(!desk.observe(&answered(ATTACHED, id, "自己的回答", "m1"), 3));
+        assert!(desk.lock().get(&handoff.id).unwrap().auto);
+    }
 }
 
 /// #544: the words are held to only when the page names no prompt

@@ -152,6 +152,7 @@ pub(super) fn notice_text(handoff: &Handoff, trouble: &Trouble) -> String {
             "当时 ChatGPT 已经答完，但标签页没画出回信，自动往返已经停下。仍未收回时可点开原 ChatGPT 标签页核实。{}。先不要再调用 relay_to_chatgpt 重送。",
             later(handoff)
         ),
+        Trouble::PromptUnread => "ChatGPT 在那个对话里答完了一轮，但页面上看不到这一轮的提问（多半被 ChatGPT 做成了附件），认不出回的是不是这次送审，驿窗没有收下，自动往返已经停下。请向常浩说明，请常浩打开那个 ChatGPT 对话核对。先不要再调用 relay_to_chatgpt 重送，也不要当成审查已通过。".to_owned(),
         // Not ChatGPT being slow: what to fix is PostPane's extension (#548).
         Trouble::PageChanged(what) => format!(
             "{what}。这不是 ChatGPT 没回信：页面改了样子，驿窗读不到回信，这次接力交常浩处理（要先修驿窗的 Chrome 插件）。先不要再调用 relay_to_chatgpt 重送，请向常浩说明是 ChatGPT 页面改版、驿窗认不出页面。"

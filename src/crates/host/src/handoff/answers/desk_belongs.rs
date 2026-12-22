@@ -75,10 +75,40 @@ pub(super) fn answers(handoff: &Handoff, prompt: Option<&str>, prompt_id: Option
         .is_some_and(|text| held_to(prompt, text, &handoff.request()))
 }
 
-/// Whether a step kept only the start of the words: `EXCERPT` characters
-/// and 「…」.
+/// Whether a step kept only the start of the words (`EXCERPT` characters
+/// and 「…」): words long enough for ChatGPT to make an attachment of.
 fn cut(asked: &str) -> bool {
     asked.chars().count() == EXCERPT + 1 && asked.ends_with('…')
+}
+
+/// Whether a prompt is only the attachment ChatGPT made of a long paste:
+/// its name and kind, 「粘贴的文本 (1).txt文档」 or "Pasted text.txt Document".
+fn attached(prompt: &str) -> bool {
+    let name: String = prompt.split_whitespace().collect();
+    let pasted = name.starts_with("粘贴的文本") || name.to_lowercase().starts_with("pastedtext");
+    pasted && name.contains(".txt") && name.chars().count() <= 60
+}
+
+/// Whether a finished turn in `conversation` may be the answer waited for,
+/// and nothing says so: its prompt shows only as an attachment, the words
+/// sent were long enough to be made one, and an id is missing (#579, #647).
+/// It is not taken; the person is asked to look (`left_unread`).
+pub(super) fn unnamed(
+    book: &Book,
+    conversation: &str,
+    prompt: Option<&str>,
+    prompt_id: Option<&str>,
+) -> bool {
+    prompt.is_some_and(attached)
+        && book.for_conversation(conversation).is_some_and(|h| {
+            // Words not known to have gone in have said so already.
+            h.in_flight()
+                && h.unanswered().is_none()
+                && h.last_asked().is_some_and(|step| {
+                    step.text.as_deref().is_some_and(cut)
+                        && (step.asked_id.is_none() || prompt_id.is_none())
+                })
+        })
 }
 
 /// Whether `prompt`, held to as the module says, is `asked` as a step keeps
@@ -134,9 +164,18 @@ impl Desk {
             )
     }
     /// How the turn log names what became of a turn: `taken`, `unmatched`
-    /// (another prompt's answer) or `unused`.
+    /// (another prompt's answer), `unreadable` (nothing says whose) or
+    /// `unused`.
     pub(super) fn outcome(&self, took: bool, message: &Value, conversation: &str) -> &'static str {
-        if message["phase"] == "complete" && message["unreadable"] == true {
+        let unnamed = || {
+            unnamed(
+                &self.lock(),
+                conversation,
+                message["prompt"].as_str(),
+                message["promptId"].as_str(),
+            )
+        };
+        if message["phase"] == "complete" && (message["unreadable"] == true || unnamed()) {
             "unreadable"
         } else if took {
             "taken"

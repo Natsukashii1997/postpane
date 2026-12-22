@@ -34,6 +34,12 @@ fn unreadable_prompt_is_not_accepted_even_when_its_id_matches() {
     assert!(!desk.observe(&unreadable(), 5), "no duplicate stop step");
     assert!(!desk.catch_up(&lines, 6));
     assert_eq!(replies(&lines), 0);
+    // The session is told once what to do, and nothing is added after.
+    assert!(desk.tell(&lines, 7));
+    let told = sent_as(&lines, "reply");
+    assert!(told[0].1.contains("请常浩打开"), "{}", told[0].1);
+    assert!(!desk.observe(&unreadable(), 8));
+    assert!(!desk.tell(&lines, 9));
 }
 
 #[test]

@@ -55,6 +55,9 @@ pub enum Trouble {
     /// Another handoff bound its ChatGPT conversation, and it closed
     /// (#544, gap 15): why, as the step says.
     TakenOver(String),
+    /// ChatGPT finished, and the page does not show which prompt it
+    /// answers: not taken; the auto round trip stopped (#579, #647).
+    PromptUnread,
 }
 
 /// The mark a step of such trouble carries: known by it, not by its words,
@@ -80,6 +83,8 @@ pub enum Cause {
     Confirmed,
     /// `opened`: another handoff took its conversation (#544).
     TakenOver,
+    /// `left_unread`: finished, its prompt not to be read (#579, #647).
+    PromptUnread,
 }
 
 impl Step {
@@ -114,6 +119,7 @@ impl Handoff {
                 Trouble::NoAnswer(self.wait_over(step.at).unwrap_or(Waited::Unverified))
             }
             Cause::Undrawn if self.live() && !self.auto => Trouble::Undrawn,
+            Cause::PromptUnread if self.live() && !self.auto => Trouble::PromptUnread,
             // Its answer, come since, moved it on; so did word it went in.
             Cause::Unconfirmed if self.live() && self.unanswered().is_some() => {
                 Trouble::Unconfirmed
@@ -235,7 +241,7 @@ impl Book {
         handoff.updated_at = now;
     }
     /// The step `overdue` just put down for `id` is of trouble `cause`.
-    pub(super) fn caused_last(&mut self, id: &str, cause: Cause) {
+    pub(in crate::handoff) fn caused_last(&mut self, id: &str, cause: Cause) {
         if let Some(step) = self.get_mut(id).and_then(|h| h.steps.last_mut()) {
             step.cause = Some(cause);
         }
