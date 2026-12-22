@@ -6,6 +6,7 @@
 //! that opening the tab takes it in. So do reads that find the page behind:
 //! an earlier round's prompt its newest (#699).
 use super::Desk;
+use crate::handoff::book::LIMITED_READ;
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
 
@@ -80,7 +81,14 @@ impl Desk {
         } else {
             outcome
         };
-        let changed = self.change(|book| book.reread_result(&id, observed, now));
+        // Kept apart from a page merely not loaded: the stop says so (#737).
+        let limited = observed == Some("unloaded") && message["heldBy"] == LIMITED_READ;
+        let read = if limited {
+            Some(LIMITED_READ)
+        } else {
+            observed
+        };
+        let changed = self.change(|book| book.reread_result(&id, read, now));
         let changed = changed || taken_back;
         // The same outcome, read after read: one may be passing.
         let times = {

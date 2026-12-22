@@ -29,6 +29,7 @@ use std::{
 };
 
 pub mod asks;
+mod sweep;
 #[cfg(test)]
 mod tests;
 
@@ -36,8 +37,6 @@ mod tests;
 pub const SCRIPT: &str = include_str!("agent-hud.mjs");
 /// A note older than this belongs to a call that ended without removing it.
 pub const CALL_LIFETIME: Duration = Duration::from_secs(120);
-/// Notes, answers and asks a crashed host left behind go after a day.
-const LEFTOVER_LIFETIME: Duration = Duration::from_secs(86_400);
 /// Every version's row id starts with this.
 const ROW: &str = "agent-hud-plugin";
 
@@ -282,31 +281,6 @@ impl DeepSeekChannel {
         }
         let _ = fs::remove_file(self.directory.join("app.json"));
         Ok(())
-    }
-
-    /// Removes old check-ins and words, notes of calls that ended long ago,
-    /// and asks and answers a stopped host left behind.
-    pub fn sweep(&self, now: SystemTime) {
-        self.prompts.sweep(now);
-        if let Ok(hosts) = fs::read_dir(self.directory.join("calls")) {
-            for host in hosts.flatten() {
-                if let Ok(notes) = fs::read_dir(host.path()) {
-                    for note in notes.flatten() {
-                        if age(&note.path(), now) > CALL_LIFETIME {
-                            let _ = fs::remove_file(note.path());
-                        }
-                    }
-                }
-                let _ = fs::remove_dir(host.path());
-            }
-        }
-        if let Ok(files) = fs::read_dir(self.directory.join("asks")) {
-            for file in files.flatten() {
-                if age(&file.path(), now) > LEFTOVER_LIFETIME {
-                    let _ = fs::remove_file(file.path());
-                }
-            }
-        }
     }
 }
 

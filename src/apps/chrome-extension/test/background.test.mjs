@@ -7342,3 +7342,34 @@ test("opening 754: a writer can leave a draft even when the response never arriv
   assert.notEqual(r.pressed, false);
   assert.equal(k.writes.length, 1);
 });
+
+test("a chat ChatGPT limits for now is told once, and its data is not read either", async () => {
+  const read = async (answer) => {
+    const kit = await shadowed({ answers: Array(12).fill(answer) });
+    await kit.listeners.port({
+      type: "watch",
+      shadow: true,
+      conversations: [SHADOWED, OTHER],
+      live: [SHADOWED],
+      awaiting: [[SHADOWED, P(1)]],
+    });
+    await settle();
+    await bounded(
+      kit.listeners.port({ type: "reread", conversation: SHADOWED }),
+    );
+    await settle();
+    return {
+      told: kit.posted
+        .filter((message) => message.type === "reread")
+        .map((message) => [message.outcome, message.heldBy]),
+      reads: kit.reads().length,
+    };
+  };
+  const empty = { ok: true, loaded: false, told: false, streaming: false };
+  assert.deepEqual(await read({ ...empty, limited: true }), {
+    told: [["unloaded", "limited"]],
+    reads: 0,
+  });
+  // Merely not loaded, its data is still read.
+  assert.ok((await read(empty)).reads > 0);
+});

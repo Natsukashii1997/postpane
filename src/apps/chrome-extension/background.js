@@ -1255,6 +1255,9 @@ async function reread(conversation, anew = false, scheduled = false) {
         ["streaming", "stale", "waiting"].includes(found.outcome)));
   const report = () =>
     post({ type: "reread", conversation, ...found, ...(anew && { anew }) });
+  // A chat ChatGPT limits for now (#737) is told at once. Reading its data
+  // too would only add to what is limited.
+  if (found.heldBy === "limited") return report();
   // Two consecutive undrawn reports can pause the host. Give this
   // scheduled verification its chance first, never post a stale failure
   // over the verified turn. Other reads still report immediately.
@@ -1320,7 +1323,7 @@ async function readAgain(conversation, anew = false) {
     let answer = await ask();
     for (
       let tries = 0;
-      answer?.loaded === false && tries < REREAD_TRIES;
+      answer?.loaded === false && !answer.limited && tries < REREAD_TRIES;
       tries++
     ) {
       await new Promise((resolve) => setTimeout(resolve, REREAD_PAUSE));
@@ -1349,6 +1352,12 @@ async function readAgain(conversation, anew = false) {
   // words, nor without the network: then it is not known what is there.
   let held = false;
   const why = {};
+  // A chat ChatGPT limits for now (#737) keeps its notice up however long
+  // the limit is over: loaded again once too. First another tab of it is
+  // asked for the answer awaited, which costs ChatGPT nothing (#770 review).
+  // Not when checked anew (#669): that other tab was not loaded again.
+  if (!anew && answer?.limited && wait?.prompt)
+    answer = (await toldElsewhere(tabId, conversation, wait.prompt)) ?? answer;
   // No composer is required for a read. Trying to reload a writing
   // page would be refused, also skipping the safe sibling/redraw checks.
   const readingStream =
@@ -1364,8 +1373,13 @@ async function readAgain(conversation, anew = false) {
     if (!held || anew) answer = await (held ? ask() : settled());
     if (!held) at.reloaded = true;
   }
+  // Not known which prompt is awaited: another tab's answer may be an older
+  // one's, so it is asked only once loading again did not help.
+  if (!anew && answer?.limited && !wait?.prompt)
+    answer = (await toldElsewhere(tabId, conversation)) ?? answer;
   // Loaded again in the background, it may draw nothing (L-96).
-  const blank = !!at.reloaded && doubtful(answer) && !answer.streaming;
+  const blank =
+    !!at.reloaded && doubtful(answer) && !answer.streaming && !answer.limited;
   // A hidden page can keep its stop button long after another copy
   // has drawn the answer. Never reload or resubmit in this branch.
   let redraw = false;
@@ -1388,6 +1402,16 @@ async function readAgain(conversation, anew = false) {
     if (redrawn) answer = redrawn;
     else if (redraw) fronted = false;
   }
+  // An explicit limit is no evidence of a redesign, nor of a page to bring
+  // in front. The host's normal backoff says when to look again.
+  if (answer?.limited)
+    return {
+      outcome: "unloaded",
+      heldBy: "limited",
+      ...stood,
+      fronted,
+      ...(at.reloaded && { reloaded: true }),
+    };
   const missing = answer?.missing?.length && { missing: answer.missing };
   return {
     outcome: held && answer ? heldOutcome(answer) : outcomeOf(answer),
@@ -1420,6 +1444,21 @@ async function answeredElsewhere(tabId, conversation, answer) {
     }),
   );
   return proof?.told && proof.promptId === answer.promptId ? proof : null;
+}
+
+// What another listed tab of the conversation says, its answer told, for a
+// tab limited for now. Only an answer to `prompt` when it is known: a tab
+// left at an older turn must not keep the limited one from loading again.
+// PostPane holds it to the words it waits on, as with any read.
+async function toldElsewhere(tabId, conversation, prompt) {
+  const other = [...pages].find(
+    ([id, p]) => id !== tabId && p.conversation === conversation,
+  );
+  if (!other) return null;
+  const said = await by(Date.now() + ASK_BY, () =>
+    chrome.tabs.sendMessage(other[0], { op: "reread", conversation }),
+  );
+  return said?.told && (!prompt || said.promptId === prompt) ? said : null;
 }
 
 // No visible change is a reason to ask the renderer, never proof of
