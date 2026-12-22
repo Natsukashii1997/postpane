@@ -1,6 +1,5 @@
 //! A user turn with no readable bubble is not a review answer (#431).
 //! Show its cause through the existing stop/failure line, without new UI.
-use super::book::Cause;
 use super::Desk;
 use agent_hud_runtime::l10n;
 use serde_json::{json, Value};
@@ -15,8 +14,14 @@ pub(super) fn prompt_unread() -> String {
 impl Desk {
     /// ChatGPT finished a turn in `conversation` whose prompt cannot be
     /// read, so whose answer it is is not known: a round trip waiting there
-    /// stops, and its session is told to have the person look (#773).
-    pub(super) fn unreadable_prompt(&self, conversation: &str, at: i64) -> bool {
+    /// stops, and its session is told to have the person look (#773), but not
+    /// when `prompt_id` is known to be another prompt's.
+    pub(super) fn unreadable_prompt(
+        &self,
+        conversation: &str,
+        prompt_id: Option<&str>,
+        at: i64,
+    ) -> bool {
         let why = prompt_unread();
         self.change(|book| {
             let Some(handoff) = book
@@ -28,8 +33,10 @@ impl Desk {
             };
             if handoff.auto {
                 let stopped = book.stop(&handoff.id, &why, true, at);
-                if stopped {
-                    book.caused_last(&handoff.id, Cause::PromptUnread);
+                let asked = handoff.last_asked().and_then(|s| s.asked_id.as_deref());
+                let another = asked.is_some() && prompt_id.is_some() && asked != prompt_id;
+                if stopped && !another {
+                    book.unread_last(&handoff.id);
                 }
                 return stopped;
             }

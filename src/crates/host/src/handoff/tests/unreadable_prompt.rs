@@ -42,6 +42,35 @@ fn unreadable_prompt_is_not_accepted_even_when_its_id_matches() {
     assert!(!desk.tell(&lines, 9));
 }
 
+/// #773 review P2-04: the person's own attachment, by its id. It stops the
+/// round trip as before; the session is not told it may be the answer.
+#[test]
+fn an_unreadable_prompt_known_to_be_another_is_not_told_of() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p-asked".into());
+    opened(&desk, &lines);
+    assert!(desk.observe(&unreadable(), 3));
+    assert_eq!(desk.projection(4)[0]["halt"], hint());
+    assert!(!desk.tell(&lines, 5));
+    assert_eq!(replies(&lines), 0);
+}
+
+/// #773 review P2-05: an older version cannot read a new `cause` and sets
+/// the whole book aside, so this stop is written as a field it leaves out.
+#[test]
+fn the_stop_is_kept_in_a_field_an_older_version_leaves_out() {
+    let (_temp, desk) = desk();
+    let lines = Fake::default();
+    *lines.asked_as.borrow_mut() = Some("p-known".into());
+    let handoff = opened(&desk, &lines);
+    desk.observe(&unreadable(), 3);
+    let step = desk.lock().get(&handoff.id).unwrap().steps.last().cloned();
+    let kept = serde_json::to_value(step.unwrap()).unwrap();
+    assert_eq!(kept["promptUnread"], true);
+    assert!(kept.get("cause").is_none(), "{kept}");
+}
+
 #[test]
 fn unreadable_prompt_does_not_overwrite_a_persons_pause() {
     let (_temp, desk) = desk();

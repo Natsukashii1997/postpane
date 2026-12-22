@@ -223,6 +223,11 @@ pub struct Step {
     /// Trouble before any answer, for the session to be told of (#318).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
+    /// ChatGPT finished, its prompt not to be read (#579, #647): trouble to
+    /// tell of too, apart from `cause`, whose new values an older version
+    /// cannot read: it would set the whole book aside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_unread: bool,
     /// ChatGPT's id of the prompt words went in as (`ask`, `format`, #410).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_id: Option<String>,
@@ -267,6 +272,7 @@ impl Step {
             prompt: None,
             delivery: None,
             cause: None,
+            prompt_unread: false,
             asked_id: None,
         }
     }

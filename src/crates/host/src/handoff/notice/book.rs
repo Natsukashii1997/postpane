@@ -83,8 +83,6 @@ pub enum Cause {
     Confirmed,
     /// `opened`: another handoff took its conversation (#544).
     TakenOver,
-    /// `unreadable_prompt`: finished, its prompt not to be read (#579, #647).
-    PromptUnread,
 }
 
 impl Step {
@@ -101,7 +99,10 @@ impl Handoff {
     /// it, P3-01) and the handoff still as it left it: an answer, a retry or
     /// the auto round trip on again moved it on.
     pub fn untold(&self, since: i64) -> Option<(usize, Trouble)> {
-        let at = self.steps.iter().rposition(|step| step.cause.is_some())?;
+        let at = self
+            .steps
+            .iter()
+            .rposition(|s| s.cause.is_some() || s.prompt_unread)?;
         let step = &self.steps[at];
         // The round trip going on again is what found absent words do.
         let resumed = |s: &Step| s.kind == StepKind::Resume && step.cause == Some(Cause::Absent);
@@ -111,6 +112,9 @@ impl Handoff {
         if step.at < since || self.told.contains(&at) || moved_on {
             return None;
         }
+        if step.prompt_unread {
+            return (self.live() && !self.auto).then_some((at, Trouble::PromptUnread));
+        }
         let trouble = match step.cause? {
             Cause::NotOpened if self.status == Status::Failed => {
                 Trouble::NotOpened(self.error.clone().unwrap_or_default())
@@ -119,7 +123,6 @@ impl Handoff {
                 Trouble::NoAnswer(self.wait_over(step.at).unwrap_or(Waited::Unverified))
             }
             Cause::Undrawn if self.live() && !self.auto => Trouble::Undrawn,
-            Cause::PromptUnread if self.live() && !self.auto => Trouble::PromptUnread,
             // Its answer, come since, moved it on; so did word it went in.
             Cause::Unconfirmed if self.live() && self.unanswered().is_some() => {
                 Trouble::Unconfirmed
@@ -240,8 +243,14 @@ impl Book {
         handoff.steps.push(step.caused(Cause::Confirmed));
         handoff.updated_at = now;
     }
+    /// The stop just put down for `id` is of a prompt not to be read.
+    pub(in crate::handoff) fn unread_last(&mut self, id: &str) {
+        if let Some(step) = self.get_mut(id).and_then(|h| h.steps.last_mut()) {
+            step.prompt_unread = true;
+        }
+    }
     /// The step `overdue` just put down for `id` is of trouble `cause`.
-    pub(in crate::handoff) fn caused_last(&mut self, id: &str, cause: Cause) {
+    pub(super) fn caused_last(&mut self, id: &str, cause: Cause) {
         if let Some(step) = self.get_mut(id).and_then(|h| h.steps.last_mut()) {
             step.cause = Some(cause);
         }

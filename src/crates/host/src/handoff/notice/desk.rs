@@ -30,8 +30,10 @@ impl Desk {
             let book = self.lock();
             let mut pending = book.untold(self.since);
             pending.retain(|(id, _, trouble)| {
-                !matches!(trouble, Trouble::NoAnswer(_) | Trouble::Undrawn)
-                    || !book.get(id).is_some_and(|h| codex_busy(h, snapshot))
+                !matches!(
+                    trouble,
+                    Trouble::NoAnswer(_) | Trouble::Undrawn | Trouble::PromptUnread
+                ) || !book.get(id).is_some_and(|h| codex_busy(h, snapshot))
             });
             pending
         };
@@ -192,7 +194,10 @@ pub(super) fn notice_text(handoff: &Handoff, trouble: &Trouble) -> String {
         Trouble::Confirmed => book::correction_head(handoff),
         _ => book::notice_head(handoff),
     };
-    if matches!(trouble, Trouble::NoAnswer(_) | Trouble::Undrawn) {
+    if matches!(
+        trouble,
+        Trouble::NoAnswer(_) | Trouble::Undrawn | Trouble::PromptUnread
+    ) {
         // A message already accepted by another client's queue can outlive
         // this stop. It is a dated observation, never an unconditional task.
         return format!("{head}这是当时的记录，接力 {}，已计 {} 轮。先用 relay_list 核对当前状态。若这张接力已不在列表、轮次或停因已变、已恢复或已收到回信，忽略本通知，不再要求常浩处理。只有仍在同一次暂停时才说明情况。记录如下。{what}",handoff.id,handoff.counted());

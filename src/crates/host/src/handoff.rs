@@ -1147,7 +1147,8 @@ impl Desk {
             return false;
         }
         if message["unreadable"] == true {
-            return self.unreadable_prompt(conversation, at);
+            let prompt_id = message["promptId"].as_str();
+            return self.unreadable_prompt(conversation, prompt_id, at);
         }
         let reply = message["reply"].as_str().unwrap_or("");
         let message_id = message["messageId"].as_str();
@@ -1181,7 +1182,7 @@ impl Desk {
             },
             |changed| *changed,
         );
-        took || (unread && self.unreadable_prompt(conversation, at))
+        took || (unread && self.unreadable_prompt(conversation, prompt_id, at))
     }
 
     /// Whether a turn in `conversation` must wait: it is bound to no handoff
