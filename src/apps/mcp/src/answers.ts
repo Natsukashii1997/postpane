@@ -26,6 +26,16 @@ export const result = (data: unknown) => {
   return { content, structuredContent: fields };
 };
 
+const failed = (error: unknown) => ({
+  isError: true,
+  content: [
+    {
+      type: "text" as const,
+      text: error instanceof Error ? error.message : "Engine operation failed.",
+    },
+  ],
+});
+
 /** How the app's answers go back to a client. */
 export function answers(engine: EngineClient) {
   const guarded = async (
@@ -35,30 +45,24 @@ export function answers(engine: EngineClient) {
     try {
       return result(await engine.request(method, params));
     } catch (error) {
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text" as const,
-            text:
-              error instanceof Error
-                ? error.message
-                : "Engine operation failed.",
-          },
-        ],
-      };
+      return failed(error);
     }
   };
 
-  /** A listing or a whole snapshot, its long texts cut (#765). */
+  /** A listing or a snapshot, its long texts cut (#765) and then `fitted` to
+   * one answer (#776). */
   const listing = async (
     method: string,
-    params: Record<string, unknown> = {},
+    params: Record<string, unknown>,
+    fitted: (answer: unknown) => unknown,
   ) => {
     const answer = await guarded(method, params);
-    return "structuredContent" in answer
-      ? result(brief(answer.structuredContent))
-      : answer;
+    if (!("structuredContent" in answer)) return answer;
+    try {
+      return result(fitted(brief(answer.structuredContent)));
+    } catch (error) {
+      return failed(error);
+    }
   };
   return { guarded, listing };
 }

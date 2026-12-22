@@ -81,7 +81,14 @@ use committed local facts and do not start collection or provider requests.
 Local MCP exposes the same queries as `hud_sessions` and `hud_session`. Listings and the snapshot
 cut texts over 500 characters and say their full length (#765); a session's
 own texts are whole in `hud_session`, while a waiting approval's plan or diff
-is given only by its start. Synthetic
+is given only by its start. One answer holds at most 40,000 characters (#776,
+`src/apps/mcp/src/fit.ts`), below the 50,000 characters or 25,000 tokens above which
+Claude Code sets an MCP answer aside in a file. `hud_snapshot`, `hud_refresh` and
+`hud_set_preference` answer at a glance: sessions running or waiting, handoffs not
+closed and the newest approvals, with their main fields; `listed` counts each whole
+list and names the tool that gives the rest. `hud_snapshot` with `section` gives one
+section whole, and `hud_sessions` as many sessions as fit; both go on from
+`nextOffset`. Synthetic
 responses are available only after explicit `--demo`; failures never activate
 sample data.
 
