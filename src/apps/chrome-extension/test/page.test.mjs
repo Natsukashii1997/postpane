@@ -326,6 +326,8 @@ for (const [name, html, draft] of [
   ],
   ["PostPane's words in the hidden copy alone", COPIED(OURS, ""), false],
   ["two empty boxes", COPIED("", ""), false],
+  ["two empty boxes with send lit, a file waiting", COPIED("", "", SEND), true],
+  ["words in the Codex box alike PostPane's", CODEX(`<p>${OURS}</p>`), true],
 ]) {
   test(`#758 ${name}: ${draft ? "a draft" : "no draft"}`, async () => {
     const fresh = await browser.newPage();
