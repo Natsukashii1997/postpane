@@ -76,7 +76,6 @@ test("一套测试超时后记失败并继续运行后续套，汇总写明超�
 
 test("超时的一套连同它起的下级进程都退了，才轮到后一套（#763 审查）", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "test-all-tree-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const pid = join(dir, "pid");
   // 时限留足 8 秒给它起来（G-30）；下级进程收到 SIGTERM 也不走，和 `pnpm run` 被杀后还在跑的测试一样
   const inner = `process.on("SIGTERM", () => {});
@@ -90,6 +89,7 @@ test("超时的一套连同它起的下级进程都退了，才轮到后一套�
     } catch {
       // 已经退了
     }
+    rmSync(dir, { recursive: true, force: true });
   });
   const after = `let alive = true;
     try { process.kill(Number(require("fs").readFileSync(${JSON.stringify(pid)}, "utf8")), 0); }
