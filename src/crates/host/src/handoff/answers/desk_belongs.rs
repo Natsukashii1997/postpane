@@ -23,9 +23,9 @@
 //! the prompt each finished turn answers. Two ids decide alone, whatever the
 //! page shows: a long brief ChatGPT made an attachment showed no words, and
 //! its answer waited unclaimed. The words above are held to only when an id
-//! is missing (words from before, or a page that showed none); then a turn
-//! whose prompt is only that attachment counts for words long enough to
-//! have been made one.
+//! is missing (words from before, or a page that showed none). A prompt that
+//! is only that attachment says nothing of whose it is, so then its turn is
+//! not taken and is left to the person (#579, #647; owner, 2026-12-22).
 use super::Desk;
 use crate::handoff::book::{tagged, untagged, Book, Handoff, StepKind, EXCERPT};
 use serde_json::Value;
@@ -72,9 +72,7 @@ pub(super) fn answers(handoff: &Handoff, prompt: Option<&str>, prompt_id: Option
     };
     words
         .filter(|text| !text.trim().is_empty())
-        .is_some_and(|text| {
-            held_to(prompt, text, &handoff.request()) || (cut(text) && attached(prompt))
-        })
+        .is_some_and(|text| held_to(prompt, text, &handoff.request()))
 }
 
 /// Whether a step kept only the start of the words (`EXCERPT` characters
@@ -89,6 +87,28 @@ fn attached(prompt: &str) -> bool {
     let name: String = prompt.split_whitespace().collect();
     let pasted = name.starts_with("粘贴的文本") || name.to_lowercase().starts_with("pastedtext");
     pasted && name.contains(".txt") && name.chars().count() <= 60
+}
+
+/// Whether a finished turn in `conversation` may be the answer waited for,
+/// and nothing says so: its prompt shows only as an attachment, the words
+/// sent were long enough to be made one, and an id is missing (#579, #647).
+/// It is not taken; the person is asked to look (`unreadable_prompt`).
+pub(super) fn unnamed(
+    book: &Book,
+    conversation: &str,
+    prompt: Option<&str>,
+    prompt_id: Option<&str>,
+) -> bool {
+    prompt.is_some_and(attached)
+        && book.for_conversation(conversation).is_some_and(|h| {
+            // Words not known to have gone in have said so already.
+            h.in_flight()
+                && h.unanswered().is_none()
+                && h.last_asked().is_some_and(|step| {
+                    step.text.as_deref().is_some_and(cut)
+                        && (step.asked_id.is_none() || prompt_id.is_none())
+                })
+        })
 }
 
 /// Whether `prompt`, held to as the module says, is `asked` as a step keeps
@@ -144,9 +164,18 @@ impl Desk {
             )
     }
     /// How the turn log names what became of a turn: `taken`, `unmatched`
-    /// (another prompt's answer) or `unused`.
+    /// (another prompt's answer), `unreadable` (nothing says whose) or
+    /// `unused`.
     pub(super) fn outcome(&self, took: bool, message: &Value, conversation: &str) -> &'static str {
-        if message["phase"] == "complete" && message["unreadable"] == true {
+        let unnamed = || {
+            unnamed(
+                &self.lock(),
+                conversation,
+                message["prompt"].as_str(),
+                message["promptId"].as_str(),
+            )
+        };
+        if message["phase"] == "complete" && (message["unreadable"] == true || unnamed()) {
             "unreadable"
         } else if took {
             "taken"
