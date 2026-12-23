@@ -11,7 +11,7 @@
 | 接客户端、改钩子、审批卡 | [docs/agent-contract.md](docs/agent-contract.md)、[docs/client-hooks.md](docs/client-hooks.md) |
 | 改接力流程（送审、回信、转回、出错怎么处理）、接新执行方 | [docs/接力规范.md](docs/接力规范.md)（含「状态 × 异常事件」全表，改了处理要同步那一格） |
 | 改 ChatGPT 通道（Chrome 插件、转接程序、host manifest） | [docs/chatgpt-channel.md](docs/chatgpt-channel.md) |
-| 加或改 AI 功能、MCP 工具、读取哪家数据 | 下面「AI 接入」一节；改完同步设置 →「AI 接入」页 |
+| 加或改 AI 功能、MCP 工具、读取哪家数据 | [docs/AI接入.md](docs/AI接入.md)；改完同步设置 →「AI 接入」页 |
 | 写系统相关代码 | [docs/platform-architecture.md](docs/platform-architecture.md)（共用代码不写系统判断，`check:platform` 会查） |
 | 改小人 | `src/packages/hud/src/bots/`（画法与动作）、`src/crates/hud/src/bots/`（什么状态演什么）；各小人的测试在 `src/packages/hud/test/` |
 | 动侧栏任何界面：加一种行、改签或按钮、改对齐缩进和区块顺序，也包括画预览和规范版 | [docs/design/卡片版式规范.md](docs/design/卡片版式规范.md)（两条左对齐线、「每种元素放在哪」：类型签只在标题下面一行，图标列只放图标和章）和全局基础规范 `~/Documents/ChatGPT/个人/work/ui-system/docs/design-spec/DESIGN.md`；交付前 `pnpm run check` 里的 `check:card-layout` 会拦类型签进图标列、缩进写死数字、签自己挑颜色 |
@@ -99,24 +99,9 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 
 ## AI 接入
 
-全局规则 P-13（`~/.claude/CLAUDE.md` 第 14 节）。和设置 →「AI 接入」页内容一致；改了 AI 功能、对外接口或数据来源，两处一起改：页面在 `src/packages/app/src/settings/AiAccessPane.tsx`，文字和取数在 `src/packages/app/src/lib/ai-access.ts`。
-
-- **默认执行方**：只有 ChatGPT 网页一家，不可切换。用常浩 Chrome 里登录的 chatgpt.com，模型由网页决定、驿窗拿不到。设置页实时显示可用 / 插件没连上 / 插件未登记，附检查时间；插件连着但版本和打包这版驿窗时的不一样，显示「可用 · 插件要重新加载」或「可用 · 驿窗要重装」（#493，接力照常发，工具回复里多一句提醒）。插件没连上时接力直接报错，不换别家。Claude、Codex 只能发起接力，不能当执行方（Codex 发起见 #280）。
-- **功能清单**（1 项）：
-
-  | 功能 | 执行方 | 接入方式 | 读什么 | 写到哪里 |
-  |---|---|---|---|---|
-  | ChatGPT 接力审核（含侧栏左滑「审核 / 讨论」、自动往返，默认最多审 5 轮、设置「智能体插件」「跨AI审核轮数上限」可选 3、5、7、10 轮或不限，#409、#631；Claude Code 和 Codex 会话都能左滑发起，#282） | ChatGPT 网页（跟随默认），**仅支持 ChatGPT 网页** | 网页桥：Chrome 插件 → Native Messaging `com.postpane.chatgpt` → 驿窗 | Claude Code 或 Codex 会话交来的说明和改动摘要；ChatGPT 读不到本机文件。驿窗另读发起方会话记录末尾（Claude 的 `~/.claude/projects`、Codex 的 `~/.codex/sessions`），只看当前这一轮是谁开的头（常浩插话就重算轮数，#258、#283），并读留话的状态（排队中 / 已领取 / 已开始，#257；Codex 的从它会话记录里看到这一轮开始就算已开始）；按通过结束前用本机 `git ls-remote`（常浩的 git 凭据）回读 PR 当前提交（审核门，#347）；影子读取（#488，默认关：`config.json` 的 `dataShadow` 设为 `true` 并重启驿窗后，插件另在 chatgpt.com 页面里用页面自己的登录状态读名单里会话的对话数据，登录信息不出页面，每条提问最多读三次、最多六次请求，结果经插件内部通道带回、两头按字段白名单校验，只记编号、大小和完成标记，不记正文；遇到掉登录、被拒或限流所有会话暂停：掉登录等页面换了新的登录再读，被拒或限流 1 小时后试读一次，停和恢复各写一行 `postpane.log`，#544；关开关时逐个标签页撤销；读页面那一路照旧作数） | `<数据目录>/chatgpt/handoffs.json`（另有 `turns.jsonl`、`launches.json`、`notices.json`；每封回信全文另存 `replies/`，接力审核上限 `reviewLimit` 在 `config.json`，#347；影子读取每次读到什么记一行在 `shadow.jsonl`，#488）；回信转回原 Claude 会话；每日自检（#544 第 6 步，常浩 2026-11-30 定）每天同样在 ChatGPT 项目「驿窗自检」里发一句短话，等回信、页面体检、存脱敏快照，不转回任何会话，结果在 `<数据目录>/self-check/`（launchd 任务 `app.postpane.self-check`，`scripts/self-check-agent.sh` 装，见 [docs/chatgpt-channel.md](docs/chatgpt-channel.md)「每日自检」） |
-
-  仅支持 ChatGPT 网页的原因：审核要用常浩 ChatGPT 账号里的项目和记忆；发起方只认 Claude Code 和 Codex 会话（`src/crates/host/src/handoff.rs` 的 `relay`），因为回信要按会话 id 送回去：Claude 经 agent-hud 插件，Codex 经它自己的队列（`thread/queue/add`，#280，`handoff/sending/desk_lines.rs`）。Codex 审核改用智能体互发消息（#278）。审几轮由 ChatGPT 按问题台账判断，驿窗只执行硬规则（本次授权周期上限默认 5、审查链跨 PR 累计、受审版本锚点、末尾格式自动补一次），见 [docs/chatgpt-channel.md](docs/chatgpt-channel.md)「审核门」（#347）。留痕：接力卡时间线记每一步的时间、谁做的、是不是驿窗自动做的（`handoffs.json` 的 `steps`）。
-- **对外开放**：只在本机，不开网络端口（stdio → `<数据目录>/tools/mcp.sock`，0600）。
-  - 侧栏工具，MCP「agent-hud」：可装到 Claude Code、Codex、Cursor、DeepSeek Harness、Antigravity。能读侧栏布局、快照、会话、用量统计、侧栏截图（账户打码）；能写侧栏草稿（面板里保存才生效）、外观和动画两项偏好。开关是设置 `hudTools`（「允许智能体调整侧栏」，「AI 接入」页和「智能体插件」页是同一个），同时管读和写。
-  - 发起接力 `relay_to_chatgpt`：接 Claude Code 和 Codex 会话，能新开或续接一次审核，常浩明确要求时也能送进他指定的已有对话（参数 `conversation`，给链接、编号或对话名称，#598、#600）；不受 `hudTools` 管，本机工具通道开着就够得着：登记了 ChatGPT 插件、开着「允许智能体调整侧栏」（`hudTools`）或「允许智能体互发消息」（`agentMessages`），任一项在通道就开，三项都关才关（#439 审查 P2-05 核实）。这个工具声明了 `openWorldHint: true`，Codex 默认每次调用都要批准；常浩本机在 `~/.codex/config.toml` 给它设了 `[mcp_servers.agent-hud.tools.relay_to_chatgpt] approval_mode = "approve"`，免批准，只对新开的线程生效，删掉这两行即恢复（#286）。
-  - 列出与结束接力 `relay_list`、`relay_end`（#439）：接 Claude Code 和 Codex 会话。`relay_list` 只读，列出还没结束的接力和各自的发起会话、PR、阶段、停因、轮数；`relay_end` 批量结束，效果同卡上「结束接力」，智能体自己就能结束，不用常浩动手（#587，常浩 2026-11-28 定）。调用的那一轮是常浩开的头（他在会话里打的字，或经驿窗插件送进来、不带智能体来源标签的话；驿窗自己的转回、出错通知、左滑请求不算）时，卡上记「〈会话〉按常浩授权结束：原因」，到上限的审查链也算了结；不是时照样结束，记「〈会话〉自行结束：原因」，到上限的审查链不算了结，那里再送审仍要常浩开口；ChatGPT 还在正常答、驿窗还没等到头的那张不能自行结束（回信会丢）。开关同 `relay_to_chatgpt`。细节见 [docs/chatgpt-channel.md](docs/chatgpt-channel.md)「智能体列出与结束接力」。
-  - 智能体互发消息（#278，移植上游 `b1217c3`）：同一个 MCP「agent-hud」的 `list_sessions`、`send_message`、`start_session`、`get_message`，本机 Claude Code、Codex、Antigravity、DeepSeek Harness 会话之间列出会话、互发消息（对方空闲才送进去，不打断）、开新会话、取回回答（送不到先扣着、一天内补送，可撤回，#721）；只送发件方写的那段话，不转发会话记录。开关在「智能体插件」单独一节「智能体互发消息」：「允许智能体互发消息」（`agentMessages`，默认关，关着时工具不列出）；「以我的身份发送」（`agentMessagesAsUser`，默认关，标「注意」，打开后消息不带来源标签，对方当成常浩的话照做）；「本AI连续来回上限」（`agentMessagesLimit`，默认 10，常浩插一句就重新计数）；发起方每把东西交给另一家 AI 的会话一次算一轮跨AI审核，到「跨AI审核轮数上限」（和 ChatGPT 接力同一个设置，存 `chatgpt/config.json` 的 `reviewLimit`）也拦下，先到哪个先停（#631）。日志只存指纹，在 `<数据目录>/messaging/messages.json`；送达回执在 `<数据目录>/local-client-receipts/`。纸飞机见 DECIDED.md。
-- **数据对象**：只读取、不替驿窗产出、不放进可切换项。本机检测到且在「智能体」页开着的才读；每家读哪里见 `lib/ai-access.ts` 的 `sources`。主要几家：Claude Code（`~/.claude/projects`，额度用本机 claude 登录，重启后第一次就读失败时退回 `~/.claude.json` 里 Claude Code 自己记下的读数、只认同一账号，云端会话经 api.anthropic.com）、Codex（`~/.codex/sessions`，本机 codex app-server，顺带查驿窗钩子是否已允许）、Hermes（`~/.hermes/state.db`、`profiles/*/state.db`，不联网）、ChatGPT 网页（Chrome 插件报回合，不读文件）、Antigravity（`~/.gemini/antigravity*/brain`，本机 language server）。DeepSeek、Kimi、GLM、OpenCode 的额度可用驿窗保存的 API Key，存 `<数据目录>/account-credentials/`，界面只显示「已保存」。
-
-`<数据目录>` 在 macOS 上是 `~/Library/Application Support/app.postpane.mac`。
+- 执行方只有 ChatGPT 网页一家（经 Chrome 插件做接力审核），不可切换，插件没连上就报错、不换别家。对外开放的是本机 MCP「agent-hud」，不开网络端口。
+- 功能清单、读什么、写到哪里、对外开放和数据对象，见 [docs/AI接入.md](docs/AI接入.md)。
+- 改了 AI 功能、对外接口或数据来源，设置 →「AI 接入」页和这份文档一起改。
 
 ## 交接格式
 
