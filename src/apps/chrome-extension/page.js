@@ -58,6 +58,28 @@
     "Stop streaming",
   ];
 
+  /** The page the site shows, of the copies it holds: a project's
+   * conversation opened at `/c/<id>` is moved to its project's address, and
+   * the page drawn first stays before the one shown, not displayed (#782,
+   * seen 2026-12-23). It stands as it was left, takes words, and sends none.
+   * `all` finds what `selector` does but in such a copy, `one` the first of
+   * it. With none displayed, or a single one, nothing is left out. */
+  function all(doc, selector) {
+    const found = [...doc.querySelectorAll(selector)];
+    if (!found.length) return found;
+    const inCopy = copied(doc);
+    return found.filter((node) => !inCopy(node));
+  }
+  /** Whether a node stands in a copy not displayed, beside a page that is. */
+  function copied(doc) {
+    const pages = [...doc.querySelectorAll("main")];
+    if (pages.length < 2) return () => false;
+    const copies = pages.filter((page) => !page.checkVisibility());
+    if (copies.length === pages.length) return () => false;
+    return (node) => copies.some((copy) => copy.contains(node));
+  }
+  const one = (doc, selector) => all(doc, selector)[0] ?? null;
+
   /** `/c/<id>` or `/g/<project>/c/<id>`. */
   function conversationId(url) {
     const match = /\/c\/([0-9a-f]{8}-[0-9a-f-]{8,})/i.exec(
@@ -70,12 +92,10 @@
   // An unfamiliar alert or a changed page must still get the normal check.
   function chatLimited(doc) {
     if (
-      doc.querySelector(
-        [SEL.composer, SEL.turn, SEL.prompt, SEL.assistant].join(", "),
-      )
+      one(doc, [SEL.composer, SEL.turn, SEL.prompt, SEL.assistant].join(", "))
     )
       return false;
-    return [...doc.querySelectorAll(`main ${SEL.broke}`)].some((notice) => {
+    return all(doc, `main ${SEL.broke}`).some((notice) => {
       const retry = notice.nextElementSibling;
       return (
         notice.textContent.trim() ===
@@ -106,7 +126,7 @@
     button.matches('[data-testid="stop-button"]') ||
     (button.matches("form button[type=button]") &&
       STOP_LABELS.includes(button.getAttribute("aria-label")));
-  const stopControl = (doc) => [...doc.querySelectorAll(SEL.stop)].find(isStop);
+  const stopControl = (doc) => all(doc, SEL.stop).find(isStop);
   const streaming = (doc) => !!stopControl(doc);
   // A button can enter and leave the writing state before the observer
   // runs. Its final DOM state alone loses that pulse.
@@ -140,7 +160,7 @@
 
   /** Whether the page says its connection was cut off: the answer it shows
    * may be the half it got, and a prompt it shows may never have gone. */
-  const cutOff = (doc) => !!doc.querySelector(SEL.cutOff);
+  const cutOff = (doc) => !!one(doc, SEL.cutOff);
 
   /** Whether ChatGPT broke off the newest turn with an error: what it wrote
    * till then is no answer, and nothing more comes of it. */
@@ -173,14 +193,12 @@
     const keyOf = (node) =>
       node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
     // One order for prompts and replies alike, so their places compare.
-    for (const node of doc.querySelectorAll(
-      `[${UNIT}], ${SEL.user}, ${SEL.assistant}`,
-    )) {
+    for (const node of all(doc, `[${UNIT}], ${SEL.user}, ${SEL.assistant}`)) {
       const key = keyOf(node);
       if (!order.has(key)) order.set(key, order.size);
     }
     let found = null;
-    for (const node of doc.querySelectorAll(selector)) {
+    for (const node of all(doc, selector)) {
       if (!shows(node)) continue;
       const place = order.get(keyOf(node));
       if (!found || place >= found.place) found = { node, place };
@@ -358,7 +376,7 @@
     const unnamed = prior?.unnamed ?? new WeakSet();
     const original = prior?.original ?? new WeakMap();
     const unnamedText = prior?.unnamedText ?? new Set();
-    for (const node of doc.querySelectorAll(SEL.prompt)) {
+    for (const node of all(doc, SEL.prompt)) {
       const id = promptIdOf(node);
       if (id) questions.add(id);
       else {
@@ -374,7 +392,7 @@
       keys = prior?.keys ?? new Set(),
       nodes = prior?.nodes ?? new WeakSet();
     const current = writingAnswer(doc, prompt);
-    for (const node of doc.querySelectorAll(SEL.assistant)) {
+    for (const node of all(doc, SEL.assistant)) {
       const unit = node.getAttribute(UNIT);
       const id = node.getAttribute(IDS)?.trim().split(/\s+/).at(-1);
       if (
@@ -433,7 +451,7 @@
   // during a redraw, without imposing order within a duplicated slot.
   function promptOrder(doc) {
     const slots = new Map();
-    for (const node of doc.querySelectorAll(SEL.prompt)) {
+    for (const node of all(doc, SEL.prompt)) {
       const id = promptIdOf(node);
       if (!id) continue;
       const slot = node.closest(`[${UNIT}]`).getAttribute(UNIT);
@@ -511,9 +529,7 @@
     const turns = new Map();
     const keyOf = (node) =>
       node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
-    for (const node of doc.querySelectorAll(
-      `[${UNIT}], ${SEL.user}, ${SEL.assistant}`,
-    )) {
+    for (const node of all(doc, `[${UNIT}], ${SEL.user}, ${SEL.assistant}`)) {
       const key = keyOf(node);
       if (!order.has(key)) order.set(key, order.size);
     }
@@ -527,7 +543,7 @@
     };
     // Every prompt's turn, words or not (round 2 P1-01): of its copies the
     // last with words, else the last.
-    for (const node of doc.querySelectorAll(SEL.prompt)) {
+    for (const node of all(doc, SEL.prompt)) {
       const key = keyOf(node);
       if (!turns.has(key) || wordsOf(node) || !wordsOf(turns.get(key)))
         turns.set(key, node);
@@ -536,9 +552,7 @@
       (node?.getAttribute(IDS) || "").split(/\s+/).filter(Boolean);
     const idOf = (node) => idsOf(node.closest(`[${UNIT}]`)).pop() ?? null;
     const anchor = after
-      ? [...doc.querySelectorAll(SEL.ids)].find((node) =>
-          idsOf(node).includes(after),
-        )
+      ? all(doc, SEL.ids).find((node) => idsOf(node).includes(after))
       : null;
     const from = anchor ? order.get(keyOf(anchor)) : Infinity;
     const shown = [...turns.entries()];
@@ -588,23 +602,37 @@
         `[data-message-author-role] ${field}`,
       ])
       .join(", ");
-    const held = words.length > 0 || !!sendReady(doc);
-    const ours =
-      words.length > 0 &&
-      words.every((box) => holdsOwn(doc, own, box) || still(box, left)) &&
-      !doc.querySelector(SEL.files);
+    const inCopy = copied(doc);
+    const ours = (box) =>
+      holdsOwn(doc, own, box) ||
+      still(box, left) ||
+      (inCopy(box) && tagged(box));
+    // Lit with the box of its own page empty, the one shown or the copy's.
+    const lone = (send) =>
+      ready(send) && !words.some((box) => inCopy(box) === inCopy(send));
+    const his =
+      !words.every(ours) ||
+      (words.length > 0 && !!doc.querySelector(SEL.files)) ||
+      [...doc.querySelectorAll(SEL.send)].some(lone);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
-    return (held && !ours) || edited;
+    return his || edited;
   }
+
+  /** Whether a box's words begin with the line naming a request of
+   * PostPane's, whole. No proof in the box shown (`holdsOwn`); in the hidden
+   * copy, where nobody sees them to send or delete, they are words a move
+   * left there, and would keep the tab from ever loading again (#782). */
+  const tagged = (box) =>
+    new RegExp(`^${bare(OWN)}[^】]+】`).test(bare(box.textContent));
 
   /** Whether all the composer holds is PostPane's: one of `own`, the words it
    * put in here, spaces aside; whole, or its beginning with the line naming
    * its request whole (named to the millisecond). One rule wherever words in
    * the box are taken for PostPane's (#669): words alike, or beginning as
    * PostPane's do, are no proof (#507 round 4, P2-03), and are Changhao's. */
-  function holdsOwn(doc, own, box = doc.querySelector(SEL.composer)) {
+  function holdsOwn(doc, own, box = one(doc, SEL.composer)) {
     const held = box ? bare(box.textContent) : "";
     return (
       !!held &&
@@ -681,7 +709,7 @@
     const box = await waitFor(
       () => {
         if (!untouched()) return true;
-        const next = doc.querySelector(SEL.composer);
+        const next = one(doc, SEL.composer);
         return next?.textContent && next;
       },
       10000,
@@ -693,13 +721,13 @@
     const current = () =>
       untouched() &&
       box.isConnected &&
-      doc.querySelectorAll(SEL.composer).length === 1 &&
-      doc.querySelector(SEL.composer) === box &&
+      all(doc, SEL.composer).length === 1 &&
+      one(doc, SEL.composer) === box &&
       (doc.activeElement === doc.body || doc.activeElement === box) &&
       !hasPrompt(doc) &&
       !lastReply(doc) &&
       !streaming(doc) &&
-      !doc.querySelector(SEL.files) &&
+      !one(doc, SEL.files) &&
       homeText(box) === text;
     if (!current()) return;
     const hash = await exactPrint(text);
@@ -745,7 +773,7 @@
    * (`still`). */
   async function leftBefore(doc, prints) {
     if (!prints?.length) return "";
-    const box = doc.querySelector(SEL.composer);
+    const box = one(doc, SEL.composer);
     const held = box ? bare(box.textContent) : "";
     const found = await print(held);
     return found && prints.includes(found) ? held : "";
@@ -759,12 +787,12 @@
     !!box &&
     box.isConnected &&
     // The box on the page now, not one drawn over meanwhile (round 3).
-    box === box.ownerDocument.querySelector(SEL.composer) &&
+    box === one(box.ownerDocument, SEL.composer) &&
     bare(box.textContent) === left;
 
   /** The box the conversation scrolls in, and its last drawn turn. */
   function scroller(doc) {
-    const drawn = [...doc.querySelectorAll(`[${UNIT}]`)].pop();
+    const drawn = all(doc, `[${UNIT}]`).pop();
     for (let node = drawn?.parentElement; node; node = node.parentElement) {
       if (
         node.scrollHeight > node.clientHeight &&
@@ -799,7 +827,7 @@
    * by hand is put back by the page (seen 2026-11-30). Whether there was a
    * way to scroll. */
   function reveal(doc) {
-    const button = doc.querySelector(SEL.toEnd);
+    const button = one(doc, SEL.toEnd);
     if (button) {
       button.click();
       return true;
@@ -956,13 +984,11 @@
   // --- Composer ------------------------------------------------------------
 
   function sendReady(doc) {
-    const button = doc.querySelector(SEL.send);
-    return button &&
-      !button.disabled &&
-      button.getAttribute("aria-disabled") !== "true"
-      ? button
-      : null;
+    const button = one(doc, SEL.send);
+    return button && ready(button) ? button : null;
   }
+  const ready = (button) =>
+    !button.disabled && button.getAttribute("aria-disabled") !== "true";
 
   async function waitFor(check, ms, doc = document, signal) {
     const until = Date.now() + ms;
@@ -1059,8 +1085,8 @@
     for (const piece of pieces(text)) {
       timely();
       if (
-        doc.querySelector(SEL.composer) !== box ||
-        doc.querySelector(SEL.files) ||
+        one(doc, SEL.composer) !== box ||
+        one(doc, SEL.files) ||
         streaming(doc) ||
         bare(box.textContent) !== written
       )
@@ -1254,7 +1280,7 @@
         moved &&
         (error === ELSEWHERE
           ? takeBack(doc, put, untouched, until)
-          : !!bare(doc.querySelector(SEL.composer)?.textContent ?? ""));
+          : !!bare(one(doc, SEL.composer)?.textContent ?? ""));
       const reason = error === LATE ? "timeout" : "other-conversation";
       const result =
         error === INTERRUPTED ? { ok: false, reason: "busy" } : unsent(reason);
@@ -1287,16 +1313,16 @@
   }
 
   function takeBack(doc, { box, written, area: original }, untouched, until) {
-    if (!bare(doc.querySelector(SEL.composer)?.textContent ?? "")) return false;
+    if (!bare(one(doc, SEL.composer)?.textContent ?? "")) return false;
     const ours = () =>
       Date.now() < until &&
       untouched() &&
       doc.defaultView.document === doc &&
       area(doc) === original &&
       box.isConnected &&
-      doc.querySelectorAll(SEL.composer).length === 1 &&
-      doc.querySelector(SEL.composer) === box &&
-      !doc.querySelector(SEL.files) &&
+      all(doc, SEL.composer).length === 1 &&
+      one(doc, SEL.composer) === box &&
+      !one(doc, SEL.files) &&
       !streaming(doc) &&
       named(written) &&
       putExactly(box, written) &&
@@ -1332,14 +1358,12 @@
     // Given up before the cutoff, the page still gets to say send was never
     // pressed; at the cutoff itself the worker stops listening and takes it
     // as not known (#758). A hidden tab's timer may wake a second late.
-    const find = () => doc.querySelector(SEL.composer);
+    const find = () => one(doc, SEL.composer);
     const box = await wait(find, 15000, 2000);
     if (lastPromptId(doc) !== initialPrompt)
       return { ok: false, reason: "busy" };
     if (!box)
-      return unsent(
-        doc.querySelector(SEL.codexBox) ? "codex-mode" : "no-composer",
-      );
+      return unsent(one(doc, SEL.codexBox) ? "codex-mode" : "no-composer");
     timely();
     box.focus();
     // PostPane's words of an earlier turn, which ChatGPT kept, would go out in
@@ -1352,16 +1376,15 @@
     timely();
     // The box drawn anew while the fingerprint was made (#729 review round
     // 3): nothing is done to either; a second try looks at the new one.
-    if (doc.querySelector(SEL.composer) !== box)
-      return unsent("composer-mismatch");
+    if (one(doc, SEL.composer) !== box) return unsent("composer-mismatch");
     // Read now, after the fingerprint was made: what is emptied next is
     // what was looked at, with nothing done to the page in between.
     const held = bare(box.textContent);
     const ours = () =>
-      doc.querySelector(SEL.composer) === box &&
+      one(doc, SEL.composer) === box &&
       bare(box.textContent) === held &&
       (holdsOwn(doc, [own, text].flat()) || still(box, left)) &&
-      !doc.querySelector(SEL.files);
+      !one(doc, SEL.files);
     if (held && !ours()) return unsent("draft");
     if (held) {
       put.stage("writing");
@@ -1379,20 +1402,19 @@
     // Send lit with the box empty: an attachment an earlier try left beside
     // the box, which emptying it does not reach, would go out with these
     // words and be reviewed in their place (#429).
-    const files = () => !!doc.querySelector(SEL.files);
+    const files = () => !!one(doc, SEL.files);
     if (
       sendReady(doc) ||
       files() ||
       bare(box.textContent) ||
-      doc.querySelector(SEL.composer) !== box
+      one(doc, SEL.composer) !== box
     )
       return unsent("composer-mismatch");
     // The fallback can be replaced by a restored draft of the same
     // length. Hold both paths to the actual words (#734).
     const holding = () => bare(box.textContent) === bare(text);
     const sameBox = () =>
-      doc.querySelector(SEL.composer) === box &&
-      lastPromptId(doc) === initialPrompt;
+      one(doc, SEL.composer) === box && lastPromptId(doc) === initialPrompt;
     const changed = () => {
       if (lastPromptId(doc) !== initialPrompt)
         return { ok: false, reason: "busy" };
@@ -1403,8 +1425,15 @@
       // The editor itself was replaced after the paste. Only the same
       // unsent words in the new editor can use the existing retry.
       if (!sameBox()) {
-        const next = doc.querySelector(SEL.composer);
-        return next && !files() && bare(next.textContent) === bare(text)
+        const next = one(doc, SEL.composer);
+        // Or the site moved the conversation as the words went in (#782):
+        // all that was put in stands in the copy it hides, which sends
+        // nothing, though the page shown has no box drawn yet. Fewer words
+        // there may have been sent.
+        const hidden =
+          copied(doc)(box) && bare(box.textContent) === bare(put.written ?? "");
+        return !files() &&
+          (hidden || (next && bare(next.textContent) === bare(text)))
           ? unsent("composer-mismatch")
           : { ok: false, reason: "busy" };
       }
@@ -1467,7 +1496,10 @@
     button.click();
     put.stage("clicked");
     const started = await waitFor(
-      () => streaming(doc) || !sendReady(doc),
+      // Still whole in a copy the site hid meanwhile, they were not taken:
+      // the send button of the page shown says nothing of them (#782).
+      () =>
+        streaming(doc) || (!sendReady(doc) && !(copied(doc)(box) && holding())),
       5000,
       doc,
     );
@@ -1527,7 +1559,7 @@
   function promptCount(doc) {
     const keyOf = (node) =>
       node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? node;
-    return new Set([...doc.querySelectorAll(SEL.prompt)].map(keyOf)).size;
+    return new Set(all(doc, SEL.prompt).map(keyOf)).size;
   }
 
   /** The words a prompt's node shows: its bubble's, else its own; "" with
@@ -1636,19 +1668,17 @@
    * acts only on what two reads minutes apart find. */
   function shape(doc, held = false) {
     const missing = [];
-    if (!doc.querySelector(SEL.composer)) missing.push("composer");
+    if (!one(doc, SEL.composer)) missing.push("composer");
     if (!held) return missing;
-    if (!doc.querySelector(SEL.prompt)) return [...missing, "turns"];
-    if (!doc.querySelector(SEL.ids)) missing.push("prompt-ids");
+    if (!one(doc, SEL.prompt)) return [...missing, "turns"];
+    if (!one(doc, SEL.ids)) missing.push("prompt-ids");
     const prompts = new Set(
-      [...doc.querySelectorAll(SEL.prompt)].map(
+      all(doc, SEL.prompt).map(
         (node, i) => node.closest(`[${UNIT}]`)?.getAttribute(UNIT) ?? i,
       ),
     );
-    if (prompts.size >= 2 && !doc.querySelector(SEL.assistant))
-      missing.push("answers");
-    if (prompts.size >= 2 && !doc.querySelector(SEL.user))
-      missing.push("bubbles");
+    if (prompts.size >= 2 && !one(doc, SEL.assistant)) missing.push("answers");
+    if (prompts.size >= 2 && !one(doc, SEL.user)) missing.push("bubbles");
     // The newest answer in a writing block whose text is not found (#707).
     const answer = newest(doc, SEL.assistant)?.node;
     if (answer && unreadWriting(answer)) missing.push("writing");
