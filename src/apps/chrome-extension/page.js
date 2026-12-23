@@ -597,16 +597,28 @@
         `[data-message-author-role] ${field}`,
       ])
       .join(", ");
-    const held = words.length > 0 || !!sendReady(doc);
-    const ours =
-      words.length > 0 &&
-      words.every((box) => holdsOwn(doc, own, box) || still(box, left)) &&
-      !doc.querySelector(SEL.files);
+    const shown = all(doc, SEL.composer);
+    const ours = (box) =>
+      holdsOwn(doc, own, box) ||
+      still(box, left) ||
+      (!shown.includes(box) && tagged(box));
+    const his =
+      !words.every(ours) ||
+      (words.length > 0 && !!doc.querySelector(SEL.files)) ||
+      // Lit with the box shown empty, whatever the copy holds.
+      (!words.some((box) => shown.includes(box)) && !!sendReady(doc));
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
-    return (held && !ours) || edited;
+    return his || edited;
   }
+
+  /** Whether a box's words begin with the line naming a request of
+   * PostPane's, whole. No proof in the box shown (`holdsOwn`); in the hidden
+   * copy, where nobody sees them to send or delete, they are words a move
+   * left there, and would keep the tab from ever loading again (#782). */
+  const tagged = (box) =>
+    new RegExp(`^${bare(OWN)}[^】]+】`).test(bare(box.textContent));
 
   /** Whether all the composer holds is PostPane's: one of `own`, the words it
    * put in here, spaces aside; whole, or its beginning with the line naming
@@ -1411,15 +1423,14 @@
         const next = one(doc, SEL.composer);
         // Or the site moved the conversation as the words went in (#782):
         // all that was put in stands in the copy it hides, which sends
-        // nothing. Fewer words there may have been sent.
+        // nothing, though the page shown has no box drawn yet. Fewer words
+        // there may have been sent.
         const hidden =
-          next &&
           box.isConnected &&
-          !box.checkVisibility() &&
+          !all(doc, SEL.composer).includes(box) &&
           bare(box.textContent) === bare(put.written ?? "");
-        return next &&
-          !files() &&
-          (hidden || bare(next.textContent) === bare(text))
+        return !files() &&
+          (hidden || (next && bare(next.textContent) === bare(text)))
           ? unsent("composer-mismatch")
           : { ok: false, reason: "busy" };
       }

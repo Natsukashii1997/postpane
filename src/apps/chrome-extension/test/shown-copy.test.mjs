@@ -104,9 +104,18 @@ test("words an earlier try left in the hidden copy stop no sending", async () =>
   await page.close();
 });
 
+test("send lit in the copy is not the page's", async () => {
+  const lit = FORM.replace("</form>", '<button type="submit"></button></form>');
+  const page = await open(both(turns() + lit, turns() + FORM));
+  const result = await submit(page);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal((await page.evaluate(() => window.sent)).length, 1);
+  await page.close();
+});
+
 /** The site's move, as the first piece of the words goes in. `emptied`: the
  * box was emptied meanwhile, as one whose words were sent is. */
-async function movedMidway(emptied) {
+async function movedMidway(emptied, after = turns() + FORM) {
   const page = await open(main(turns() + FORM));
   await page.evaluate(
     ([shown, emptied]) => {
@@ -124,7 +133,7 @@ async function movedMidway(emptied) {
         { once: true },
       );
     },
-    [main(turns() + FORM), emptied],
+    [main(after), emptied],
   );
   return page;
 }
@@ -236,5 +245,126 @@ test("the end is brought back on the page shown", async () => {
   );
   await page.evaluate(() => PostPanePage.reveal(document));
   assert.equal(await page.evaluate(() => window.pressed), "shown");
+  await page.close();
+});
+
+test("moved before the page shown has its box: told as not sent", async () => {
+  const page = await movedMidway(false, turns());
+  assert.deepEqual(await submit(page), {
+    ok: false,
+    reason: "composer-mismatch",
+    pressed: false,
+  });
+  await page.close();
+});
+
+test("words in a box taken off the page may have been sent", async () => {
+  const page = await open(main(turns() + FORM));
+  await page.evaluate((form) => {
+    document
+      .querySelector(".ProseMirror")
+      .addEventListener("paste", (event) => {
+        event.preventDefault();
+        const box = event.currentTarget;
+        box.textContent = event.clipboardData.getData("text/plain");
+        box.closest("form").outerHTML = form;
+      });
+  }, FORM);
+  assert.deepEqual(await submit(page), { ok: false, reason: "busy" });
+  await page.close();
+});
+
+// The two pages both kept from view: as before, the first is read.
+test("with two pages and neither shown, they are read as before", async () => {
+  const one = main(turns("写完的回信") + FORM, false);
+  const page = await open(one + one);
+  assert.deepEqual(await read(page), WHOLE);
+  await page.close();
+});
+
+/** A page's box holding `words`. */
+const holding = (words) =>
+  FORM.replace("></div><button", `>${words}</div><button`);
+const OLD = "【驿窗送审 h0~send1】早先一轮的正文";
+for (const [name, copy, shown, draft] of [
+  ["PostPane's words of a round done, in the copy", OLD, "", false],
+  ["the same words in the box shown", "", OLD, true],
+  ["his words in the copy, typed before the move", "我打的字", "", true],
+  ["words in the copy that only begin alike", "【驿窗送审 没写完", "", true],
+])
+  test(`${name}: ${draft ? "a draft" : "no draft"}`, async () => {
+    const page = await open(
+      both(turns() + holding(copy), turns() + holding(shown)),
+    );
+    assert.equal(
+      await page.evaluate(() => PostPanePage.drafting(document, [])),
+      draft,
+    );
+    await page.close();
+  });
+
+test("a file waiting on the page shown is his, with PostPane's words in the copy", async () => {
+  const lit = FORM.replace("</form>", '<button type="submit"></button></form>');
+  const page = await open(both(turns() + holding(OLD), turns() + lit));
+  assert.equal(
+    await page.evaluate(() => PostPanePage.drafting(document, [])),
+    true,
+  );
+  await page.close();
+});
+
+test("whether words went in, and the turns before, are told of the page shown", async () => {
+  const sent = `<div data-chatgpt-search-unit-key="k:2:user" data-chatgpt-search-message-ids="p2"><div data-user-message-bubble="true">【驿窗送审 h1~send2】</div></div>`;
+  const page = await open(both(turns("旧") + sent + FORM, turns("新") + FORM));
+  const got = await page.evaluate(() => {
+    const prior = PostPanePage.priorTurns(document, null);
+    return {
+      marked: PostPanePage.marked(document, "h1~send2", "p1").marked,
+      prompt: PostPanePage.lastPromptId(document),
+      questions: [...prior.questions],
+      order: [...PostPanePage.promptOrder(document)].length,
+    };
+  });
+  assert.deepEqual(got, {
+    marked: [],
+    prompt: "p1",
+    questions: ["p1"],
+    order: 1,
+  });
+  await page.close();
+});
+
+// #410, L-51: inside the page shown, the copy that holds every turn in order
+// is still what tells which is the newest.
+test("the hidden list of all turns within the page shown still gives their order", async () => {
+  const unit = (n, who, id, words) =>
+    `<div data-chatgpt-search-unit-key="k:${n}:${who}" data-chatgpt-search-message-ids="${id}">${
+      who === "user"
+        ? `<div data-user-message-bubble="true">${words}</div>`
+        : `<p data-d-component="text">${words}</p>`
+    }</div>`;
+  const list = [
+    unit(0, "user", "p1", "一"),
+    unit(1, "assistant", "a1", ""),
+    unit(2, "user", "p2", "二"),
+    unit(3, "assistant", "a2", ""),
+  ].join("");
+  const drawn =
+    unit(2, "user", "p2", "二") +
+    unit(3, "assistant", "a2", "第二答") +
+    unit(0, "user", "p1", "一") +
+    unit(1, "assistant", "a1", "第一答");
+  const page = await open(
+    both(
+      turns("旧") + FORM,
+      `<div style="display: none">${list}</div>${drawn}${FORM}`,
+    ),
+  );
+  const got = await read(page);
+  assert.equal(got.reply, "第二答");
+  assert.equal(
+    await page.evaluate(() => PostPanePage.lastPromptId(document)),
+    "p2",
+  );
   await page.close();
 });
