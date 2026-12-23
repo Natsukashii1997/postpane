@@ -13,8 +13,8 @@ export function checkHandoff(section, lessons) {
   if (!/^- 测试：/m.test(section)) problems.push('缺「- 测试：」');
   const pit = section.match(/^- 本轮新坑：(.*)$/m);
   if (!pit) problems.push('缺「- 本轮新坑：无 / L-xx」');
-  else if (!/^(无|L-\d{2}(、L-\d{2})*)/.test(pit[1])) problems.push(`「本轮新坑」须写「无」或 L-xx：${pit[1]}`);
-  else for (const id of pit[1].match(/L-\d{2}/g) ?? []) if (!lessons.includes(`## ${id} `)) problems.push(`本轮新坑 ${id} 在 docs/LESSONS.md 里不存在`);
+  else if (!/^(无|L-\d{2,}(、L-\d{2,})*)/.test(pit[1])) problems.push(`「本轮新坑」须写「无」或 L-xx：${pit[1]}`);
+  else for (const id of pit[1].match(/L-\d{2,}/g) ?? []) if (!lessons.includes(`## ${id} `)) problems.push(`本轮新坑 ${id} 在 docs/LESSONS.md 里不存在`);
   return problems;
 }
 
@@ -29,5 +29,9 @@ test('交接检查能抓到缺项与不存在的坑编号，合规样本不误�
   assert.deepEqual(checkHandoff(good.replace('L-01、L-07。', '无（预览名额被占属 L-07）'), lessons), []);
   const bad = '## 某事（Claude）\n\n- 改了哪些文件：x\n- 本轮新坑：L-09。\n';
   assert.deepEqual(checkHandoff(bad, lessons), ['标题没有日期', '缺「- 时间：开工 YYYY-MM-DD HH:mm」', '缺「- 测试：」', '本轮新坑 L-09 在 docs/LESSONS.md 里不存在']);
+  // 三位数编号整个认，不截成前两位：L-120 曾被当成不存在的 L-12，L-117 曾靠 L-11 蒙混过去。
+  const three = good.replace('L-01、L-07。', 'L-120。');
+  assert.deepEqual(checkHandoff(three, '## L-120 甲'), []);
+  assert.deepEqual(checkHandoff(three, '## L-12 乙'), ['本轮新坑 L-120 在 docs/LESSONS.md 里不存在']);
   assert.deepEqual(checkHandoff(good.replace('- 本轮新坑：L-01、L-07。', '- 本轮新坑：没有'), lessons), ['「本轮新坑」须写「无」或 L-xx：没有']);
 });
