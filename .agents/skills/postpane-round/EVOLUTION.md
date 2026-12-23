@@ -238,3 +238,11 @@ E-01 至 E-05 是这份 skill 建立之前就已经长出来的规矩，补记�
 - 证据：#691；L-104；`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`。AGENTS.md「规则」已在 #691 里改成不跑 `cargo clean`。
 - 批准：2026-12-12 常浩在 #691 会话回「批 E-26」。
 - 状态：已采纳（本 PR，#692）
+
+## E-27 第 3 步装机回读：冒烟截图等侧栏画出来再截，别把刚启动的空图当成没过（2026-12-23）
+
+- 步骤：install
+- 发生了什么：同一天两次装机（12:18、21:08），`install.sh` 启动应用后马上截图，截到全空的侧栏，报「截不到侧栏（锁屏、显示器休眠，或没有屏幕录制权限）」并以 6 退出；不到一分钟后原样重跑 `smoke.mjs after`，两次都通过。每次都要人工判断是不是改坏了。
+- 建议：`smoke.mjs after` 截到全空时每 3 秒重截一次，最多等 30 秒，仍是空的才报没过。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-23-782-main/`、`2026-12-23-786-main/`（各有 `smoke-after-1-1.png` 和 `retry/`）。
+- 状态：待批
