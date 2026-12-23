@@ -336,6 +336,49 @@ test("words for a conversation whose first page is kept hidden go in the one sho
   served.delete(address(id));
 });
 
+// #782, as the real site drew it (2026-12-23): a tab just made shows an empty
+// `main` first, the turns and the composer together some 600 ms after, and
+// moves to the project's address, a second copy shown, 160 ms after that.
+test("words for a conversation with no tab open wait for its turns to be drawn", async () => {
+  const id = conversation(7821);
+  served.set(
+    address(id),
+    fixture
+      .replaceAll(
+        'document.querySelector("main")',
+        'document.querySelector("main:not([hidden])")',
+      )
+      .replace(
+        "</body>",
+        `<script>{
+          const main = document.querySelector("main");
+          const form = document.querySelector("form");
+          const inner = [...main.childNodes];
+          main.replaceChildren();
+          form.remove();
+          setTimeout(() => {
+            main.append(...inner);
+            document.body.append(form);
+            setTimeout(() => {
+              const copy = main.cloneNode(true);
+              copy.hidden = true;
+              copy.append(form.cloneNode(true));
+              document.body.prepend(copy);
+              history.replaceState({}, "", "/g/g-p-ok/c/${id}");
+            }, 160);
+          }, 700);
+        }</script></body>`,
+      ),
+  );
+  await inFront();
+  await worker.evaluate((id) => watched.add(id), id);
+  const sent = await worker.evaluate((id) => send(id, "下一轮"), id);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  const page = context.pages().find((page) => page.url().includes(id));
+  assert.equal(await page.evaluate(() => window.sent), "下一轮");
+  served.delete(address(id));
+});
+
 test("a completed scenario leaves no ChatGPT tabs competing with the next one", async () => {
   const urls = await worker.evaluate(async () =>
     (await chrome.tabs.query({ url: "https://chatgpt.com/*" })).map(

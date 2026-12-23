@@ -1448,22 +1448,27 @@
         return false;
       }
       if (!retry) previous?.close();
-      const turn = retry ? previous : page.watchTurn(document, shows);
+      // A tab just loaded draws its turns a while after its frame (#782):
+      // begun on before that, they would pass for ones come meanwhile.
+      const undrawn =
+        !retry && !!command.conversation && !page.hasPrompt(document);
+      let turn = retry ? previous : null;
       globalThis.PostPaneHome?.abort();
       writing = { trace: command.trace, request, controller };
       way.draft = false;
       way.submitAction = action;
-      // The newest prompt before these words: its answer drawn again is not
-      // theirs (PP754-P1-42).
-      way.sentAfter = page.lastPromptId(document);
       way.going++;
       const { text, until, own } = command;
       // Opening one, an earlier opening's words chatgpt.com put back in the
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      page
-        .submit(
+      const begin = () => {
+        turn ??= page.watchTurn(document, shows);
+        // The newest prompt before these words: its answer drawn again is
+        // not theirs (PP754-P1-42).
+        way.sentAfter = page.lastPromptId(document);
+        return page.submit(
           document,
           text,
           until,
@@ -1474,49 +1479,53 @@
           turn,
           reportStage,
           controller.signal,
-        )
-        .then(
-          (result) => {
-            writing = null;
-            way.going--;
-            if (result.ok || result.pressed !== false) way.at = Date.now();
-            if (result.ok) {
-              expecting = true;
-              sentWords = command.text;
-              gone = !page.holdsOwn(document, sentWords);
-              soon();
-            }
-            if (
-              !retry &&
-              command.retrySince &&
-              !result.ok &&
-              result.pressed === false &&
-              ["send-failed", "composer-mismatch", "no-composer"].includes(
-                result.reason,
-              ) &&
-              turn.reliable &&
-              untouched() &&
-              turn.same()
-            ) {
-              way.retry = turn;
-              turn.timer = setTimeout(() => {
-                if (way.retry === turn) way.retry = null;
-                turn.close();
-              }, 30000);
-              reply({ ...result, retryTurn: turn.stamp });
-            } else {
-              turn.close();
-              reply(result);
-            }
-          },
-          (error) => {
-            turn.close();
-            writing = null;
-            way.going--;
-            way.at = Date.now();
-            reply({ ok: false, reason: "send-failed", detail: String(error) });
-          },
         );
+      };
+      (undrawn
+        ? page.drawn(document, until, controller.signal).then(begin)
+        : begin()
+      ).then(
+        (result) => {
+          writing = null;
+          way.going--;
+          if (result.ok || result.pressed !== false) way.at = Date.now();
+          if (result.ok) {
+            expecting = true;
+            sentWords = command.text;
+            gone = !page.holdsOwn(document, sentWords);
+            soon();
+          }
+          if (
+            !retry &&
+            command.retrySince &&
+            !result.ok &&
+            result.pressed === false &&
+            ["send-failed", "composer-mismatch", "no-composer"].includes(
+              result.reason,
+            ) &&
+            turn.reliable &&
+            untouched() &&
+            turn.same()
+          ) {
+            way.retry = turn;
+            turn.timer = setTimeout(() => {
+              if (way.retry === turn) way.retry = null;
+              turn.close();
+            }, 30000);
+            reply({ ...result, retryTurn: turn.stamp });
+          } else {
+            turn.close();
+            reply(result);
+          }
+        },
+        (error) => {
+          turn?.close();
+          writing = null;
+          way.going--;
+          way.at = Date.now();
+          reply({ ok: false, reason: "send-failed", detail: String(error) });
+        },
+      );
       return true;
     }
     // PostPane heard nothing of a turn it waits on (#356): the newest reply,

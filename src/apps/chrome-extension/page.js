@@ -1214,6 +1214,25 @@
     };
   }
 
+  /** Waits for a conversation's page to draw its turns (#782). The real site
+   * showed an empty `main` for some 600 ms, then the turns and the composer
+   * together, and for a project's conversation opened at `/c/<id>` moved to
+   * the project's address 160 ms after, drawing the page anew (2026-12-23):
+   * that move is waited for as well, not to come as the words go in.
+   * Resolves either way: what the page then lacks, `submit` says. */
+  async function drawn(doc, until, signal) {
+    const wait = (check, ms) =>
+      waitFor(
+        check,
+        Math.max(0, Math.min(ms, until - 2000 - Date.now())),
+        doc,
+        signal,
+      );
+    await wait(() => hasPrompt(doc) || one(doc, SEL.composer), 15000);
+    if (!(await wait(() => hasPrompt(doc), 2000))) return;
+    await wait(() => !doc.location.pathname.startsWith("/c/"), 1500);
+  }
+
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;
    * not ok, `pressed` says whether send was pressed (then they may have
    * gone all the same); ok, `promptId`, ChatGPT's id of the prompt it
@@ -1775,6 +1794,7 @@
     behind,
     markdown,
     watchTurn,
+    drawn,
     submit,
   };
 })();
