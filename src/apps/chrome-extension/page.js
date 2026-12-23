@@ -1214,6 +1214,54 @@
     };
   }
 
+  /** Waits for a conversation's page to draw its turns (#782). The real site
+   * showed an empty `main` for some 600 ms, then the turns and the composer
+   * together, and for a project's conversation opened at `/c/<id>` moved to
+   * the project's address 160 ms after, drawing the page anew (2026-12-23):
+   * that move, and the turns of the page then shown, are waited for as well.
+   * Resolves to the answer when the words are not to go: the page left the
+   * conversation meanwhile and came back (as `watchTurn` has it), it is no
+   * longer `untouched`, or turns it had shown are not drawn again. Else to null: what the page then
+   * lacks, or that it shows another conversation, `submit` says. */
+  async function drawn(doc, until, shows, untouched, signal) {
+    const view = doc.defaultView;
+    let left = false;
+    const leave = () => (left = true);
+    const moved = () => {
+      if (!shows()) leave();
+    };
+    view.navigation?.addEventListener("currententrychange", moved);
+    view.addEventListener("pagehide", leave);
+    const prompted = () => hasPrompt(doc);
+    const settled = () =>
+      !doc.location.pathname.startsWith("/c/") &&
+      prompted() &&
+      (answered(doc) || streaming(doc));
+    const wait = (check, ms) =>
+      waitFor(
+        // Looked to at each change: the same words gone in by hand, or found
+        // drawn, may be out of sight again once the site moves the page.
+        () => left || (left = !untouched()) || check(),
+        Math.max(0, Math.min(ms, until - 2000 - Date.now())),
+        doc,
+        signal,
+      );
+    try {
+      await wait(() => prompted() || one(doc, SEL.composer), 15000);
+      const seen = await wait(prompted, 2000);
+      if (seen) {
+        await wait(settled, 1500);
+        await wait(prompted, 15000);
+      }
+      if (!shows() || signal?.aborted) return null;
+      if (left || !untouched()) return { ok: false, reason: "busy" };
+      return seen && !prompted() ? unsent("page-unavailable") : null;
+    } finally {
+      view.navigation?.removeEventListener("currententrychange", moved);
+      view.removeEventListener("pagehide", leave);
+    }
+  }
+
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;
    * not ok, `pressed` says whether send was pressed (then they may have
    * gone all the same); ok, `promptId`, ChatGPT's id of the prompt it
@@ -1775,6 +1823,7 @@
     behind,
     markdown,
     watchTurn,
+    drawn,
     submit,
   };
 })();
