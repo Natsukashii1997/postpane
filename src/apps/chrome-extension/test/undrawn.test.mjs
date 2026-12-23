@@ -69,7 +69,8 @@ test("the words wait for the turns, and go once", async () => {
   await page.close();
 });
 
-for (const ms of [0, 100, 600])
+// The last is past what the move itself is waited for.
+for (const ms of [0, 100, 600, 2500])
   test(`moved to the project's address, its turns drawn ${ms} ms after, the words go once, in the page shown`, async () => {
     const page = await blank();
     await page.evaluate(() => {
@@ -110,8 +111,28 @@ test("the composer drawn a second before the turns, the words wait", async () =>
   await page.close();
 });
 
+test("turns shown and not drawn again after the move, the words are said not to have gone", async () => {
+  const page = await blank();
+  const { result, pressed } = await sent(
+    page,
+    "window.draw(); setTimeout(() => window.move(60000), 160);",
+    6000,
+  );
+  assert.deepEqual(result, {
+    ok: false,
+    reason: "page-unavailable",
+    pressed: false,
+  });
+  assert.equal(pressed, 0);
+  await page.close();
+});
+
 test("the answer drawn after its prompt, the words wait", async () => {
   const page = await blank();
+  // At an address that stays, no move is waited for.
+  await page.evaluate(() =>
+    history.replaceState({}, "", "/g/g-p-ok" + location.pathname),
+  );
   const { result, pressed } = await sent(page, () => {
     window.draw();
     const answer = [
@@ -189,7 +210,11 @@ test("moved to another conversation meanwhile, the words do not go", async () =>
     history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-000000000782");
     window.draw();
   });
-  assert.equal(result.ok, false);
+  assert.deepEqual(result, {
+    ok: false,
+    reason: "other-conversation",
+    pressed: false,
+  });
   assert.equal(pressed, 0);
   await page.close();
 });

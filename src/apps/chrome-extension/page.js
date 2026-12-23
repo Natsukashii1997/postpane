@@ -1219,9 +1219,10 @@
    * together, and for a project's conversation opened at `/c/<id>` moved to
    * the project's address 160 ms after, drawing the page anew (2026-12-23):
    * that move, and the turns of the page then shown, are waited for as well.
-   * Resolves false when the page left the conversation meanwhile, even to
-   * come back (as `watchTurn` has it); else true, drawn or not: what the
-   * page then lacks, `submit` says. */
+   * Resolves to the answer when the words are not to go: the page left the
+   * conversation meanwhile and came back (as `watchTurn` has it), or turns
+   * it had shown are not drawn again. Else to null: what the page then
+   * lacks, or that it shows another conversation, `submit` says. */
   async function drawn(doc, until, shows, signal) {
     const view = doc.defaultView;
     let left = false;
@@ -1245,11 +1246,14 @@
       );
     try {
       await wait(() => prompted() || one(doc, SEL.composer), 15000);
-      if (await wait(prompted, 2000)) {
+      const seen = await wait(prompted, 2000);
+      if (seen) {
         await wait(settled, 1500);
         await wait(prompted, 15000);
       }
-      return !left && shows();
+      if (!shows() || signal?.aborted) return null;
+      if (left) return { ok: false, reason: "busy" };
+      return seen && !prompted() ? unsent("page-unavailable") : null;
     } finally {
       view.navigation?.removeEventListener("currententrychange", moved);
       view.removeEventListener("pagehide", leave);

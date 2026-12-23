@@ -1464,11 +1464,10 @@
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
       const begin = async () => {
-        if (
+        const refused =
           undrawn &&
-          !(await page.drawn(document, until, shows, controller.signal))
-        )
-          return { ok: false, reason: "busy" };
+          (await page.drawn(document, until, shows, controller.signal));
+        if (refused) return refused;
         turn ??= page.watchTurn(document, shows);
         // The newest prompt before these words: its answer drawn again is
         // not theirs (PP754-P1-42).
