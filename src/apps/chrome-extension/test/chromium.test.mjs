@@ -297,6 +297,45 @@ test("Chrome gives a discarded tab a new id; words for its conversation load it 
   assert.equal(await page.evaluate(() => window.sent), "下一轮");
 });
 
+// #782: the page the site drew at `/c/<id>` stays before the one it shows at
+// the project's address, not displayed, with a composer of its own.
+test("words for a conversation whose first page is kept hidden go in the one shown, in a tab behind", async () => {
+  const id = conversation(782);
+  served.set(
+    address(id),
+    fixture
+      .replaceAll(
+        'document.querySelector("main")',
+        'document.querySelector("main:not([hidden])")',
+      )
+      .replace(
+        "</body>",
+        `<script>
+          const copy = document.querySelector("main").cloneNode(true);
+          copy.hidden = true;
+          copy.append(document.querySelector("form").cloneNode(true));
+          document.body.prepend(copy);
+          history.replaceState({}, "", "/g/g-p-ok/c/${id}");
+        </script></body>`,
+      ),
+  );
+  const page = await context.newPage();
+  await page.goto(address(id));
+  await listed(id);
+  await worker.evaluate((id) => watched.add(id), id);
+  await inFront();
+  const sent = await worker.evaluate((id) => send(id, "下一轮"), id);
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.equal(await page.evaluate(() => window.sent), "下一轮");
+  assert.equal(
+    await page.evaluate(
+      () => document.querySelector("[hidden] .ProseMirror").textContent,
+    ),
+    "",
+  );
+  served.delete(address(id));
+});
+
 test("a completed scenario leaves no ChatGPT tabs competing with the next one", async () => {
   const urls = await worker.evaluate(async () =>
     (await chrome.tabs.query({ url: "https://chatgpt.com/*" })).map(
