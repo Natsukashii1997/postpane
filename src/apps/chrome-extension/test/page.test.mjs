@@ -281,6 +281,72 @@ test("an earlier opening's words are no draft while the box holds just them", as
   await Promise.all([fresh, filed].map((page) => page.close()));
 });
 
+// #758: what stands unsent on a page before it is loaded again or closed.
+// Both structures are as seen on the real site on 2026-12-23. On a new chat's
+// page in Codex mode the box is in no form, and its send button neither. A
+// conversation opened at `/c/<id>` that the site moves to its project's
+// address leaves a hidden copy of the page, with a box of its own, before the
+// one shown.
+const CODEX = (words) =>
+  `<main><div data-composer-body><div class="ProseMirror" contenteditable="true" role="textbox" data-codex-composer="true">${words}</div><button type="button" aria-label="发送">↑</button></div></main>`;
+const COPIED = (hidden, shown, send = "") =>
+  `<div style="display:none"><main><form><div class="ProseMirror" contenteditable="true">${hidden}</div></form></main></div><main><form><div class="ProseMirror" contenteditable="true">${shown}</div>${send}</form></main>`;
+const OURS = "【驿窗送审 h1~send1】第二轮正文";
+const SEND = '<button type="submit" aria-label="发送">↑</button>';
+for (const [name, html, draft] of [
+  ["words in the Codex box", CODEX("<p>帮我改个脚本</p>"), true],
+  ["an empty Codex box", CODEX("<p><br></p>"), false],
+  [
+    "a file alone beside the Codex box",
+    CODEX("<p><br></p>").replace(
+      "<div class",
+      "<div data-composer-attachments><span>图.png</span></div><div class",
+    ),
+    true,
+  ],
+  [
+    "a document open beside an empty composer",
+    '<main><form><div class="ProseMirror" contenteditable="true"></div></form></main><div class="ProseMirror" contenteditable="true">文稿正文</div>',
+    false,
+  ],
+  [
+    "his words shown, PostPane's in the hidden copy",
+    COPIED(OURS, "我自己的话", SEND),
+    true,
+  ],
+  [
+    "his words shown, the hidden copy empty and send not lit",
+    COPIED("", "我自己的话"),
+    true,
+  ],
+  [
+    "PostPane's words shown, the hidden copy empty",
+    COPIED("", OURS, SEND),
+    false,
+  ],
+  ["PostPane's words in the hidden copy alone", COPIED(OURS, ""), false],
+  ["two empty boxes", COPIED("", ""), false],
+  ["two empty boxes with send lit, a file waiting", COPIED("", "", SEND), true],
+  ["words in the Codex box alike PostPane's", CODEX(`<p>${OURS}</p>`), true],
+]) {
+  test(`#758 ${name}: ${draft ? "a draft" : "no draft"}`, async () => {
+    const fresh = await browser.newPage();
+    try {
+      await fresh.setContent(html);
+      await fresh.addScriptTag({ path: script });
+      assert.equal(
+        await fresh.evaluate(
+          (own) => PostPanePage.drafting(document, own),
+          [OURS],
+        ),
+        draft,
+      );
+    } finally {
+      await fresh.close();
+    }
+  });
+}
+
 // #729 review P1-03: words he types while the fingerprint is made are his.
 // The box is looked at again, after, and nothing is emptied.
 test("words typed while the fingerprint is made keep the box as it is", async () => {

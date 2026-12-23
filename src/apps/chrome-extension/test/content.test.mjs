@@ -492,6 +492,24 @@ test("words that open a conversation go from a new chat's page only", async () =
   await blank.close();
 });
 
+// #758: an opening refused for the site's Codex mode leaves its new chat's
+// page, closed once the relay ends. Words typed there since are Changhao's.
+test("#758 words in the Codex box keep a new chat's page from being closed", async () => {
+  const blank = await at("/");
+  await blank.evaluate(() => {
+    const box = document.querySelector("form .ProseMirror");
+    box.closest("form").replaceWith(box);
+  });
+  const closable = () =>
+    command(blank, { op: "closable", conversation: null, prints: [] });
+  assert.equal(await closable(), true);
+  await blank.evaluate(() => {
+    document.querySelector(".ProseMirror").textContent = "帮我改个脚本";
+  });
+  assert.equal(await closable(), false);
+  await blank.close();
+});
+
 // #728: chatgpt.com put an earlier opening's words back in a new chat's
 // box. Opening a conversation, they are emptied and the words go, and the
 // page holding them may be closed, when they are the words of one of the

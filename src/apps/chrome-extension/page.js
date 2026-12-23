@@ -23,9 +23,11 @@
     // editable box on the page is taken for it.
     composer:
       'form .ProseMirror[contenteditable="true"]:not([data-testid="chatgpt-writing-block"] *)',
-    // With the site in Codex mode, its box stands in no form (#756, seen
-    // 2026-12-21). Words put there would go to Codex: it is looked for only
-    // to say so, never written in. Not a message being edited, in its turn.
+    // With the site in Codex mode, a new chat's box stands in no form (#756,
+    // seen 2026-12-21); a conversation's still does (#758, 2026-12-23). Words
+    // put there would go to Codex: it is looked for only to say so, and for
+    // words of Changhao's (`drafting`), never written in. Not a message being
+    // edited, in its turn.
     codexBox:
       '.ProseMirror[contenteditable="true"]:not(form *, [data-testid="chatgpt-writing-block"] *, [data-chatgpt-search-unit-key] *, [data-message-author-role] *)',
     send: 'form button[type="submit"]',
@@ -567,18 +569,30 @@
    * as well. Not with a file beside them, which is. Nor, on a new chat's
    * page, are an earlier opening's words chatgpt.com put back, when the
    * box still holds just what the caller found to be them (`left`, as
-   * `leftBefore` gives it, #728). */
+   * `leftBefore` gives it, #728). Every composer counts: a conversation the
+   * site moved to its project's address keeps a hidden copy, with a box of
+   * its own, before the one shown (#758, seen 2026-12-23). With none there,
+   * so does the box of the site's Codex mode (a new chat's page), whose
+   * words are never PostPane's; beside a composer such a box is a document
+   * open there. */
   function drafting(doc, own, left = "") {
-    const box = doc.querySelector(SEL.composer);
+    const boxes = [...doc.querySelectorAll(SEL.composer)];
+    const codex = boxes.length ? [] : [...doc.querySelectorAll(SEL.codexBox)];
+    const filled = (box) => !!bare(box.textContent);
+    if (codex.some(filled) || (codex.length && doc.querySelector(SEL.files)))
+      return true;
+    const words = boxes.filter(filled);
     const editing = ["textarea", '[contenteditable="true"]']
       .flatMap((field) => [
         `[${UNIT}] ${field}`,
         `[data-message-author-role] ${field}`,
       ])
       .join(", ");
-    const held = !!(box && bare(box.textContent)) || !!sendReady(doc);
+    const held = words.length > 0 || !!sendReady(doc);
     const ours =
-      (holdsOwn(doc, own) || still(box, left)) && !doc.querySelector(SEL.files);
+      words.length > 0 &&
+      words.every((box) => holdsOwn(doc, own, box) || still(box, left)) &&
+      !doc.querySelector(SEL.files);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
@@ -590,8 +604,7 @@
    * its request whole (named to the millisecond). One rule wherever words in
    * the box are taken for PostPane's (#669): words alike, or beginning as
    * PostPane's do, are no proof (#507 round 4, P2-03), and are Changhao's. */
-  function holdsOwn(doc, own) {
-    const box = doc.querySelector(SEL.composer);
+  function holdsOwn(doc, own, box = doc.querySelector(SEL.composer)) {
     const held = box ? bare(box.textContent) : "";
     return (
       !!held &&
