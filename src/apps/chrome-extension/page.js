@@ -1431,8 +1431,7 @@
         // nothing, though the page shown has no box drawn yet. Fewer words
         // there may have been sent.
         const hidden =
-          copied(doc)(box) &&
-          bare(box.textContent) === bare(put.written ?? "");
+          copied(doc)(box) && bare(box.textContent) === bare(put.written ?? "");
         return !files() &&
           (hidden || (next && bare(next.textContent) === bare(text)))
           ? unsent("composer-mismatch")
