@@ -1463,7 +1463,12 @@
       // new chat's box, word for word, are PostPane's too (#728).
       const prints =
         bound && command.conversation === null ? (command.prints ?? []) : [];
-      const begin = () => {
+      const begin = async () => {
+        if (
+          undrawn &&
+          !(await page.drawn(document, until, shows, controller.signal))
+        )
+          return { ok: false, reason: "busy" };
         turn ??= page.watchTurn(document, shows);
         // The newest prompt before these words: its answer drawn again is
         // not theirs (PP754-P1-42).
@@ -1481,10 +1486,7 @@
           controller.signal,
         );
       };
-      (undrawn
-        ? page.drawn(document, until, controller.signal).then(begin)
-        : begin()
-      ).then(
+      begin().then(
         (result) => {
           writing = null;
           way.going--;
@@ -1514,7 +1516,7 @@
             }, 30000);
             reply({ ...result, retryTurn: turn.stamp });
           } else {
-            turn.close();
+            turn?.close();
             reply(result);
           }
         },

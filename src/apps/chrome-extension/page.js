@@ -1218,19 +1218,42 @@
    * showed an empty `main` for some 600 ms, then the turns and the composer
    * together, and for a project's conversation opened at `/c/<id>` moved to
    * the project's address 160 ms after, drawing the page anew (2026-12-23):
-   * that move is waited for as well, not to come as the words go in.
-   * Resolves either way: what the page then lacks, `submit` says. */
-  async function drawn(doc, until, signal) {
+   * that move, and the turns of the page then shown, are waited for as well.
+   * Resolves false when the page left the conversation meanwhile, even to
+   * come back (as `watchTurn` has it); else true, drawn or not: what the
+   * page then lacks, `submit` says. */
+  async function drawn(doc, until, shows, signal) {
+    const view = doc.defaultView;
+    let left = false;
+    const leave = () => (left = true);
+    const moved = () => {
+      if (!shows()) leave();
+    };
+    view.navigation?.addEventListener("currententrychange", moved);
+    view.addEventListener("pagehide", leave);
+    const prompted = () => hasPrompt(doc);
+    const settled = () =>
+      !doc.location.pathname.startsWith("/c/") &&
+      prompted() &&
+      (answered(doc) || streaming(doc));
     const wait = (check, ms) =>
       waitFor(
-        check,
+        () => left || check(),
         Math.max(0, Math.min(ms, until - 2000 - Date.now())),
         doc,
         signal,
       );
-    await wait(() => hasPrompt(doc) || one(doc, SEL.composer), 15000);
-    if (!(await wait(() => hasPrompt(doc), 2000))) return;
-    await wait(() => !doc.location.pathname.startsWith("/c/"), 1500);
+    try {
+      await wait(() => prompted() || one(doc, SEL.composer), 15000);
+      if (await wait(prompted, 2000)) {
+        await wait(settled, 1500);
+        await wait(prompted, 15000);
+      }
+      return !left && shows();
+    } finally {
+      view.navigation?.removeEventListener("currententrychange", moved);
+      view.removeEventListener("pagehide", leave);
+    }
   }
 
   /** Puts `text` in the composer and presses send. Resolves `{ok, reason?}`;

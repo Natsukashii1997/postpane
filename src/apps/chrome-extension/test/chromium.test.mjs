@@ -365,6 +365,11 @@ test("words for a conversation with no tab open wait for its turns to be drawn",
               copy.append(form.cloneNode(true));
               document.body.prepend(copy);
               history.replaceState({}, "", "/g/g-p-ok/c/${id}");
+              // Whether the page then shown is empty at first is not known
+              // of the real site; it may be.
+              const again = [...main.childNodes];
+              main.replaceChildren();
+              setTimeout(() => main.append(...again), 100);
             }, 160);
           }, 700);
         }</script></body>`,

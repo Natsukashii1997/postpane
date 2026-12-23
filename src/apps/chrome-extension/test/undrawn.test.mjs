@@ -19,9 +19,29 @@ const blank = () =>
     form.addEventListener("click", (event) => {
       if (event.target.closest("button")) window.pressed++;
     });
+    window.form = form;
+    const prompts = inner
+      .filter((node) => node.nodeType === 1)
+      .flatMap((node) => [
+        ...node.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]'),
+      ]);
+    prompts.at(-1).dataset.chatgptSearchMessageIds = "p2";
     window.draw = () => {
       main.append(...inner);
       document.body.append(form);
+    };
+    /** The site's move to the project's address: a new page shown, with the
+     * turns in it `ms` later, the one before kept hidden. */
+    window.move = (ms) => {
+      const next = main.cloneNode(true);
+      const late = [...next.childNodes];
+      next.replaceChildren();
+      const copy = form.cloneNode(true);
+      main.hidden = true;
+      main.append(copy);
+      main.after(next);
+      history.replaceState({}, "", "/g/g-p-ok" + location.pathname);
+      setTimeout(() => next.append(...late), ms);
     };
   });
 /** Asks for the words, does `then` in the page 300 ms on, and gives the
@@ -48,6 +68,86 @@ test("the words wait for the turns, and go once", async () => {
   assert.equal(pressed, 1);
   await page.close();
 });
+
+for (const ms of [0, 100, 600])
+  test(`moved to the project's address, its turns drawn ${ms} ms after, the words go once, in the page shown`, async () => {
+    const page = await blank();
+    await page.evaluate(() => {
+      const box = window.form.querySelector(".ProseMirror");
+      box.addEventListener(
+        "beforeinput",
+        () => (window.at ??= location.pathname),
+      );
+      box.addEventListener("paste", () => (window.at ??= location.pathname));
+    });
+    const { result, pressed } = await sent(
+      page,
+      `window.draw(); setTimeout(() => window.move(${ms}), 160);`,
+    );
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(pressed, 1);
+    assert.equal(
+      await page.evaluate(() => window.at),
+      "/g/g-p-ok/c/" + OPENED,
+      "nothing is put in before the move",
+    );
+    await page.close();
+  });
+
+test("the composer drawn a second before the turns, the words wait", async () => {
+  const page = await blank();
+  const { result, pressed } = await sent(page, () => {
+    document.body.append(window.form);
+    setTimeout(window.draw, 1000);
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(pressed, 1);
+  assert.equal(
+    await page.evaluate(() => PostPaneWay.sentAfter),
+    "p2",
+    "the newest prompt drawn is the one before the words",
+  );
+  await page.close();
+});
+
+test("the answer drawn after its prompt, the words wait", async () => {
+  const page = await blank();
+  const { result, pressed } = await sent(page, () => {
+    window.draw();
+    const answer = [
+      ...document.querySelectorAll(
+        '[data-chatgpt-search-unit-key$=":assistant"]',
+      ),
+    ].at(-1);
+    const turn = answer.parentNode;
+    answer.remove();
+    setTimeout(() => turn.append(answer), 300);
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(pressed, 1);
+  await page.close();
+});
+
+for (const [how, go] of [
+  [
+    "to another conversation and back",
+    `const at = location.pathname;
+     history.pushState({}, "", "/c/6aed31aa-e880-83ee-9327-000000000782");
+     history.pushState({}, "", at);`,
+  ],
+  [
+    "out of the page and back",
+    `window.dispatchEvent(new PageTransitionEvent("pagehide"));
+     window.dispatchEvent(new PageTransitionEvent("pageshow"));`,
+  ],
+])
+  test(`gone ${how} before the turns are drawn, the words do not go`, async () => {
+    const page = await blank();
+    const { result, pressed } = await sent(page, `${go} window.draw();`);
+    assert.deepEqual(result, { ok: false, reason: "busy" });
+    assert.equal(pressed, 0);
+    await page.close();
+  });
 
 test("the same request among the turns drawn is not sent again", async () => {
   const page = await blank();
@@ -106,7 +206,7 @@ test("never drawn, the words are said not to have gone before time is up", async
 
 test("another sending asked for meanwhile is turned away", async () => {
   const page = await blank();
-  const first = sent(page, () => window.draw());
+  const first = sent(page, () => setTimeout(window.draw, 1000));
   await page.waitForTimeout(100);
   const second = await command(page, {
     op: "submit",
@@ -116,6 +216,11 @@ test("another sending asked for meanwhile is turned away", async () => {
     trace: "t783",
   });
   assert.equal(second.reason, "busy");
+  assert.equal(
+    await page.evaluate(() => document.querySelector("main").childElementCount),
+    0,
+    "at once, not after the turns",
+  );
   const { result, pressed } = await first;
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(pressed, 1);
