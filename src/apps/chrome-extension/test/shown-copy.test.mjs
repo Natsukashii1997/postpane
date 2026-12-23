@@ -274,6 +274,32 @@ test("words in a box taken off the page may have been sent", async () => {
   await page.close();
 });
 
+// One page alone: a box that only stops being a composer hides nothing.
+test("words in a box no longer to be typed in may have been sent", async () => {
+  const page = await open(main(turns() + FORM));
+  await page.evaluate(() => {
+    document
+      .querySelector(".ProseMirror")
+      .addEventListener("paste", (event) => {
+        event.preventDefault();
+        const box = event.currentTarget;
+        box.textContent = event.clipboardData.getData("text/plain");
+        box.setAttribute("contenteditable", "false");
+      });
+  });
+  assert.deepEqual(await submit(page), { ok: false, reason: "busy" });
+  await page.close();
+});
+
+test("moved with a file beside the box shown: not tried again", async () => {
+  const page = await movedMidway(
+    false,
+    turns() + FORM.replace("></div>", `>${FILE}</div>`),
+  );
+  assert.deepEqual(await submit(page), { ok: false, reason: "busy" });
+  await page.close();
+});
+
 // The two pages both kept from view: as before, the first is read.
 test("with two pages and neither shown, they are read as before", async () => {
   const one = main(turns("写完的回信") + FORM, false);
@@ -306,6 +332,26 @@ for (const [name, copy, shown, draft] of [
 test("a file waiting on the page shown is his, with PostPane's words in the copy", async () => {
   const lit = FORM.replace("</form>", '<button type="submit"></button></form>');
   const page = await open(both(turns() + holding(OLD), turns() + lit));
+  assert.equal(
+    await page.evaluate(() => PostPanePage.drafting(document, [])),
+    true,
+  );
+  await page.close();
+});
+
+test("a file alone in the copy, send lit there, is his", async () => {
+  const lit = FORM.replace("</form>", '<button type="submit"></button></form>');
+  const page = await open(both(turns() + lit, turns() + FORM));
+  assert.equal(
+    await page.evaluate(() => PostPanePage.drafting(document, [])),
+    true,
+  );
+  await page.close();
+});
+
+test("PostPane's words in the copy with a file beside them are his", async () => {
+  const filed = holding(OLD).replace("></div><div", `>${FILE}</div><div`);
+  const page = await open(both(turns() + filed, turns() + FORM));
   assert.equal(
     await page.evaluate(() => PostPanePage.drafting(document, [])),
     true,

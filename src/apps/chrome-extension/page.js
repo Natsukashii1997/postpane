@@ -67,11 +67,16 @@
   function all(doc, selector) {
     const found = [...doc.querySelectorAll(selector)];
     if (!found.length) return found;
+    const inCopy = copied(doc);
+    return found.filter((node) => !inCopy(node));
+  }
+  /** Whether a node stands in a copy not displayed, beside a page that is. */
+  function copied(doc) {
     const pages = [...doc.querySelectorAll("main")];
-    if (pages.length < 2) return found;
+    if (pages.length < 2) return () => false;
     const copies = pages.filter((page) => !page.checkVisibility());
-    if (copies.length === pages.length) return found;
-    return found.filter((node) => !copies.some((copy) => copy.contains(node)));
+    if (copies.length === pages.length) return () => false;
+    return (node) => copies.some((copy) => copy.contains(node));
   }
   const one = (doc, selector) => all(doc, selector)[0] ?? null;
 
@@ -597,16 +602,18 @@
         `[data-message-author-role] ${field}`,
       ])
       .join(", ");
-    const shown = all(doc, SEL.composer);
+    const inCopy = copied(doc);
     const ours = (box) =>
       holdsOwn(doc, own, box) ||
       still(box, left) ||
-      (!shown.includes(box) && tagged(box));
+      (inCopy(box) && tagged(box));
+    // Lit with the box of its own page empty, the one shown or the copy's.
+    const lone = (send) =>
+      ready(send) && !words.some((box) => inCopy(box) === inCopy(send));
     const his =
       !words.every(ours) ||
       (words.length > 0 && !!doc.querySelector(SEL.files)) ||
-      // Lit with the box shown empty, whatever the copy holds.
-      (!words.some((box) => shown.includes(box)) && !!sendReady(doc));
+      [...doc.querySelectorAll(SEL.send)].some(lone);
     const edited = [...doc.querySelectorAll(editing)].some(
       (field) => !field.closest(SEL.writing),
     );
@@ -978,12 +985,10 @@
 
   function sendReady(doc) {
     const button = one(doc, SEL.send);
-    return button &&
-      !button.disabled &&
-      button.getAttribute("aria-disabled") !== "true"
-      ? button
-      : null;
+    return button && ready(button) ? button : null;
   }
+  const ready = (button) =>
+    !button.disabled && button.getAttribute("aria-disabled") !== "true";
 
   async function waitFor(check, ms, doc = document, signal) {
     const until = Date.now() + ms;
@@ -1426,8 +1431,7 @@
         // nothing, though the page shown has no box drawn yet. Fewer words
         // there may have been sent.
         const hidden =
-          box.isConnected &&
-          !all(doc, SEL.composer).includes(box) &&
+          copied(doc)(box) &&
           bare(box.textContent) === bare(put.written ?? "");
         return !files() &&
           (hidden || (next && bare(next.textContent) === bare(text)))
