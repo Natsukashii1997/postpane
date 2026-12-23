@@ -127,6 +127,27 @@ test("turns shown and not drawn again after the move, the words are said not to 
   await page.close();
 });
 
+for (const [how, go] of [
+  ["sent by hand", `way.action++; way.touchedAt = Date.now();`],
+  [
+    "found among the turns drawn",
+    `document.querySelector("main").insertAdjacentHTML("beforeend",
+       '<div data-chatgpt-search-unit-key="x:4:user" data-chatgpt-search-message-ids="p782"><div data-user-message-bubble>【驿窗送审 h782~next】\\n第二轮</div></div>');`,
+  ],
+])
+  test(`the same words ${how}, then the page moved to an empty one, are not said to have stayed`, async () => {
+    const page = await blank();
+    const { result, pressed } = await sent(
+      page,
+      `{ const way = PostPaneWay; window.draw(); ${go}
+         setTimeout(() => window.move(60000), 160); }`,
+      6000,
+    );
+    assert.deepEqual(result, { ok: false, reason: "busy" });
+    assert.equal(pressed, 0);
+    await page.close();
+  });
+
 test("the answer drawn after its prompt, the words wait", async () => {
   const page = await blank();
   // At an address that stays, no move is waited for.

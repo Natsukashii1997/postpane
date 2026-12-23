@@ -1220,10 +1220,10 @@
    * the project's address 160 ms after, drawing the page anew (2026-12-23):
    * that move, and the turns of the page then shown, are waited for as well.
    * Resolves to the answer when the words are not to go: the page left the
-   * conversation meanwhile and came back (as `watchTurn` has it), or turns
-   * it had shown are not drawn again. Else to null: what the page then
+   * conversation meanwhile and came back (as `watchTurn` has it), it is no
+   * longer `untouched`, or turns it had shown are not drawn again. Else to null: what the page then
    * lacks, or that it shows another conversation, `submit` says. */
-  async function drawn(doc, until, shows, signal) {
+  async function drawn(doc, until, shows, untouched, signal) {
     const view = doc.defaultView;
     let left = false;
     const leave = () => (left = true);
@@ -1239,7 +1239,9 @@
       (answered(doc) || streaming(doc));
     const wait = (check, ms) =>
       waitFor(
-        () => left || check(),
+        // Looked to at each change: the same words gone in by hand, or found
+        // drawn, may be out of sight again once the site moves the page.
+        () => left || (left = !untouched()) || check(),
         Math.max(0, Math.min(ms, until - 2000 - Date.now())),
         doc,
         signal,
@@ -1252,7 +1254,7 @@
         await wait(prompted, 15000);
       }
       if (!shows() || signal?.aborted) return null;
-      if (left) return { ok: false, reason: "busy" };
+      if (left || !untouched()) return { ok: false, reason: "busy" };
       return seen && !prompted() ? unsent("page-unavailable") : null;
     } finally {
       view.navigation?.removeEventListener("currententrychange", moved);

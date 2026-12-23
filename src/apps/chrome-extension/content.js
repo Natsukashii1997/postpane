@@ -1466,7 +1466,13 @@
       const begin = async () => {
         const refused =
           undrawn &&
-          (await page.drawn(document, until, shows, controller.signal));
+          (await page.drawn(
+            document,
+            until,
+            shows,
+            untouched,
+            controller.signal,
+          ));
         if (refused) return refused;
         turn ??= page.watchTurn(document, shows);
         // The newest prompt before these words: its answer drawn again is
