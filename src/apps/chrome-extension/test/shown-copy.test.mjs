@@ -300,28 +300,41 @@ test("moved with a file beside the box shown: not tried again", async () => {
   await page.close();
 });
 
-test("moved after a press the site did not take: not told as sent", async () => {
+/** The site's move as send is pressed, the words `taken` or not. */
+const movedAtPress = async (taken) => {
   const page = await open(main(turns() + FORM));
   await page.evaluate(
-    (shown) => {
+    ([shown, taken]) => {
       document.addEventListener(
         "click",
         (event) => {
           event.preventDefault();
           event.stopPropagation();
+          if (taken) document.querySelector(".ProseMirror").textContent = "";
           document.querySelector("main").style.display = "none";
           document.body.insertAdjacentHTML("beforeend", shown);
         },
         { capture: true, once: true },
       );
     },
-    main(turns() + FORM),
+    [main(turns() + FORM), taken],
   );
+  return page;
+};
+
+test("moved after a press the site did not take: not told as sent", async () => {
+  const page = await movedAtPress(false);
   assert.deepEqual(await submit(page), {
     ok: false,
     reason: "send-failed",
     pressed: true,
   });
+  await page.close();
+});
+
+test("moved after a press the site took: told as sent", async () => {
+  const page = await movedAtPress(true);
+  assert.equal((await submit(page)).ok, true);
   await page.close();
 });
 
