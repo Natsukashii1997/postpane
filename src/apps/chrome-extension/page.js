@@ -1496,7 +1496,10 @@
     button.click();
     put.stage("clicked");
     const started = await waitFor(
-      () => streaming(doc) || !sendReady(doc),
+      // Still whole in a copy the site hid meanwhile, they were not taken:
+      // the send button of the page shown says nothing of them (#782).
+      () =>
+        streaming(doc) || (!sendReady(doc) && !(copied(doc)(box) && holding())),
       5000,
       doc,
     );

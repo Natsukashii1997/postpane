@@ -300,6 +300,31 @@ test("moved with a file beside the box shown: not tried again", async () => {
   await page.close();
 });
 
+test("moved after a press the site did not take: not told as sent", async () => {
+  const page = await open(main(turns() + FORM));
+  await page.evaluate(
+    (shown) => {
+      document.addEventListener(
+        "click",
+        (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          document.querySelector("main").style.display = "none";
+          document.body.insertAdjacentHTML("beforeend", shown);
+        },
+        { capture: true, once: true },
+      );
+    },
+    main(turns() + FORM),
+  );
+  assert.deepEqual(await submit(page), {
+    ok: false,
+    reason: "send-failed",
+    pressed: true,
+  });
+  await page.close();
+});
+
 // The two pages both kept from view: as before, the first is read.
 test("with two pages and neither shown, they are read as before", async () => {
   const one = main(turns("写完的回信") + FORM, false);
