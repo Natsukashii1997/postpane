@@ -647,8 +647,8 @@ mod tests {
         // waiting on a decision says so: it is not the session's to settle.
         let headed = "### `#7-P1-01`｜待修复｜重复写\n正文\n**P1-02：丢字**\n\n待决策\n- P2-01：命名\n待修复";
         assert_eq!(read(headed, "P0 0，P1 2"), ["#7-P1-01", "P1-02（待决策）"]);
-        // The newest state stands.
-        let twice = "| P1-01 | 待修复 |\n| P1-02 | 待修复 |\nP1-01 复核后已验证关闭";
+        // The first number is the row's own, and the newest state stands.
+        let twice = "| P1-01 | 待修复 |\n| P1-02 | P1-01 | 待修复 |\nP1-01 复核后已验证关闭";
         assert_eq!(read(twice, "P0 0，P1 1"), ["P1-02"]);
         // Grouped under their states, by a heading or a bold line: a state is not
         // the row's before it, though the counts agree.
@@ -657,6 +657,15 @@ mod tests {
             let grouped = format!("{shut}\n- P1-01：超时\n{open}\n- P1-02：重复写");
             assert!(read(&grouped, "P0 0，P1 1").is_empty(), "{grouped}");
         }
+        // A number after words is one the row tells of, not its own: naming it
+        // would send the session to one that is closed.
+        for row in [
+            "待修复：P1-01 拆出的 P1-04",
+            "由 P1-01 拆出的 P1-04：待修复",
+        ] {
+            let rows = format!("- P1-01：已验证关闭\n- {row}");
+            assert!(read(&rows, "P0 0，P1 1").is_empty(), "{rows}");
+        }
         // Not as many as counted, of each severity by itself, or no count: none.
         for (rows, open) in [
             (table, "P0 1，P1 2"),
@@ -664,6 +673,7 @@ mod tests {
             (table, "见台账"),
             ("- P1-01：状态没写", "P0 0，P1 1"),
             ("- P1-01：状态没写\n正文\n待修复", "P0 0，P1 1"),
+            ("- P1-01：状态没写\n- P2-01：待修复", "P0 0，P1 1"),
         ] {
             assert!(read(rows, open).is_empty(), "{rows} {open}");
         }

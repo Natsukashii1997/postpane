@@ -80,10 +80,10 @@ pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
 }
 
 /// The numbers of the P0 and P1 an answer's ledger leaves open (#788), one that
-/// waits on a decision saying so. A row's state stands beside its number or on
-/// the line under it. None when the ledger is written another way, or does not
-/// come to what 「未决」 counts: a number missed or misread would send the
-/// session past a fix it owes.
+/// waits on a decision saying so. A row opens with its number, and its state
+/// stands beside it or on the line under it. None when the ledger is written
+/// another way, or does not come to what 「未决」 counts: a number missed or
+/// misread would send the session past a fix it owes.
 pub fn open_numbers(reply: &str) -> Vec<String> {
     const OPEN: [&str; 3] = ["待修复", "待复核", "待决策"];
     const SHUT: [&str; 3] = ["已验证关闭", "判定不成立", "范围外转单"];
@@ -94,7 +94,9 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
         if line.is_empty() {
             continue;
         }
-        let number = line
+        // Past the first word a number is one the row tells of, not its own.
+        let words = line.find(|c: char| !c.is_ascii() && c.is_alphabetic());
+        let number = line[..words.unwrap_or(line.len())]
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '#' | '-')))
             .find(|word| severity(word).is_some())
             .map(str::to_owned);
