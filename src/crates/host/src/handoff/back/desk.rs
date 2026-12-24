@@ -96,7 +96,7 @@ fn review_back_text(
                 numbers if numbers.is_empty() => "P0/P1".to_owned(),
                 numbers => numbers.join("、"),
             };
-            format!("请按意见处理未决的 {open}，只修这几条；P2/P3 写进 PR 遗留栏，不改代码，也不为它们再送审。这几条逐条写处理（已修并附证据 / 提议判定不成立并附反证 / 提议转单并附已建好的 issue），不同意的说明理由。改完后调用 relay_to_chatgpt 交回 ChatGPT 复审，head 填改完的提交，summary 写一句这轮改了什么；{}。", next_round(handoff))
+            format!("请按意见处理未决的 {open}，只修这几条；P2/P3 写进 PR 遗留栏，不改代码，也不为它们再送审。这几条逐条写处理（已修并附证据 / 提议判定不成立并附反证 / 提议转单并附已建好的 issue），不同意的说明理由；待决策的先请常浩定，定了再改。改完后调用 relay_to_chatgpt 交回 ChatGPT 复审，head 填改完的提交，summary 写一句这轮改了什么；{}。", next_round(handoff))
         }
     };
     // Off when it came in (#410): a pass still ends; the rest waits on the person.

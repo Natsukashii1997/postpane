@@ -80,13 +80,18 @@ pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
 }
 
 /// The numbers of the P0 and P1 an answer's ledger leaves open (#788), one that
-/// waits on a decision saying so. A row opens with its number, and its state
+/// waits on a decision saying so. A row opens with its number, and its one state
 /// stands beside it or on the line under it. None when the ledger is written
 /// another way, or does not come to what 「未决」 counts: a number missed or
 /// misread would send the session past a fix it owes.
 pub fn open_numbers(reply: &str) -> Vec<String> {
     const OPEN: [&str; 3] = ["待修复", "待复核", "待决策"];
     const SHUT: [&str; 3] = ["已验证关闭", "判定不成立", "范围外转单"];
+    let named = |text: &str| {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '#' | '-')))
+            .find(|word| severity(word).is_some())
+            .map(str::to_owned)
+    };
     let (mut rows, mut above) = (std::collections::BTreeMap::new(), None);
     for line in ledger(reply).lines() {
         let line = line.replace(['*', '`'], "");
@@ -96,24 +101,21 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
         }
         // Past the first word a number is one the row tells of, not its own.
         let words = line.find(|c: char| !c.is_ascii() && c.is_alphabetic());
-        let number = line[..words.unwrap_or(line.len())]
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '#' | '-')))
-            .find(|word| severity(word).is_some())
-            .map(str::to_owned);
+        let number = named(&line[..words.unwrap_or(line.len())]);
+        let told = number.is_none() && named(line).is_some();
         // A heading is over the rows after it, never the state of the one before.
         let under = above.take().filter(|_| !line.starts_with('#'));
-        let states = OPEN.iter().chain(&SHUT);
-        let Some((_, state)) = states.filter_map(|s| Some((line.find(s)?, *s))).min() else {
-            above = number;
-            continue;
-        };
-        match number.or(under) {
-            Some(number) => {
-                rows.insert(number, state);
+        let states = OPEN.iter().chain(&SHUT).filter(|s| line.contains(**s));
+        match (number.clone().or(under), &states.collect::<Vec<_>>()[..]) {
+            (_, []) => above = number,
+            (Some(number), [state]) if !told => {
+                rows.insert(number, **state);
             }
-            // A state before any row: rows grouped under their states.
-            None if rows.is_empty() => return Vec::new(),
-            None => {}
+            (None, _) if !rows.is_empty() => {}
+            // Rows grouped under their states, last round's state beside this
+            // one's, or another row told of under this one: which is whose, or
+            // which stands, is not to be told here.
+            _ => return Vec::new(),
         }
     }
     rows.retain(|_, state| OPEN.contains(state));
