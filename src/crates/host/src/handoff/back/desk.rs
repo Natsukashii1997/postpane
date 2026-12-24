@@ -90,7 +90,14 @@ fn review_back_text(
         Next::Limit => left_to_person(&format!("到顶：本次授权周期已审满 {budget} 轮（审查链累计 {total} 轮）仍未通过，驿窗已停下并请常浩介入确认。", total = handoff.total()), "读意见、分类、整理返修方案和风险，写清这几轮每轮解决了什么、还卡在哪", &format!("{NOT_YET}。常浩可能定收缩范围、重新设计、补证据，或授权继续（授权后调用时 extra 写明谁授权、为什么，轮数从 1 重新计）")),
         Next::Pause => format!("审查认为证据不足，先暂停：补齐证据（测试、复现、日志）后再调用 relay_to_chatgpt 送审，summary 写一句补了什么证据；补到证据前不要按意见动手改。这一轮照样计数，{}。", next_round(handoff)),
         Next::Escalate => "审查要求决策升级：请整理可选做法、各自的依据和你的推荐交给常浩，等常浩决定；不要再调用 relay_to_chatgpt，也不要先动手改。".to_owned(),
-        _ => format!("请按意见处理：逐条写处理（已修并附证据 / 提议判定不成立并附反证 / 提议转单并附已建好的 issue），不同意的说明理由。改完后调用 relay_to_chatgpt 交回 ChatGPT 复审，head 填改完的提交，summary 写一句这轮改了什么；{}。", next_round(handoff)),
+        // 返修: the open P0/P1 only (#788, review contract §5.3).
+        _ => {
+            let open = match book::open_numbers(reply) {
+                numbers if numbers.is_empty() => "P0/P1".to_owned(),
+                numbers => numbers.join("、"),
+            };
+            format!("请按意见处理未决的 {open}，只修这几条；P2/P3 写进 PR 遗留栏，不改代码，也不为它们再送审。这几条逐条写处理（已修并附证据 / 提议判定不成立并附反证 / 提议转单并附已建好的 issue），不同意的说明理由。改完后调用 relay_to_chatgpt 交回 ChatGPT 复审，head 填改完的提交，summary 写一句这轮改了什么；{}。", next_round(handoff))
+        }
     };
     // Off when it came in (#410): a pass still ends; the rest waits on the person.
     let ask = match off {

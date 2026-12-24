@@ -59,6 +59,37 @@ fn the_auto_round_trip_goes_back_to_claude_and_ends_at_a_pass() {
     let _ = handoff;
 }
 
+/// #788: 返修 goes back for its open P0/P1 only, by the ledger's numbers when
+/// they are had: a P2 or P3 is written down, not fixed nor sent for review.
+#[test]
+fn a_fix_goes_back_for_its_open_blockers_only() {
+    // What is asked after the answer, which goes along in full.
+    let asked_for = |body: &str| {
+        let (_temp, desk) = desk();
+        let lines = Fake::default();
+        opened(&desk, &lines);
+        let reply = format!("{body}\n审查出口：返修\n结论：需修改");
+        desk.observe(&turn("complete", &reply), 4);
+        assert!(desk.drive(&lines, 5));
+        let text = last_sent(&lines).2;
+        text.split_once(&reply).unwrap().1.to_owned()
+    };
+    let only = "只修这几条；P2/P3 写进 PR 遗留栏，不改代码，也不为它们再送审。";
+    let ledger = "## 问题台账\n| P1-01 | 已验证关闭 | 超时 |\n| P1-02 | 待修复 | 重复写 |\n| P1-03 | 待复核 | 丢字 |\n| P2-01 | 待修复 | 命名 |";
+    let ask = asked_for(&format!("{ledger}\n未决：P0 0，P1 2"));
+    assert!(
+        ask.contains(&format!("未决的 P1-02、P1-03，{only}")),
+        "{ask}"
+    );
+    assert!(!ask.contains("P1-01") && !ask.contains("P2-01"), "{ask}");
+    // No ledger, or one that does not come to the count: no number is guessed.
+    for body in ["1. 要超时", &format!("{ledger}\n未决：P0 0，P1 3")] {
+        let ask = asked_for(body);
+        assert!(ask.contains(&format!("未决的 P0/P1，{only}")), "{ask}");
+        assert!(!ask.contains("P1-02"), "{ask}");
+    }
+}
+
 #[test]
 fn the_auto_round_trip_stops_at_the_last_round_or_without_a_verdict() {
     let (_temp, desk) = desk();

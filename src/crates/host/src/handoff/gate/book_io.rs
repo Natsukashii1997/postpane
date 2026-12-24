@@ -79,6 +79,63 @@ pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
         .and_then(|rest| Some((count(&rest, "P0")?, count(&rest, "P1")?)))
 }
 
+/// The numbers of the P0 and P1 an answer's ledger leaves open (#788), one that
+/// waits on a decision saying so. A row's state stands beside its number or on
+/// the line under it. None when the ledger is written another way, or does not
+/// come to what 「未决」 counts: a number missed or misread would send the
+/// session past a fix it owes.
+pub fn open_numbers(reply: &str) -> Vec<String> {
+    const OPEN: [&str; 3] = ["待修复", "待复核", "待决策"];
+    const SHUT: [&str; 3] = ["已验证关闭", "判定不成立", "范围外转单"];
+    let (mut rows, mut above) = (std::collections::BTreeMap::new(), None);
+    for line in ledger(reply).lines() {
+        let line = line.replace(['*', '`'], "");
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let number = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '#' | '-')))
+            .find(|word| severity(word).is_some())
+            .map(str::to_owned);
+        // A heading is over the rows after it, never the state of the one before.
+        let under = above.take().filter(|_| !line.starts_with('#'));
+        let states = OPEN.iter().chain(&SHUT);
+        let Some((_, state)) = states.filter_map(|s| Some((line.find(s)?, *s))).min() else {
+            above = number;
+            continue;
+        };
+        match number.or(under) {
+            Some(number) => {
+                rows.insert(number, state);
+            }
+            // A state before any row: rows grouped under their states.
+            None if rows.is_empty() => return Vec::new(),
+            None => {}
+        }
+    }
+    rows.retain(|_, state| OPEN.contains(state));
+    let count = |level| rows.keys().filter(|n| severity(n) == Some(level)).count() as u32;
+    if open_blockers(reply) != Some((count("P0"), count("P1"))) {
+        return Vec::new();
+    }
+    rows.retain(|number, _| matches!(severity(number), Some("P0" | "P1")));
+    rows.into_iter()
+        .map(|(number, state)| match state {
+            "待决策" => format!("{number}（待决策）"),
+            _ => number,
+        })
+        .collect()
+}
+
+/// How severe a ledger number says it is: 「P1」 of 「P1-03」 or 「PP652-P1-01」.
+fn severity(number: &str) -> Option<&str> {
+    let (head, n) = number.rsplit_once('-')?;
+    let level = head.rsplit('-').next()?;
+    let counted = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (counted && matches!(level, "P0" | "P1" | "P2" | "P3")).then_some(level)
+}
+
 /// The commit a brief names for review: a full hash on a line about the head.
 pub fn head_in(brief: &str) -> Option<String> {
     brief
