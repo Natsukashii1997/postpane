@@ -926,6 +926,9 @@
 - 正确做法：持锁对象实现 `Drop`，先 `file.unlock()` 再关。`flock` 解锁作用在打开的文件上，不管谁还持有副本都立即生效。不要用睡眠或重试掩盖。回归测试用 `file.try_clone()` 留一份副本模拟正在起的子进程，drop 后再抢必须拿到；不修时稳定失败。复现时别指望全量连跑（本机 200 次、600 次全量都没撞上），直接在同一进程里开几个线程不停起子进程，同时循环「加锁 → drop → 再加锁」：不修 500 轮挂 37 次，修后 0 次；走 fork 的起法（改了 `PATH` 又用裸命令名、带 `pre_exec`）比 `posix_spawn` 更容易撞上。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-15-instance-lock-flaky/`（独立复现程序源码与各起法的计数、仓库内压力结果、回归测试先红的输出）。
 - 升级：〔机检〕已升级（2026-12-15，#740）：回归测试 `letting_go_frees_the_lock_while_a_starting_child_still_has_the_file` 随 GitHub 检查 `check` 必跑。三处通道锁（`clients/chatgpt/unix.rs`、`local_tools/unix.rs`、`hooks/unix.rs`）原来也只靠关文件放锁，2026-12-15 #742 改为共用 `crate::os::HeldLock`（放手先解锁）；hooks、本机工具通道运行中会随设置开关放锁再抢，各加了 `try_clone()` 回归测试 `stopping_frees_the_channel_while_a_starting_child_still_has_the_lock`；ChatGPT 通道只随应用退出放锁，不受影响，一并换上。以后新加非阻塞的独占通道锁，直接用 `HeldLock`；阻塞加锁的（如 `hooks/inbox.rs` 的 `account_lock()`，记在 #744）不能直接套用，放手时同样要先解锁。「持 `flock` 的对象放手时先显式解锁」换个项目也成立，可提议提升为全局坑。
+- 补充（2026-12-26，#796 合并后）：监听端口也一样。测试先用 `TcpListener::bind("127.0.0.1:0")` 占一个端口、drop 掉，再去连，指望「没人接」；这时别的测试线程正在起子进程，子进程还握着这个监听的副本，连接会先接上、马上又断，`is_connect()` 为假。主干 `check`（运行 51852205318）因此红了一条：`a_write_is_unavailable_only_if_it_never_connected`（`src/crates/platform/src/clients/antigravity/service/once.rs`），同一份代码在 PR 上（运行 51850188949）全过。仓库外复现：两个线程不停起子进程时，3000 次里 21 次连上后断开，最慢约 1 毫秒；不起子进程 0 次；改连从没人监听过的端口 1，0 次。没有在 GitHub 的机器上直接复现，归到这个原因是推断：错误类型对得上，日志里它最多用了约 0.05 秒，不是半秒的时限到了。
+  正确做法：要一个「连不上」的端口，用从没人监听过的（如 `127.0.0.1:1`），不用先占再放的。同样写法还有两处：同一文件的 `a_server_that_could_not_be_connected_to_hands_the_write_to_the_next`，`clients/deepseek/questions.rs` 的 `a_failed_delivery_stops_counting_the_question_as_waiting`。三处都还没改。
+  证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/主干检查偶发/`（复现程序、计数、CI 日志用时）。
 
 ## L-114 断线、换页后还在原文档里就地推断「这段回信是谁的、全不全」，审查链累计 29 轮不收敛，每轮修上一轮的反例又引入新的；改成「出过这几种事的文档一律重载再核实」一条规则后，三项 P1 一起关掉，正向结果一个没多（2026-12-18）
 
