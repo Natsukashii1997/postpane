@@ -846,6 +846,7 @@
 - 正确做法：共用中间产物时，`.cargo/config.toml` 配 `rustc-workspace-wrapper` 写相对路径（`scripts/rustc-per-worktree.sh`，原样转交给 rustc）：每个工作目录解析成不同的绝对路径，cargo 把它算进本仓库 crate 的哈希，本仓库的 crate 各一份，第三方依赖仍共用。`pnpm run lint` 用 `CARGO_BUILD_BUILD_DIR=target` 让 clippy 用本工作目录的 `target/`。清理只删本工作目录的 `target/`（`rm -rf target`）或 `git worktree remove`，不跑 `cargo clean`。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`：`toy-none.log`（不加包装脚本，B 输出 `bin v=1`）、`toy-wrapper.log`（加了输出 `bin v=2`，共用目录里 `libw` 两份）、`red.txt`（新测试去掉包装脚本时 `actual: 'A'` / `expected: 'B'`）、`green.txt`（`ℹ pass 4`）、`experiment.log`（真仓库两份克隆）。
 - 升级：〔机检〕已升级（2026-12-12，#691）：`tests/shared-build-dir.test.mjs` 进 CI 必经检查（`node --test tests/*.test.mjs`），查包装脚本在、clippy 用自己的目录、CI 放回 `target/`，并用两份小工作区实编一次。`scripts/setup-worktree.sh` 不再接受共用构建目录、环境里有 `CARGO_TARGET_DIR` 就拒绝（`tests/setup-worktree.test.mjs`）；`pnpm test` 遇到 `RUSTC_WORKSPACE_WRAPPER` 或 `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` 就拒绝（`tests/test-all.test.mjs`）。`cargo clean` 那半条是〔文字〕：写进 AGENTS.md「规则」和驿窗一轮 SKILL.md 第 5 步（E-26，常浩 2026-12-12 批）。
+- 补（2026-12-26，#796）：人在 A 工作目录里用 `cargo test --manifest-path <B>/Cargo.toml` 编 B，cargo 读的仍是当前目录 A 的 `.cargo/config.toml`，包装脚本解析成 A 的路径，B 的产物就记在 A 名下。随后 A 自己编译拿到 B 的旧代码：这次两边差得多，报 `unresolved import` 才看出来；差得少时不报错，测的就是别人的代码。编哪个目录就在哪个目录里跑（脚本里给 `cwd`）；已经串了，把本目录 `src/crates` 下的 `.rs` 全部 `touch` 一遍再编。〔文字〕
 
 ## L-105 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
 
