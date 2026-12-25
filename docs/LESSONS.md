@@ -1034,3 +1034,27 @@
 - 正确做法：凡是会一直停在侧栏等人的东西，测试里都要重建一次核心再看一遍；原话不进库，就从日志重新读回来（`claude/last_words.rs`），「收走了」这种状态要落盘（`put_away_asks`）。装机前拿真实进度库的副本跑一遍新核心，和正在用的那份逐条比，差几条就查几条。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-25-session-truth/live/重启后等你行-对账.txt`，改前失败的测试在同目录上一层 `red/13-*.txt`。
 - 升级：〔机检〕已升级（2026-12-26，#796）：`core/src/tests/claude_desktop.rs` 末尾两条带重启的测试守着，随 `check` 必跑。
+
+## L-127 新测试把「零点」写成北京时间的固定时刻，本机全过，GitHub 上必挂；那次 CI 红了，推送的人只看到「还在跑」，没有回头看结果（2026-12-26）
+
+- 现象：#796 新加的「跨零点的待核对」测试在本机全过，GitHub `check` 连着两次红，PR 合不进去。推送后看过一次状态，当时还在跑，之后没有再看，直到独立审查指出来。
+- 根因：测试用 `Date.parse("2026-11-05T16:00:00Z")` 当零点，被测的函数按运行机器的时区算「今天」。本机是北京时间，两者碰巧一致；GitHub 是 UTC，测试里的「前一天」就成了当天。
+- 正确做法：测试里要用到「当天」「零点」的，用本机时区的构造（`new Date(2026, 10, 6).getTime()`），不写带 `Z` 或 `+08:00` 的固定时刻。推送前在 UTC 下把前端跑一遍：`TZ=UTC pnpm run test:ts`。推送后的 CI 结果是交付的一部分：下一次动这个 PR 之前先看上一次的结论，「还在跑」不算结果。
+- 证据：GitHub 运行 51841045189（只挂这一条）；`~/Library/Application Support/postpane/evidence/2026-12-25-session-truth/runs/最终2-前端-UTC.txt`、`最终2-前端-Asia-Shanghai.txt`（改后各 `ℹ pass 676` / `ℹ fail 0`）。
+- 升级：〔文字〕。E-29 提议写进驿窗一轮第 2 步，待批。
+
+## L-128 PR 里带一个用不着的改名，合并执行器一律退回 3，撤掉又重等一轮 CI（2026-12-26）
+
+- 现象：#797 审查通过、`check` 全绿，交合并执行器却返回 3：「有文件改名，看不到原来的路径」，要常浩决定才能合。撤回改名后要重新推送，再等一轮 CI。
+- 根因：顺手把 `open-folder-in-app.sh` 改成了更通用的名字，内容没变。GitHub 的改动文件列表只给新路径，执行器判不了原来的路径敏不敏感，就按例外处理（digital-twin `hermes/scripts/merge_officer.py` 的 `exception_reasons`）。
+- 正确做法：用不着的改名不做。推送前跑 `git diff -M --name-status origin/main...HEAD | grep '^R'`，应当没有输出；确实要改名的，开 PR 时就告诉常浩这一单要他回「合并」。同一处还会退回：改动文件超过 100 个、删改了 `DECIDED.md` 原有的行。
+- 证据：#797 在 `0311eb46` 上交出后的返回；撤回在 `e1e43c3c`。
+- 升级：〔文字〕。E-30 提议写进驿窗一轮第 5 步，待批。
+
+## L-129 装完新包 5 分钟内系统弹「PostPane 意外退出」：launchd 拿旧包的签名规则去起自检任务，不是应用崩了（2026-12-26）
+
+- 现象：装机冒烟通过、主程序一直在跑，屏幕上却弹出「PostPane 意外退出」。12-23 至 12-26 装了 7 次新包，7 次都在装完 5 分钟内各出一份崩溃报告。
+- 根因：每 5 分钟跑一次的 `app.postpane.self-check` 直接起 `/Applications/PostPane.app` 里的主程序。launchd 记着上一个包的签名规则，换包后第一次启动对不上，当场被系统结束（崩溃报告里 `termination` 是 `CODESIGNING`、`Launch Constraint Violation`，进程号不是正在跑的主程序）；它随后更新规则，下一个 5 分钟就正常（`launchctl list` 从 `-9` 变回 `0`）。
+- 正确做法：看到这个弹窗，先看 `~/Library/Logs/DiagnosticReports/PostPane-*.ips` 的 `pid` 和 `termination`，是上面这种就不用回滚。根治要在换包以后让 launchd 重新认一次这个任务（推断：装完 `bootout` 再 `bootstrap`；还没试过），另开一单。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/` 的 `问题报告窗口.png`、`装机弹窗-核对.txt`。
+- 升级：〔文字〕。
