@@ -6,34 +6,61 @@ use super::{folder, key, write_private};
 use agent_hud_runtime::chatgpt::files::set_config;
 use serde_json::Value;
 use std::path::Path;
+#[path = "book_open.rs"]
+mod open;
+pub use open::open_numbers;
 
+/// What an answer calls its problem ledger.
+const LEDGER: &str = "问题台账";
+/// How high a title all in bold is that names it: under any heading (#792).
+const BOLD: usize = 7;
 /// The longest problem ledger carried into the next review.
 const LEDGER_KEPT: usize = 32 * 1024;
+
+/// How high a heading a line is, 0 when none: a number opening a line
+/// (「#12-P1-01」) and figures alone (「# **43**」) only look like one. `BOLD` for a
+/// title of the ledger all in bold, but not for a sentence that tells of it: one
+/// with a full stop, or with a comma outside brackets.
+fn heading(line: &str) -> usize {
+    let line = line.trim();
+    let words = line.trim_start_matches('#');
+    if words.starts_with(' ') && words.chars().any(char::is_alphabetic) {
+        return line.len() - words.len();
+    }
+    let line = line.trim_end_matches(['：', ':']);
+    let bold = line.strip_prefix("**").and_then(|l| l.strip_suffix("**"));
+    let title = bold.unwrap_or_default().trim_matches('*');
+    let said = title.split(['（', '(']).next().unwrap_or_default();
+    match title.contains(LEDGER) && !title.contains(['*', '。']) && !said.contains('，') {
+        true => BOLD,
+        false => 0,
+    }
+}
 
 /// An answer's problem ledger: all it keeps under headings naming 「问题台账」
 /// (last round's settled under one, the new ones under another), each part up to
 /// the next heading as high as its own; smaller ones within it (grouping by
-/// severity) stay in. Under no such heading, from where it is first named up to
-/// any heading; the whole answer when it names none.
+/// severity) stay in. A title in bold counts beside such headings, never alone: it
+/// may come after the ledger itself. Under no such heading, from where it is first
+/// named up to any heading; the whole answer when it names none.
 pub fn ledger(reply: &str) -> String {
-    let named = |line: &str| line.contains("问题台账");
-    // Each line with how high a heading it is, 0 when none: a number opening a
-    // line (「#12-P1-01」), figures alone (「# **43**」) and code only look like one.
+    let named = |line: &str| line.contains(LEDGER);
+    // Each line with how high a heading it is; in code none is.
     let mut code = false;
     let lines = reply.lines().map(|line| {
-        let mark = line.trim_start();
-        code ^= mark.starts_with("```");
-        let words = mark.trim_start_matches('#');
-        let heads = !code && words.starts_with(' ') && words.chars().any(char::is_alphabetic);
-        (line, if heads { mark.len() - words.len() } else { 0 })
+        code ^= line.trim_start().starts_with("```");
+        (line, if code { 0 } else { heading(line) })
     });
     let lines = lines.collect::<Vec<_>>();
-    let headed = lines.iter().any(|(l, at)| *at > 0 && named(l));
+    let headed = lines
+        .iter()
+        .any(|(l, at)| (1..BOLD).contains(at) && named(l));
     // Of the commits an answer names, the last is in its closing lines.
     let commit = |l: &str| l.trim().starts_with("受审版本");
     let closing = lines.iter().rposition(|(l, _)| commit(l));
     let (mut text, mut own) = (Vec::new(), 0);
     for (n, (line, at)) in lines.into_iter().enumerate() {
+        let at = if headed || at < BOLD { at } else { 0 };
         if (1..=own).contains(&at) || closing == Some(n) {
             own = 0;
         }
@@ -91,67 +118,6 @@ pub fn open_blockers(reply: &str) -> Option<(u32, u32)> {
         .take(6)
         .find_map(|l| l.trim().strip_prefix("未决").map(str::to_ascii_uppercase))
         .and_then(|rest| Some((count(&rest, "P0")?, count(&rest, "P1")?)))
-}
-
-/// The numbers of the P0 and P1 an answer's ledger leaves open (#788), one that
-/// waits on a decision saying so. A row opens with its number, and its one state
-/// stands beside it or on the line under it. None when the ledger is written
-/// another way, or does not come to what 「未决」 counts: a number missed or
-/// misread would send the session past a fix it owes.
-pub fn open_numbers(reply: &str) -> Vec<String> {
-    const OPEN: [&str; 3] = ["待修复", "待复核", "待决策"];
-    const SHUT: [&str; 3] = ["已验证关闭", "判定不成立", "范围外转单"];
-    let named = |text: &str| {
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '#' | '-')))
-            .find(|word| severity(word).is_some())
-            .map(str::to_owned)
-    };
-    let (mut rows, mut above) = (std::collections::BTreeMap::new(), None);
-    for line in ledger(reply).lines() {
-        let line = line.replace(['*', '`'], "");
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Past the first word a number is one the row tells of, not its own.
-        let words = line.find(|c: char| !c.is_ascii() && c.is_alphabetic());
-        let number = named(&line[..words.unwrap_or(line.len())]);
-        let told = number.is_none() && named(line).is_some();
-        // A heading is over the rows after it, never the state of the one before.
-        let under = above.take().filter(|_| !line.starts_with('#'));
-        let states = OPEN.iter().chain(&SHUT).filter(|s| line.contains(**s));
-        match (number.clone().or(under), &states.collect::<Vec<_>>()[..]) {
-            (_, []) => above = number,
-            (Some(number), [state]) if !told => {
-                rows.insert(number, **state);
-            }
-            (None, _) if !rows.is_empty() => {}
-            // Rows grouped under their states, last round's state beside this
-            // one's, or another row told of under this one: which is whose, or
-            // which stands, is not to be told here.
-            _ => return Vec::new(),
-        }
-    }
-    rows.retain(|_, state| OPEN.contains(state));
-    let count = |level| rows.keys().filter(|n| severity(n) == Some(level)).count() as u32;
-    if open_blockers(reply) != Some((count("P0"), count("P1"))) {
-        return Vec::new();
-    }
-    rows.retain(|number, _| matches!(severity(number), Some("P0" | "P1")));
-    rows.into_iter()
-        .map(|(number, state)| match state {
-            "待决策" => format!("{number}（待决策）"),
-            _ => number,
-        })
-        .collect()
-}
-
-/// How severe a ledger number says it is: 「P1」 of 「P1-03」 or 「PP652-P1-01」.
-fn severity(number: &str) -> Option<&str> {
-    let (head, n) = number.rsplit_once('-')?;
-    let level = head.rsplit('-').next()?;
-    let counted = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    (counted && matches!(level, "P0" | "P1" | "P2" | "P3")).then_some(level)
 }
 
 /// The commit a brief names for review: a full hash on a line about the head.
