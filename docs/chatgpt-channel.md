@@ -6,6 +6,8 @@
 chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messaging ⇄ 转接程序 ⇄ 驿窗（本机套接字）
 ```
 
+只管网页。常浩在 ChatGPT 桌面应用里的对话不经过这条通道，读应用自己的文件，见 [session-data.md](session-data.md)「The ChatGPT app's conversations」（#796）。驿窗自己开的审核和自检对话在应用里也会列出来，按本机名单（`watched.json`）和项目（`config.json` 的 `project`、`selfCheckProject`）排除。
+
 ## 固定标识
 
 | 项                     | 值                                                                                                                                                                          |

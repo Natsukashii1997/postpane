@@ -19,13 +19,17 @@ const chats: Session[] = [
     title: "核对报名表字段",
     state: "running",
   }),
-  session({
-    place: "chatgpt",
-    id: "chatgpt:g-quiet",
-    title: "整理访谈要点",
+  // At work when last heard of: whether it still is, no one knows.
+  {
+    ...session({
+      place: "chatgpt",
+      id: "chatgpt:g-quiet",
+      title: "整理访谈要点",
+      state: "running",
+      lastAgo: 40,
+    }),
     state: "unverified",
-    lastAgo: 40,
-  }),
+  },
   session({
     place: "chatgpt",
     id: "chatgpt:g-done",

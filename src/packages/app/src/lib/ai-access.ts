@@ -82,7 +82,10 @@ const sources: Record<string, { sessions: Words; quota: Words }> = {
     ],
   },
   codex: {
-    sessions: ["~/.codex/sessions", "~/.codex/sessions"],
+    sessions: [
+      "~/.codex/sessions; which threads run now from ~/.codex/sqlite/codex.db",
+      "~/.codex/sessions；正在跑的是哪几条看 ~/.codex/sqlite/codex.db",
+    ],
     quota: [
       "Local codex app-server; also whether PostPane's hooks are allowed",
       "本机 codex app-server；顺带查驿窗钩子是否已允许",
@@ -101,8 +104,8 @@ const sources: Record<string, { sessions: Words; quota: Words }> = {
   },
   chatgpt: {
     sessions: [
-      "Turns the Chrome extension reports; no files",
-      "Chrome 插件报的回合，不读文件",
+      "Turns the Chrome extension reports; the desktop app's conversations (title, time and state, not their words) from ~/.codex/sqlite/codex.db and ~/.codex/.codex-global-state.sqlite",
+      "Chrome 插件报的回合；桌面应用里的对话（只有标题、时间和状态，没有正文）看 ~/.codex/sqlite/codex.db 和 ~/.codex/.codex-global-state.sqlite",
     ],
     quota: ["No quota", "没有额度"],
   },

@@ -1,7 +1,8 @@
 //! ChatGPT, reached through the PostPane Chrome extension on chatgpt.com
-//! (docs/chatgpt-channel.md). It has no files to read: the extension reports
-//! each finished turn over its native channel, and the platform turns it into
-//! a completion event.
+//! (docs/chatgpt-channel.md): the extension reports each finished turn over
+//! its native channel, and the platform turns it into a completion event.
+//! The conversations OpenAI's desktop app holds are read from the app's own
+//! files instead (`desktop`, #796).
 use crate::{Agent, Carries, Channel, Discovery, Location, PerOs, Support};
 use serde_json::{json, Value};
 

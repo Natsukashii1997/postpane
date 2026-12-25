@@ -193,6 +193,21 @@ mod tests {
         assert_eq!(events[0]["kind"], "completion");
     }
 
+    /// A script's session is not the owner's to read (#796).
+    #[test]
+    fn a_session_off_the_sidebar_tells_nothing_there() {
+        let mut tracker = Tracker::new();
+        let at = tracker.started + 1_000;
+        let mut script = turn("script", None, "completed", at);
+        script["offSidebar"] = json!("script");
+        let mut failed = turn("probe", None, "failed", at);
+        failed["offSidebar"] = json!("script");
+        let sessions = [script, failed, turn("own", None, "completed", at)];
+        let events = told(&mut tracker, &sessions, at + 5);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["sessionId"], "own");
+    }
+
     /// An Antigravity Stop that could not tell its turn takes the log's,
     /// and a log that catches up later names it again: one reply is told
     /// for that one ending, not one per name (postpane#560 P2-02, round 2).

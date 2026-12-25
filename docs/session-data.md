@@ -43,6 +43,61 @@ scope boundaries, independently of the snapshot clock. Hidden Sessions windows
 stop querying and retain their last display. Partially loaded list summaries
 are labelled as covering loaded sessions.
 
+## Sessions off the sidebar (#796)
+
+A row's `offSidebar` says why the sidebar leaves it out; both sidebars, the
+receipts and the Bots go by that mark alone, and quota reading, relays,
+messages, the Sessions page and MCP still list every session. Core sets it in
+one place (`src/crates/core/src/presentation/off_sidebar.rs`):
+
+- `script`: a script or another session started it. Its log names an SDK
+  client (`claude -p`, `codex exec`), or Claude Code's Codex plugin, or a
+  desktop entrypoint it inherited (`entrypointInherited: true`, which Claude
+  Code writes since 2.1.334 at the latest);
+- `earlier`: a desktop tab went on from it in another session;
+- `orphan`: a sub-agent whose session is not listed, or is off the sidebar.
+
+A session a desktop tab holds, or that runs as a background job, is the
+person's whatever its log says.
+
+## Turns gone quiet (#796)
+
+A turn whose log says nothing for 30 minutes counts as abandoned, unless its
+client itself has it at work: Claude Code's register says `busy` for a process
+that still runs, or OpenAI's desktop app lists the Codex thread in
+`active_chat_turns` (`~/.codex/sqlite/codex.db`) and still runs, by the
+`SingletonLock` of its profile. An end the log records stands whatever the
+client says.
+
+## Questions a Codex thread asks while it works on (#796)
+
+`request_user_input_async` returns at once, so its question is read from the
+thread's log: it stands until a reply names it or its turn ends, as a request
+card that is answered in Codex. The app takes no answer from outside.
+
+## The ChatGPT app's conversations (#796)
+
+They run on OpenAI's servers and leave no log here. The app
+(`com.openai.codex`, which holds Codex and ChatGPT alike) keeps two files that
+are read as they stand, at a look (3 s) after either changed
+(`src/crates/agents/src/chatgpt/desktop.rs`):
+
+- `~/.codex/sqlite/codex.db`, `local_thread_catalog`: each conversation's
+  title, project and time, and for its Work conversations whether the server
+  has them at work;
+- `~/.codex/.codex-global-state.sqlite`, the key
+  `chatgpt-conversation-resume-tokens-v1`: for each turn the app sent, the
+  conversation and the record's end, four hours after it was sent. The
+  record's `token` is a key to the conversation and is never read.
+
+A turn shows as running within seconds. Its end shows once the app has brought
+the catalogue up to date, which it does while it is in use, so it can come
+minutes late; with nothing heard for 30 minutes the row is `unverified`
+(「待核对」). Only an answer to a turn sent from this Mac in a Work conversation
+gives a receipt, and none has the answer's words. PostPane's own reviews and
+self-checks are left out by conversation and project. When the files cannot be
+read for a minute, ChatGPT's card says that conversations may be missing.
+
 ## Claude Code processes that have gone (#251)
 
 Claude Code registers each live process in `sessions/<pid>.json` under its
