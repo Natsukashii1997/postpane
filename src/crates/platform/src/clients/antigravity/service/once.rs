@@ -129,6 +129,13 @@ mod tests {
             csrf: HeaderValue::from_static("t"),
         }
     }
+    /// A port that refuses every connection: nothing ever listens on it, and
+    /// the system never hands it out for port 0. A port taken with `bind` and
+    /// let go will not do. A child process another test is starting holds a
+    /// copy of the listener until it runs its own program, so the connection
+    /// may still open and then break: Uncertain, not Unavailable (L-113).
+    const CLOSED: u16 = 1;
+
     /// A server that reads the request, then does `answer` with the socket.
     fn server(answer: fn(&mut std::net::TcpStream)) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -144,10 +151,7 @@ mod tests {
 
     #[test]
     fn a_write_is_unavailable_only_if_it_never_connected() {
-        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
-        let sent = loopback().post(&at(port), "StartCascade", &json!({}));
+        let sent = loopback().post(&at(CLOSED), "StartCascade", &json!({}));
         assert!(matches!(sent, Err(CallError::Unavailable(_))), "{sent:?}");
     }
 
@@ -235,13 +239,10 @@ mod tests {
 
     #[test]
     fn a_server_that_could_not_be_connected_to_hands_the_write_to_the_next() {
-        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_port = closed.local_addr().unwrap().port();
-        drop(closed);
         let taking = server(|stream| answer(stream, "200 OK", r#"{"ok":true}"#));
         let mut tried = Vec::new();
         let done = loopback().once(
-            vec![at(closed_port), at(taking)],
+            vec![at(CLOSED), at(taking)],
             "SendUserCascadeMessage",
             &json!({}),
             &mut tried,
@@ -249,12 +250,7 @@ mod tests {
         assert_eq!(done.unwrap().unwrap(), json!({"ok": true}));
         // None reachable: the caller may look for servers afresh.
         let mut tried = Vec::new();
-        let none = loopback().once(
-            vec![at(closed_port)],
-            "StartCascade",
-            &json!({}),
-            &mut tried,
-        );
+        let none = loopback().once(vec![at(CLOSED)], "StartCascade", &json!({}), &mut tried);
         assert!(none.is_none());
     }
 

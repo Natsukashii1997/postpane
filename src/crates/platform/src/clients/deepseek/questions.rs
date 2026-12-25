@@ -887,12 +887,11 @@ mod tests {
     /// waiting on the HUD: its card is gone, so its waiting mark goes too.
     #[test]
     fn a_failed_delivery_stops_counting_the_question_as_waiting() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
         let requests = Requests::default();
         let shared = observed(&requests);
-        let pending = asked(port, "rpc_9", "sess_9");
+        // Nothing listens on port 1. A port taken and let go may still be
+        // open in a child process another test is starting (L-113).
+        let pending = asked(1, "rpc_9", "sess_9");
         let ticket = requests
             .register_native(
                 pending.id.clone(),
