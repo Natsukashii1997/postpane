@@ -5,6 +5,7 @@ use crate::requests::Ticket;
 use crate::{l10n, metering::date_ms, note, snapshot::wall_clock_ms, AgentHudCore};
 use agent_hud_agents::chatgpt::desktop::{Conversation, Files, Stamp};
 use agent_hud_agents::codex::at_work::AtWork;
+use agent_hud_agents::transcript::live::LiveLog;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -31,10 +32,16 @@ pub(crate) struct OpenAiDesktop {
     ours: Option<Ours>,
     /// The app's files as they were when all below were read.
     stamp: Option<Stamp>,
-    /// The Codex threads it has a turn running in.
+    /// The Codex threads it has a turn running in, and since when they cannot
+    /// be read.
     at_work: AtWork,
+    unlisted: Option<i64>,
     /// The owner's ChatGPT conversations, by id.
     conversations: Vec<Conversation>,
+    /// Every one the app was seen to have in its catalogue. One no longer
+    /// there is put away (archived, deleted): the record of its last turn,
+    /// which outlives it, is not of a new conversation.
+    catalogued: HashSet<String>,
     /// Since when they cannot be read, and whether that is said.
     failing: Option<i64>,
     unread: bool,
@@ -91,18 +98,37 @@ impl AgentHudCore {
         if app.stamp == Some(stamp) {
             return false;
         }
-        app.at_work = files.at_work();
+        let now = wall_clock_ms();
+        match files.at_work() {
+            Ok(threads) => {
+                app.at_work = threads;
+                app.unlisted = None;
+            }
+            // What was read before stands, but not for good: an app that
+            // keeps no such list any more never says that a turn is over.
+            Err(failure) => {
+                if app.unlisted.is_none() {
+                    note!("the threads the ChatGPT app has at work cannot be read: {failure:?}");
+                }
+                if now - *app.unlisted.get_or_insert(now) >= PATIENCE {
+                    app.at_work = AtWork::default();
+                }
+            }
+        }
         let Some(ours) = &app.ours else {
             return false;
         };
-        let now = wall_clock_ms();
         let shown = app.unread;
         let mut changed = false;
         match files.read(now - KEPT, now) {
             Ok(mut read) => {
                 let ours = ours();
+                let kept = read.iter().filter(|c| c.updated.is_some());
+                app.catalogued.extend(kept.map(|c| c.id.clone()));
                 read.retain(|c| {
-                    !ours.contains(&c.id) && c.project.as_ref().is_none_or(|p| !ours.contains(p))
+                    !ours.contains(&c.id)
+                        && c.project.as_ref().is_none_or(|p| !ours.contains(p))
+                        && (c.updated.is_some() || !app.catalogued.contains(&c.id))
                 });
                 read.sort_unstable_by(|a, b| a.id.cmp(&b.id));
                 changed = app.conversations != read;
@@ -139,9 +165,16 @@ impl AgentHudCore {
                 _ => false,
             };
             if log.live.at_work != at_work {
-                let stood = log.live.session_state(now, &log.source, None);
+                let source = log.source.as_str();
+                let stands = |live: &LiveLog| {
+                    (
+                        live.session_state(now, source, None),
+                        live.goes_on(now, source),
+                    )
+                };
+                let stood = stands(&log.live);
                 log.live.at_work = at_work;
-                changed |= stood != log.live.session_state(now, &log.source, None);
+                changed |= stood != stands(&log.live);
             }
         }
         if changed {
@@ -168,7 +201,7 @@ impl AgentHudCore {
             };
             // The extension tells of it too, with the answer's words or as
             // it is being written: its row stands until the app knows of a
-            // later turn.
+            // later turn. That an ordinary chat changed is not one.
             let Some(told) = rows.iter_mut().find(|told| told["id"] == row["id"]) else {
                 rows.push(row);
                 continue;
@@ -176,7 +209,9 @@ impl AgentHudCore {
             let at = told["lastMessageAt"].as_str().and_then(date_ms);
             if at.is_none_or(|at| {
                 conversation.sent > Some(at)
-                    || (told["state"] != "running" && conversation.heard() > at + SAME_ANSWER)
+                    || (conversation.work
+                        && told["state"] != "running"
+                        && conversation.heard() > at + SAME_ANSWER)
             }) {
                 *told = row;
             }

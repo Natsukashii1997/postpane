@@ -11,11 +11,17 @@ export function liveSessionLine(
 ): string {
   const { approval, session } = entry;
   if (entry.stale)
-    return say(
-      language,
-      "待核对：很久没有新动静",
-      "Unconfirmed: quiet for a while",
-    );
+    return entry.status === "waiting"
+      ? say(
+          language,
+          "待核对：很久没有新动静",
+          "Unconfirmed: quiet for a while",
+        )
+      : say(
+          language,
+          "待核对：不知道答完没有",
+          "Unconfirmed: it may have finished",
+        );
   if (entry.status === "waiting") {
     if (!approval) return say(language, "等你回复", "Waiting for you");
     const question = approval.questions?.[0]?.question?.trim();

@@ -48,6 +48,12 @@ fn tab(home: &Path, n: u32, now: &str, before: &[&str]) {
     .unwrap();
 }
 
+fn write(home: &Path, file: &str, value: &Value) {
+    let path = home.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, value.to_string()).unwrap();
+}
+
 fn codex_log(home: &Path, session: &str, meta: Value) {
     let dir = home.join(".codex/sessions/2026/12/25");
     fs::create_dir_all(&dir).unwrap();
@@ -118,6 +124,14 @@ fn a_run_a_script_started_is_off_the_sidebar_and_stays_in_the_list() {
         &id(8),
         json!({"source": "vscode", "originator": "Codex Desktop"}),
     );
+    // A background job is the person's, whatever client its log names.
+    log(9, &[json!({"entrypoint": "sdk-cli"})]);
+    let job = json!({"state": "blocked", "sessionId": id(9), "template": "bg"});
+    write(
+        home,
+        &format!(".claude/jobs/{}/state.json", &id(9)[..8]),
+        &job,
+    );
 
     let rows = listed(&mut fixture(home));
     let expected = [
@@ -129,6 +143,7 @@ fn a_run_a_script_started_is_off_the_sidebar_and_stays_in_the_list() {
         (6, json!("script")),
         (7, json!("script")),
         (8, Value::Null),
+        (9, Value::Null),
     ];
     assert_eq!(
         rows,
@@ -156,6 +171,13 @@ fn what_a_tab_held_before_is_off_the_sidebar() {
     let rows = listed(&mut backend);
     assert_eq!(rows[&id(1)], Value::Null);
     assert_eq!(rows[&id(2)], "earlier");
+
+    // The other one taken up again in a terminal: a process holds it.
+    let process =
+        json!({"pid": 101, "sessionId": id(2), "kind": "interactive", "entrypoint": "cli"});
+    write(home, ".claude/sessions/101.json", &process);
+    backend.look();
+    assert_eq!(listed(&mut backend)[&id(2)], Value::Null);
 }
 
 #[test]

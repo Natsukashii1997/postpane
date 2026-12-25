@@ -1,8 +1,17 @@
 // ChatGPT's conversations as OpenAI's desktop app tells of them (#796): their
 // titles and times, never their words.
 import type { Provider, Session } from "@agent-hud/protocol";
-import { at, reply, session, snapshot } from "./build.ts";
+import { at, reply, session, snapshot, type SessionSpec } from "./build.ts";
 import type { Scene } from "./scenes.ts";
+
+/** An ordinary chat the app says nothing of the last turn of. */
+function unknown(spec: SessionSpec): Session {
+  const told = session(spec);
+  return {
+    ...told,
+    liveFacts: { ...told.liveFacts!, turnId: null, outcome: null },
+  };
+}
 
 const chats: Session[] = [
   session({
@@ -19,6 +28,17 @@ const chats: Session[] = [
     title: "核对报名表字段",
     state: "running",
   }),
+  // An ordinary chat: that it was asked is known, not that it is answered.
+  {
+    ...session({
+      place: "chatgpt",
+      id: "chatgpt:g-chat",
+      title: "解释一段报错",
+      state: "running",
+      lastAgo: 4,
+    }),
+    state: "unverified",
+  },
   // At work when last heard of: whether it still is, no one knows.
   {
     ...session({
@@ -45,12 +65,20 @@ const chats: Session[] = [
     state: "idle",
     lastAgo: 190,
   }),
+  // Changed today, by an answer or a rename: listed nowhere on the sidebar.
+  unknown({
+    place: "chatgpt",
+    id: "chatgpt:g-renamed",
+    title: "改过名的旧对话",
+    state: "idle",
+    lastAgo: 60,
+  }),
 ];
 
 export const chatgptApp: Scene = {
   key: "chatgpt-app",
   title:
-    "ChatGPT 应用里的对话：两条在答（一条不知道何时开始）、一条 40 分钟没消息（待核对）、两条已回",
+    "ChatGPT 应用里的对话：两条在答（一条不知道何时开始）、两条待核对（普通对话应用不说答完没有、一条 40 分钟没消息）、两条已回；改过名的旧对话不列",
   snapshot: snapshot({ sessions: chats }),
 };
 
@@ -69,7 +97,7 @@ export const chatgptAppReply: Scene = {
   }),
 };
 
-const unread = snapshot({ sessions: chats.slice(3) });
+const unread = snapshot({ sessions: chats.slice(4) });
 
 export const chatgptUnread: Scene = {
   key: "chatgpt-unread",

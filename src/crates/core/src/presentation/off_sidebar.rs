@@ -2,6 +2,7 @@
 //! #796): only the person's own stand there. The list keeps every one, since
 //! quota reading, relays, messages and the Sessions page go by all of them.
 use crate::*;
+use agent_hud_agents::claude::processes::ClaudeProcesses;
 use agent_hud_agents::claude::{entrypoint, transcript::TabSessions, AGENT as CLAUDE};
 use agent_hud_agents::codex::AGENT as CODEX;
 use agent_hud_agents::naming::surfaces::{client_category, Category};
@@ -19,6 +20,7 @@ const ORPHAN: &str = "orphan";
 pub(crate) struct Own<'a> {
     tabs: TabSessions<'a>,
     jobs: &'a claude_jobs::ClaudeJobs,
+    processes: &'a ClaudeProcesses,
     inherited: &'a RefCell<HashMap<PathBuf, bool>>,
 }
 
@@ -27,6 +29,7 @@ impl clients::claude_desktop::ClaudeDesktop {
         Own {
             tabs: self.index.tab_sessions(),
             jobs: &self.jobs,
+            processes: &self.processes,
             inherited: &self.inherited,
         }
     }
@@ -46,7 +49,8 @@ impl Own<'_> {
             if self.tabs.held.contains(id) || self.jobs.place(id).is_some() {
                 return None;
             }
-            if self.tabs.earlier.contains(id) {
+            // Unless it is taken up again on its own, as in a terminal.
+            if self.tabs.earlier.contains(id) && !self.processes.holds(id) {
                 return Some(EARLIER);
             }
             if category == Category::Desktop && self.inherits(log) {

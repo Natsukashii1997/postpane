@@ -54,7 +54,8 @@ one place (`src/crates/core/src/presentation/off_sidebar.rs`):
   client (`claude -p`, `codex exec`), or Claude Code's Codex plugin, or a
   desktop entrypoint it inherited (`entrypointInherited: true`, which Claude
   Code writes since 2.1.334 at the latest);
-- `earlier`: a desktop tab went on from it in another session;
+- `earlier`: a desktop tab went on from it in another session, and no process
+  holds it now, as one that took it up again in a terminal would;
 - `orphan`: a sub-agent whose session is not listed, or is off the sidebar.
 
 A session a desktop tab holds, or that runs as a background job, is the
@@ -67,13 +68,16 @@ client itself has it at work: Claude Code's register says `busy` for a process
 that still runs, or OpenAI's desktop app lists the Codex thread in
 `active_chat_turns` (`~/.codex/sqlite/codex.db`) and still runs, by the
 `SingletonLock` of its profile. An end the log records stands whatever the
-client says.
+client says. When the app's list cannot be read, what was read before stands
+for a minute, and PostPane's log says so.
 
 ## Questions a Codex thread asks while it works on (#796)
 
 `request_user_input_async` returns at once, so its question is read from the
 thread's log: it stands until a reply names it or its turn ends, as a request
-card that is answered in Codex. The app takes no answer from outside.
+card that is answered in Codex. The app takes no answer from outside. A turn
+gone quiet as above, as one the app left behind when it quit, takes no answer
+either: the card goes, and the session's row is 「待核对」.
 
 ## The ChatGPT app's conversations (#796)
 
@@ -90,11 +94,30 @@ are read as they stand, at a look (3 s) after either changed
   conversation and the record's end, four hours after it was sent. The
   record's `token` is a key to the conversation and is never read.
 
-A turn shows as running within seconds. Its end shows once the app has brought
-the catalogue up to date, which it does while it is in use, so it can come
-minutes late; with nothing heard for 30 minutes the row is `unverified`
-(「待核对」). Only an answer to a turn sent from this Mac in a Work conversation
-gives a receipt, and none has the answer's words. PostPane's own reviews and
+A turn sent here shows as running within seconds. What follows depends on the
+conversation:
+
+- A Work conversation (`conversation_origin` is `tpp`) is at work, or
+  answered, by its status. Its end shows once the app has brought the
+  catalogue up to date, which it does while it is in use, so it can come
+  a quarter of an hour late and more. At work with nothing heard for 30
+  minutes, it is `unverified` (「待核对」).
+- Of an ordinary chat the app never tells the end: its status can stay at
+  work for weeks, and its time moves seconds after a turn is sent. So it is
+  `unverified` from then on, and 30 minutes after it last changed it is idle
+  with no `outcome`. It is never said to be answered, unless the Chrome
+  extension saw the answer.
+
+A conversation counts as answered (「已回」) by `liveFacts.outcome` alone. An
+answer to a turn sent from this Mac in a Work conversation gives a receipt
+too; none has the answer's words. A Work conversation that changes for another
+reason, as when it is renamed, stands among the day's answers as well: the
+catalogue does not tell the two apart. Nor does it tell whether an answer has
+been read: a status can go from at work to none at all with no one looking.
+
+One the app takes out of its catalogue (archived, deleted) leaves the list at
+once, though the record of its last turn stays; one never catalogued (a
+temporary chat) leaves it after 30 minutes. PostPane's own reviews and
 self-checks are left out by conversation and project. When the files cannot be
 read for a minute, ChatGPT's card says that conversations may be missing.
 

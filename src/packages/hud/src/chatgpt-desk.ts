@@ -21,8 +21,8 @@ export const DESK_CHATS = 3;
 export const DESK_REVIEWS = 4;
 
 /** A chat, its `at` in milliseconds: its turn's start while answering, null
- * when that is not known; else its reply. An `unheard` one was answering when
- * last heard of, at `at`, too long ago to say it still is (「待核对」, #796). */
+ * when that is not known; else its reply. Of an `unheard` one, last heard of
+ * at `at`, no one can say whether it still answers (「待核对」, #796). */
 export type DeskChat = { id: string; title: string } & (
   | { state: "answering"; at: number | null }
   | { state: "replied" | "unheard"; at: number }
@@ -50,7 +50,7 @@ export interface ChatGPTDesk {
   day: DeskChat[];
   /** Today's chats past the ones listed. */
   more: number;
-  /** How many chats had a turn today. */
+  /** How many chats had a turn today, as far as is known. */
   today: number;
   /** The relays the lower slip lists: the first `DESK_REVIEWS` of the
    * open ones, in their groups (#427). */
@@ -114,7 +114,14 @@ export function chatgptDesk(
     (s) => s.source === "chatgpt" && !isReview(s, handoffs),
   );
   const todays = own
-    .filter((s) => live.has(s.id) || day(at(s)) === today)
+    // One whose facts name no outcome is not known to have an answer: it was
+    // renamed, or its client does not tell (#796).
+    .filter(
+      (s) =>
+        live.has(s.id) ||
+        isStale(s) ||
+        (day(at(s)) === today && s.liveFacts?.outcome !== null),
+    )
     .sort(
       (a, b) =>
         Number(live.has(b.id)) - Number(live.has(a.id)) || at(b) - at(a),

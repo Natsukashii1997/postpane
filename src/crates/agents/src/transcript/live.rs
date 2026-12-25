@@ -524,7 +524,7 @@ impl LiveLog {
             return "waiting";
         }
         let fresh_child = subagents_at.is_some_and(|at| now - at < ABANDONED_MS);
-        if fresh_child || self.goes_until(source).is_some_and(|until| now < until) {
+        if fresh_child || self.goes_on(now, source) {
             "running"
         } else {
             "idle"
@@ -533,7 +533,7 @@ impl LiveLog {
 
     /// Until when the latest turn goes on with nothing more written: none
     /// once it is over, `i64::MAX` while its client has it at work.
-    fn goes_until(&self, source: &str) -> Option<i64> {
+    pub(super) fn goes_until(&self, source: &str) -> Option<i64> {
         let patience = match self.turns.back() {
             Some(turn) if !turn.running => return None,
             _ if self.at_work => return Some(i64::MAX),

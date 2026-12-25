@@ -15,6 +15,9 @@ impl AgentHudCore {
                 .asking_logs()
                 .into_iter()
                 .filter(|log| log.source == CODEX.id && own.off(log).is_none())
+                // Of a turn left behind, as by an app that quit, no one takes
+                // the answer: its session is 「待核对」, by its log alone.
+                .filter(|log| log.live.goes_on(now, CODEX.id))
                 .flat_map(|log| {
                     let asks = log.live.activity.iter().flat_map(|activity| &activity.asks);
                     asks.map(move |ask| (log, ask))

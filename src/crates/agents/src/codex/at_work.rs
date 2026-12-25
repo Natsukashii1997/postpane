@@ -2,7 +2,7 @@
 //! (#796): asleep, or waiting for the model, a turn can write nothing to its
 //! log for an hour, and the log alone does not tell it from an abandoned one.
 use crate::claude::processes::process_runs;
-use crate::sqlite::rows;
+use crate::sqlite::{rows, DatabaseFailure};
 use std::{collections::HashSet, path::Path, time::Duration};
 
 /// Each thread with the folder of the app's profile that runs it. The app
@@ -12,17 +12,20 @@ use std::{collections::HashSet, path::Path, time::Duration};
 pub struct AtWork(Vec<(String, String)>);
 
 impl AtWork {
-    /// As the app's `database` has them; none in one from before 2026-10-28,
-    /// which keeps no such table.
-    pub fn read(database: &Path, wait: Duration) -> Self {
+    /// As the app's `database` has them: none on a Mac without the app. One
+    /// that cannot be read now, or keeps no such list, as the app's before
+    /// 2026-10-28, says nothing of them.
+    pub fn read(database: &Path, wait: Duration) -> Result<Self, DatabaseFailure> {
         let threads = "SELECT profile, thread_id FROM active_chat_turns ORDER BY 1, 2";
-        let read = rows(database, threads, &[], wait).unwrap_or_default();
+        let read = match rows(database, threads, &[], wait) {
+            Err(DatabaseFailure::Missing) => vec![],
+            read => read?,
+        };
         let text = |row: &[serde_json::Value], at: usize| Some(row.get(at)?.as_str()?.to_owned());
-        Self(
-            read.iter()
-                .filter_map(|row| Some((text(row, 0)?, text(row, 1)?)))
-                .collect(),
-        )
+        let threads = read
+            .iter()
+            .filter_map(|row| Some((text(row, 0)?, text(row, 1)?)));
+        Ok(Self(threads.collect()))
     }
 
     /// The threads whose app still runs.
@@ -74,7 +77,7 @@ mod tests {
                  ('open', 'one'), ('gone', 'two'), ('open', 'three');",
             )
             .unwrap();
-        let read = AtWork::read(&path, WAIT);
+        let read = AtWork::read(&path, WAIT).unwrap();
         let threads = read.threads_of(|profile| profile == Path::new("open"));
         assert_eq!(threads, ["one", "three"].map(str::to_owned).into());
         assert!(read.threads_of(|_| false).is_empty());
@@ -88,14 +91,17 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_keeps_no_list_has_none_at_work() {
+    fn a_mac_without_the_app_has_none_at_work_and_a_list_kept_otherwise_is_unread() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("codex.db");
-        assert_eq!(AtWork::read(&path, WAIT), AtWork::default());
+        assert_eq!(AtWork::read(&path, WAIT), Ok(AtWork::default()));
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute_batch("CREATE TABLE automations (id TEXT);")
             .unwrap();
-        assert_eq!(AtWork::read(&path, WAIT), AtWork::default());
+        assert_eq!(
+            AtWork::read(&path, WAIT),
+            Err(DatabaseFailure::Unrecognized)
+        );
     }
 }

@@ -36,14 +36,36 @@ impl App {
         }
     }
 
-    /// The server's word on a conversation, as the app last heard it.
+    /// The server's word on a Work conversation, as the app last heard it.
     fn hears(&self, id: &str, updated: i64, status: Option<i64>, project: Option<&str>) {
+        self.catalogues(id, updated, status, project, Some("tpp"));
+    }
+
+    /// Its word on an ordinary chat, which can keep a stale status.
+    fn hears_of_chat(&self, id: &str, updated: i64) {
+        self.catalogues(id, updated, Some(3), None, None);
+    }
+
+    fn catalogues(
+        &self,
+        id: &str,
+        updated: i64,
+        status: Option<i64>,
+        project: Option<&str>,
+        origin: Option<&str>,
+    ) {
         self.catalogue
             .execute(
-                "INSERT OR REPLACE INTO local_thread_catalog VALUES (?1, '整理周报', ?2, 'chatgpt', 0, ?3, 'tpp', ?4)",
-                rusqlite::params![id, updated as f64 / 1000.0, project, status],
+                "INSERT OR REPLACE INTO local_thread_catalog VALUES (?1, '整理周报', ?2, 'chatgpt', 0, ?3, ?4, ?5)",
+                rusqlite::params![id, updated as f64 / 1000.0, project, origin, status],
             )
             .unwrap();
+    }
+
+    /// Archived or deleted: the app takes it out of its catalogue.
+    fn puts_away(&self, id: &str) {
+        let sql = "DELETE FROM local_thread_catalog WHERE thread_id = ?1";
+        assert_eq!(self.catalogue.execute(sql, [id]).unwrap(), 1);
     }
 
     fn sends(&self, id: &str, at: i64) {
@@ -143,6 +165,61 @@ fn a_conversation_the_app_stopped_hearing_of_is_to_be_checked_not_answered() {
     assert!(replies(&quiet).is_empty());
 }
 
+/// The app never says that an ordinary chat's answer is whole (#796 review,
+/// P1-01): said to be answered, one still being written would ask to be read.
+#[test]
+fn an_ordinary_chat_is_never_said_to_be_answered() {
+    let home = tempfile::tempdir().unwrap();
+    let app = App::new(home.path());
+    let mut core = core(home.path());
+    let sent = Utc::now().timestamp_millis() + 1_000;
+    app.hears_of_chat(CONVERSATION, sent - 19 * MINUTE);
+    at(&mut core, sent - 1);
+    app.sends(CONVERSATION, sent);
+    let asked = at(&mut core, sent + 1_000);
+    assert_eq!(row(&asked).unwrap()["state"], "running");
+
+    // The catalogue moves as the answer begins.
+    app.hears_of_chat(CONVERSATION, sent + 3_000);
+    let begun = at(&mut core, sent + 6_000);
+    let unsure = row(&begun).unwrap();
+    assert_eq!(unsure["state"], "unverified");
+    assert_eq!(unsure["liveFacts"]["outcome"], Value::Null);
+    assert!(core.next_due().unwrap() <= sent + 3_000 + 30 * MINUTE);
+
+    // Nothing changed on disk: only the clock did.
+    let quiet = at(&mut core, sent + 31 * MINUTE);
+    let over = row(&quiet).unwrap();
+    assert_eq!(over["state"], "idle");
+    assert_eq!(over["liveFacts"]["outcome"], Value::Null);
+    for snapshot in [asked, begun, quiet] {
+        assert!(replies(&snapshot).is_empty());
+    }
+}
+
+#[test]
+fn a_conversation_put_away_in_the_app_leaves_no_new_chat_behind() {
+    let home = tempfile::tempdir().unwrap();
+    let app = App::new(home.path());
+    let mut core = core(home.path());
+    let sent = Utc::now().timestamp_millis();
+    // A new one, sent before the app catalogued it.
+    app.sends(CONVERSATION, sent);
+    let new = row(&at(&mut core, sent + 1_000)).unwrap();
+    assert_eq!(new["state"], "running");
+    app.hears(CONVERSATION, sent + 3_000, None, None);
+    let told = row(&at(&mut core, sent + 6_000)).unwrap();
+    assert_eq!(told["title"], "整理周报");
+
+    // The record of its turn is there still.
+    app.puts_away(CONVERSATION);
+    for after in [9_000, 12_000] {
+        assert!(row(&at(&mut core, sent + after)).is_none());
+    }
+    app.hears(CONVERSATION, sent + 3_000, None, None);
+    assert!(row(&at(&mut core, sent + 15_000)).is_some(), "taken back");
+}
+
 #[test]
 fn a_conversation_postpane_opened_is_not_the_owners() {
     let home = tempfile::tempdir().unwrap();
@@ -191,6 +268,32 @@ fn a_conversation_the_extension_reports_too_is_told_by_whichever_knows_the_later
     let over = at(&mut core, ended + 6 * MINUTE);
     assert_eq!(row(&over).unwrap()["state"], "idle");
     assert_eq!(replies(&over).len(), 2);
+}
+
+#[test]
+fn an_ordinary_chat_renamed_after_the_extension_saw_it_answered_is_answered_still() {
+    let home = tempfile::tempdir().unwrap();
+    let app = App::new(home.path());
+    let mut core = core(home.path());
+    let ended = Utc::now().timestamp_millis() + 1_000;
+    at(&mut core, ended - 1);
+    core.ingest_hook_events(vec![HookEvent {
+        source: "chatgpt".into(),
+        session_id: ID.into(),
+        kind: "completion".into(),
+        at_ms: ended,
+        data: json!({"turnId": "msg-1", "title": "周报方案", "message": "写好了。", "review": false}),
+    }]);
+    app.hears_of_chat(CONVERSATION, ended + 10 * MINUTE);
+    let told = row(&at(&mut core, ended + 11 * MINUTE)).unwrap();
+    assert_eq!(told["liveFacts"]["outcome"], "completed");
+    assert_eq!(told["liveFacts"]["message"], "写好了。");
+
+    // Taken up again in the app within the same minute.
+    app.sends(CONVERSATION, ended + 30_000);
+    app.hears_of_chat(CONVERSATION, ended - MINUTE);
+    let again = row(&at(&mut core, ended + 40_000)).unwrap();
+    assert_eq!(again["state"], "running");
 }
 
 #[test]

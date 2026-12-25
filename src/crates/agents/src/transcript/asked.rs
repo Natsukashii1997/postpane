@@ -1,7 +1,7 @@
 //! What a session has asked and not heard back on: the calls it holds open,
 //! and where the words of a question start in its log. A checkpoint keeps the
 //! place, never the words.
-use super::live::{Activity, Call};
+use super::live::{Activity, Call, LiveLog};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -32,6 +32,14 @@ impl Activity {
         for ask in self.asks.iter_mut().filter(|ask| ask.offset.is_none()) {
             ask.offset = Some(line_start);
         }
+    }
+}
+
+impl LiveLog {
+    /// Whether the latest turn goes on, and takes an answer: its client has
+    /// it at work, or its log was written to lately.
+    pub fn goes_on(&self, now: i64, source: &str) -> bool {
+        self.goes_until(source).is_some_and(|until| now < until)
     }
 }
 

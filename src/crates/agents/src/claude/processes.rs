@@ -190,6 +190,11 @@ impl ClaudeProcesses {
         changed
     }
 
+    /// Whether a running process holds the session.
+    pub fn holds(&self, session: &str) -> bool {
+        self.held.contains(session)
+    }
+
     /// Whether a running process says it is at work on the session.
     pub fn busy(&self, session: &str) -> bool {
         self.busy.contains(session)

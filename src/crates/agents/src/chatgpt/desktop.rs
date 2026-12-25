@@ -77,7 +77,7 @@ impl Files {
     }
 
     /// The Codex threads the app has at work.
-    pub fn at_work(&self) -> AtWork {
+    pub fn at_work(&self) -> Result<AtWork, DatabaseFailure> {
         AtWork::read(&self.catalogue, WAIT)
     }
 
@@ -179,11 +179,16 @@ pub struct Conversation {
 pub enum Turn {
     /// At work since the time given, when that is known.
     Working(Option<i64>),
-    /// At work when last heard of, too long ago to say it still is.
-    Unheard,
-    /// Over, with whether that is known to have been an answer to a turn
-    /// sent here: a conversation also changes as it is renamed or moved.
-    Ended { answered: bool },
+    /// Whether it still is, nobody here can tell: it was when last heard of,
+    /// half an hour ago or more; or it is an ordinary chat's, whose end the
+    /// app never tells.
+    Unsure,
+    /// Answered, with when it was sent if this app sent it: a Work
+    /// conversation the app has at work no more.
+    Answered(Option<i64>),
+    /// Nothing is known of one: an ordinary chat that changed, by an answer
+    /// or as it was renamed or moved.
+    Unknown,
 }
 
 impl Conversation {
@@ -197,28 +202,29 @@ impl Conversation {
         let ahead = self.sent > self.updated;
         // The turn sent here, while its record would still be kept.
         let sent = self.sent.filter(|sent| self.heard() - sent < RECORD_MS);
-        if !ahead && !self.working {
-            Turn::Ended {
-                answered: self.work && sent.is_some(),
-            }
-        } else if now - self.heard() >= ABANDONED_MS {
-            Turn::Unheard
-        } else {
-            Turn::Working(sent)
+        let lately = now - self.heard() < ABANDONED_MS;
+        match (ahead || self.working, lately) {
+            (true, true) => Turn::Working(sent),
+            (true, false) if self.work => Turn::Unsure,
+            (false, _) if self.work => Turn::Answered(sent),
+            // An ordinary chat's status can be a stale one, and the time it
+            // changed is as well that of its answer's first words.
+            (false, true) if sent.is_some() => Turn::Unsure,
+            _ => Turn::Unknown,
         }
     }
 
     /// When `turn` next changes with nothing new heard.
     pub fn next_change(&self, now: i64) -> Option<i64> {
-        matches!(self.turn(now), Turn::Working(_)).then(|| self.heard() + ABANDONED_MS)
+        let due = self.heard() + ABANDONED_MS;
+        (due > now && self.turn(due) != self.turn(now)).then_some(due)
     }
 
-    /// Its row in the session list; none for one never catalogued whose
-    /// record has ended, as of a chat the app does not keep. Its turn may
-    /// have an answer, but its words are nowhere here.
+    /// Its row in the session list; none for one not catalogued half an hour
+    /// after its turn was sent, as a temporary chat: the app keeps it nowhere.
     pub fn row(&self, now: i64) -> Option<Value> {
         let turn = self.turn(now);
-        if self.updated.is_none() && now - self.heard() >= RECORD_MS {
+        if self.updated.is_none() && turn == Turn::Unknown {
             return None;
         }
         let id = session_id(&self.id);
@@ -226,22 +232,19 @@ impl Conversation {
         let mut facts = json!({"turnId": null, "turnStartedAt": null, "outcome": null, "endedAt": null,
             "limitedUntil": null, "observedAt": heard, "lastEventAt": heard, "activity": null, "requests": []});
         let state = match turn {
-            Turn::Working(since) => {
-                facts["turnId"] = json!(since.map(|at| format!("sent-{at}")));
-                facts["turnStartedAt"] = json!(since.map(iso));
-                "running"
-            }
-            Turn::Unheard => "unverified",
-            Turn::Ended { answered } => {
-                if answered {
-                    facts["turnId"] = json!(self.sent.map(|at| format!("sent-{at}")));
-                    facts["turnStartedAt"] = json!(self.sent.map(iso));
-                    facts["outcome"] = json!("completed");
-                    facts["endedAt"] = json!(heard);
-                }
-                "idle"
-            }
+            Turn::Working(_) => "running",
+            Turn::Unsure => "unverified",
+            Turn::Answered(_) | Turn::Unknown => "idle",
         };
+        // A receipt tells of a turn with an id: of one sent here alone.
+        if let Turn::Working(Some(sent)) | Turn::Answered(Some(sent)) = turn {
+            facts["turnId"] = json!(format!("sent-{sent}"));
+            facts["turnStartedAt"] = json!(iso(sent));
+        }
+        if let Turn::Answered(_) = turn {
+            facts["outcome"] = json!("completed");
+            facts["endedAt"] = json!(heard);
+        }
         let title = self.title.clone();
         let origin = Surface::new(Category::Desktop, super::AGENT.id).tag();
         Some(json!({
@@ -492,8 +495,8 @@ mod tests {
 
     #[test]
     fn a_turn_works_until_the_app_hears_it_ended_and_not_forever() {
-        // A real turn's times (2026-12-25): sent 23:52:41, over at 00:27:14,
-        // and heard of by the app at 23:52:44, 00:05:49 and 00:39:49.
+        // As one real turn went: over 34 minutes after it was sent, and heard
+        // of by the app 3 seconds, 13 minutes and 47 minutes after.
         let sent = NOW;
         let known = |updated: i64, working: bool| Conversation {
             id: "c".into(),
@@ -513,27 +516,47 @@ mod tests {
             later.next_change(sent + 34 * MINUTE),
             Some(sent + 43 * MINUTE)
         );
-        assert_eq!(later.turn(sent + 43 * MINUTE), Turn::Unheard);
+        assert_eq!(later.turn(sent + 43 * MINUTE), Turn::Unsure);
         assert_eq!(later.next_change(sent + 43 * MINUTE), None);
         let over = known(sent + 34 * MINUTE, false);
-        let ended = |answered| Turn::Ended { answered };
-        assert_eq!(over.turn(sent + 47 * MINUTE), ended(true));
+        assert_eq!(over.turn(sent + 47 * MINUTE), Turn::Answered(Some(sent)));
+        assert_eq!(over.next_change(sent + 47 * MINUTE), None);
         assert_eq!(over.heard(), sent + 34 * MINUTE);
         // Sent from a phone hours after this app's own turn: nobody here
         // knows since when it works.
-        let elsewhere = known(sent + 5 * 60 * MINUTE, true);
-        assert_eq!(
-            elsewhere.turn(sent + 5 * 60 * MINUTE + 1),
-            Turn::Working(None)
-        );
-        let renamed = known(sent + 5 * 60 * MINUTE, false);
-        assert_eq!(renamed.turn(sent + 6 * 60 * MINUTE), ended(false));
-        // Of an ordinary chat nothing says that an answer is whole.
-        let chat = Conversation {
-            work: false,
-            ..known(sent + 3_000, false)
+        let elsewhere = |working| known(sent + 5 * 60 * MINUTE, working);
+        let then = sent + 5 * 60 * MINUTE + 1;
+        assert_eq!(elsewhere(true).turn(then), Turn::Working(None));
+        assert_eq!(elsewhere(false).turn(then), Turn::Answered(None));
+    }
+
+    #[test]
+    fn nothing_says_that_an_ordinary_chat_is_answered() {
+        let sent = NOW;
+        let known = |updated: i64| Conversation {
+            id: "c".into(),
+            updated: Some(updated),
+            sent: Some(sent),
+            ..Conversation::default()
         };
-        assert_eq!(chat.turn(sent + MINUTE), ended(false));
+        let asked = known(sent - 19 * MINUTE);
+        assert_eq!(asked.turn(sent + 1_000), Turn::Working(Some(sent)));
+        // The catalogue moves as the answer begins, seconds later, and may
+        // not move again as it ends.
+        let begun = known(sent + 3_000);
+        let due = sent + 3_000 + 30 * MINUTE;
+        assert_eq!(begun.turn(sent + 4_000), Turn::Unsure);
+        assert_eq!(begun.next_change(sent + 4_000), Some(due));
+        assert_eq!(begun.turn(due), Turn::Unknown);
+        assert_eq!(begun.next_change(due), None);
+        assert_eq!(asked.turn(sent + 30 * MINUTE), Turn::Unknown);
+        // Renamed, or moved, with no turn of this app's behind it.
+        let renamed = Conversation {
+            sent: None,
+            ..begun
+        };
+        assert_eq!(renamed.turn(sent + 4_000), Turn::Unknown);
+        assert_eq!(renamed.next_change(sent + 4_000), None);
     }
 
     #[test]
@@ -569,21 +592,45 @@ mod tests {
             updated: Some(NOW + 34 * MINUTE),
             working: false,
             ..c.clone()
+        };
+        let answered = over.row(NOW + 47 * MINUTE).unwrap();
+        assert_eq!(answered["state"], "idle");
+        assert_eq!(answered["liveFacts"]["outcome"], "completed");
+        assert_eq!(answered["liveFacts"]["turnId"], row["liveFacts"]["turnId"]);
+        assert_eq!(answered["liveFacts"]["endedAt"], "2026-12-23T05:00:40.000Z");
+        // Its record gone, it is answered still: only which turn was sent
+        // here, and so what a receipt would tell of, is not known.
+        let later = Conversation {
+            sent: None,
+            ..over.clone()
         }
-        .row(NOW + 47 * MINUTE)
+        .row(NOW + 5 * 60 * MINUTE)
         .unwrap();
-        assert_eq!(over["state"], "idle");
-        assert_eq!(over["liveFacts"]["outcome"], "completed");
-        assert_eq!(over["liveFacts"]["turnId"], row["liveFacts"]["turnId"]);
-        assert_eq!(over["liveFacts"]["endedAt"], "2026-12-23T05:00:40.000Z");
+        assert_eq!(later["liveFacts"]["outcome"], "completed");
+        assert_eq!(later["liveFacts"]["endedAt"], "2026-12-23T05:00:40.000Z");
+        assert_eq!(later["liveFacts"]["turnId"], Value::Null);
+        assert_eq!(later["liveFacts"]["turnStartedAt"], Value::Null);
+        let chat = Conversation {
+            work: false,
+            ..over
+        };
+        for (after, state) in [(47, "unverified"), (64, "idle")] {
+            let row = chat.row(NOW + after * MINUTE).unwrap();
+            assert_eq!(row["state"], state);
+            assert_eq!(row["liveFacts"]["outcome"], Value::Null);
+            assert_eq!(row["liveFacts"]["turnId"], Value::Null);
+        }
         let new = Conversation {
             title: None,
+            work: false,
             updated: None,
+            working: false,
             ..c
         };
         let untitled = new.row(NOW).unwrap();
+        assert_eq!(untitled["state"], "running");
         assert!(!untitled["title"].as_str().unwrap().is_empty());
-        // A chat the app keeps nowhere is gone with its record.
-        assert!(new.row(NOW + RECORD_MS).is_none());
+        // One the app catalogues nowhere is a temporary chat, or put away.
+        assert!(new.row(NOW + 30 * MINUTE).is_none());
     }
 }

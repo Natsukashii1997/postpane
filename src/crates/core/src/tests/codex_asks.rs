@@ -165,6 +165,23 @@ fn a_question_put_away_stays_away_and_goes_with_its_turn() {
 }
 
 #[test]
+fn a_question_whose_turn_was_left_behind_is_to_be_checked_not_answered() {
+    let temp = tempfile::tempdir().unwrap();
+    asking(temp.path(), THREAD, "vscode", "Codex Desktop");
+    let mut backend = fixture(temp.path());
+    let shown = snapshot(&mut backend);
+    assert_eq!(cards(&shown).len(), 1);
+    // The app quit: its log says nothing more, and it has no turn at work.
+    let later = Utc::now().timestamp_millis() + 31 * 60_000;
+    crate::snapshot::PINNED_CLOCK.set(Some(later));
+    let shown = snapshot(&mut backend);
+    assert!(cards(&shown).is_empty());
+    let row = &shown["sessions"][0];
+    assert_eq!(row["state"], "waiting");
+    assert_eq!(row["liveFacts"]["requests"][0]["stale"], true);
+}
+
+#[test]
 fn a_run_another_program_started_asks_nobody() {
     let temp = tempfile::tempdir().unwrap();
     asking(temp.path(), THREAD, "exec", "codex_exec");

@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Session } from "@agent-hud/protocol";
 import { factsOf } from "../src/bots/session-facts.ts";
+import { chatgptDesk } from "../src/chatgpt-desk.ts";
 import { liveSessions } from "../src/panel/agent-board.ts";
+import { liveSessionLine } from "../src/panel/live-line.ts";
 import {
   boardWaiting,
   cardWaiting,
@@ -64,12 +66,13 @@ test("it stands last among those at work, asking nothing of the person", () => {
   assert.equal(factsOf(session({}), []).phase, "idle");
 });
 
-test("ChatGPT's own scene: two at work, the one unheard of not counted", () => {
+test("ChatGPT's own scene: two at work, the two in doubt not counted", () => {
   const { snapshot } = scene("chatgpt-app");
   const place = workspaceOf(snapshot, "chatgpt");
   assert.deepEqual(ids(place.running), [
     "chatgpt:g-work",
     "chatgpt:g-elsewhere",
+    "chatgpt:g-chat",
     "chatgpt:g-quiet",
   ]);
   assert.deepEqual(peekWork(snapshot, "chatgpt"), {
@@ -81,5 +84,35 @@ test("ChatGPT's own scene: two at work, the one unheard of not counted", () => {
   assert.deepEqual(
     boardWaiting([{ key: "chatgpt", source: "chatgpt", rows }], now, snapshot),
     [],
+  );
+});
+
+test("ChatGPT's own scene: only those known to be answered are 「已回」", () => {
+  const { snapshot } = scene("chatgpt-app");
+  const desk = chatgptDesk(snapshot, now, true);
+  assert.deepEqual(
+    desk.day.map((chat) => [chat.id, chat.state]),
+    [
+      ["chatgpt:g-work", "answering"],
+      ["chatgpt:g-elsewhere", "answering"],
+      ["chatgpt:g-chat", "unheard"],
+      ["chatgpt:g-done", "replied"],
+      ["chatgpt:g-quiet", "unheard"],
+      ["chatgpt:g-early", "replied"],
+    ],
+  );
+});
+
+test("a session in doubt says what is not known of it", () => {
+  const line = (over: Partial<Session>) =>
+    liveSessionLine(liveSessions([session(over)], [])[0], "zh");
+  // How long it was quiet is no part of it: an ordinary chat of the ChatGPT
+  // app stands in doubt from its first words on.
+  assert.equal(line({}), "待核对：不知道答完没有");
+  const request = { id: "r", kind: "question", stale: true };
+  const liveFacts = { lastEventAt: heard, requests: [request] };
+  assert.equal(
+    line({ state: "waiting", liveFacts } as unknown as Partial<Session>),
+    "待核对：很久没有新动静",
   );
 });

@@ -125,6 +125,61 @@ mod codex_app {
     }
 
     #[test]
+    fn a_question_asked_an_hour_ago_is_a_card_while_the_app_has_its_turn_at_work() {
+        let home = tempfile::tempdir().unwrap();
+        let questions = json!({"questions": [{"title": "先合哪个？", "options": ["796", "797"]}]});
+        let lines = [
+            json!({"type": "session_meta", "payload": {"id": SESSION, "cwd": "/w/repo",
+                "source": "vscode", "originator": "Codex Desktop"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}),
+            json!({"type": "response_item", "payload": {"type": "function_call",
+                "name": "request_user_input_async", "call_id": "c1",
+                "arguments": questions.to_string()}}),
+            json!({"type": "response_item", "payload": {"type": "function_call_output",
+                "call_id": "c1", "output": "{\"accepted\":true}"}}),
+        ];
+        let file = format!(".codex/sessions/2026/12/26/rollout-{SESSION}.jsonl");
+        log(home.path(), &file, 58, &lines);
+        let app = app(home.path());
+        let mut core = fixture(home.path());
+        core.look();
+        let cards = |core: &mut AgentHudCore| {
+            let snapshot = core.request("snapshot", json!({})).unwrap();
+            snapshot["approvals"].as_array().unwrap().len()
+        };
+        assert_eq!(cards(&mut core), 1);
+        app.execute("DELETE FROM active_chat_turns", []).unwrap();
+        assert!(core.look(), "the app no longer has it at work");
+        assert_eq!(cards(&mut core), 0);
+        assert_eq!(state(&mut core), "waiting");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_stands_as_it_was_for_a_minute() {
+        let home = tempfile::tempdir().unwrap();
+        codex_turn(home.path(), 58, false);
+        let app = app(home.path());
+        let mut core = fixture(home.path());
+        core.look();
+        assert_eq!(state(&mut core), "running");
+        app.execute_batch("ALTER TABLE active_chat_turns RENAME TO turns;")
+            .unwrap();
+        let now = Utc::now().timestamp_millis();
+        let look = |core: &mut AgentHudCore, at: i64| {
+            crate::snapshot::PINNED_CLOCK.set(Some(at));
+            // The app writes on: its files are read again.
+            app.execute_batch(&format!("CREATE TABLE \"{at}\" (id TEXT);"))
+                .unwrap();
+            core.look();
+            state(core)
+        };
+        assert_eq!(look(&mut core, now), "running");
+        assert_eq!(look(&mut core, now + 59_000), "running");
+        // An app that keeps no such list any more would leave it for good.
+        assert_eq!(look(&mut core, now + 60_000), "idle");
+    }
+
+    #[test]
     fn a_codex_turn_its_log_saw_end_is_over_whatever_the_app_still_has_at_work() {
         let home = tempfile::tempdir().unwrap();
         codex_turn(home.path(), 1, true);
