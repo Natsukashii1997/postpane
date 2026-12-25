@@ -10,29 +10,43 @@ use std::path::Path;
 /// The longest problem ledger carried into the next review.
 const LEDGER_KEPT: usize = 32 * 1024;
 
-/// An answer's problem ledger: the part headed 「问题台账」 up to the next
-/// heading as high as its own, or its last lines; the whole answer when it
-/// has none. Smaller headings within it (grouping by severity) stay in.
+/// An answer's problem ledger: all it keeps under headings naming 「问题台账」
+/// (last round's settled under one, the new ones under another), each part up to
+/// the next heading as high as its own; smaller ones within it (grouping by
+/// severity) stay in. Under no such heading, from where it is first named up to
+/// any heading; the whole answer when it names none.
 pub fn ledger(reply: &str) -> String {
-    let lines = reply.lines().collect::<Vec<_>>();
-    let level = |line: &str| line.trim_start().chars().take_while(|c| *c == '#').count();
-    let text = match lines.iter().position(|l| l.contains("问题台账")) {
-        Some(start) => {
-            // A ledger not under a heading of its own ends at any heading.
-            let own = match level(lines[start]) {
-                0 => usize::MAX,
-                n => n,
-            };
-            let end = lines[start + 1..]
-                .iter()
-                .position(|l| {
-                    let at = level(l);
-                    (at > 0 && at <= own) || l.trim().starts_with("受审版本")
-                })
-                .map_or(lines.len(), |at| start + 1 + at);
-            lines[start..end].join("\n")
+    let named = |line: &str| line.contains("问题台账");
+    // Each line with how high a heading it is, 0 when none: a number opening a
+    // line (「#12-P1-01」), figures alone (「# **43**」) and code only look like one.
+    let mut code = false;
+    let lines = reply.lines().map(|line| {
+        let mark = line.trim_start();
+        code ^= mark.starts_with("```");
+        let words = mark.trim_start_matches('#');
+        let heads = !code && words.starts_with(' ') && words.chars().any(char::is_alphabetic);
+        (line, if heads { mark.len() - words.len() } else { 0 })
+    });
+    let lines = lines.collect::<Vec<_>>();
+    let headed = lines.iter().any(|(l, at)| *at > 0 && named(l));
+    // Of the commits an answer names, the last is in its closing lines.
+    let commit = |l: &str| l.trim().starts_with("受审版本");
+    let closing = lines.iter().rposition(|(l, _)| commit(l));
+    let (mut text, mut own) = (Vec::new(), 0);
+    for (n, (line, at)) in lines.into_iter().enumerate() {
+        if (1..=own).contains(&at) || closing == Some(n) {
+            own = 0;
         }
-        None => reply.to_owned(),
+        if own == 0 && named(line) && (at > 0 || !headed && text.is_empty()) {
+            own = if at > 0 { at } else { usize::MAX };
+        }
+        if own > 0 {
+            text.push(line);
+        }
+    }
+    let text = match text.is_empty() {
+        true => reply.to_owned(),
+        false => text.join("\n"),
     };
     let text = text.trim();
     if text.chars().count() <= LEDGER_KEPT {
