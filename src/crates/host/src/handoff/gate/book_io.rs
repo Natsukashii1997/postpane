@@ -10,8 +10,29 @@ use std::path::Path;
 mod open;
 pub use open::open_numbers;
 
+/// What an answer calls its problem ledger.
+const LEDGER: &str = "问题台账";
 /// The longest problem ledger carried into the next review.
 const LEDGER_KEPT: usize = 32 * 1024;
+
+/// How high a heading a line is, 0 when none: a number opening a line
+/// (「#12-P1-01」) and figures alone (「# **43**」) only look like one. A title all
+/// in bold that names the ledger is one too, under any other (#792); a sentence
+/// in bold that tells of it is not.
+fn heading(line: &str) -> usize {
+    let line = line.trim();
+    let words = line.trim_start_matches('#');
+    if words.starts_with(' ') && words.chars().any(char::is_alphabetic) {
+        return line.len() - words.len();
+    }
+    let line = line.trim_end_matches(['：', ':']);
+    let bold = line.strip_prefix("**").and_then(|l| l.strip_suffix("**"));
+    let title = bold.unwrap_or_default().trim_matches('*');
+    match title.split_once(LEDGER) {
+        Some((before, _)) if !before.contains('，') && !title.contains(['*', '。']) => 7,
+        _ => 0,
+    }
+}
 
 /// An answer's problem ledger: all it keeps under headings naming 「问题台账」
 /// (last round's settled under one, the new ones under another), each part up to
@@ -19,16 +40,12 @@ const LEDGER_KEPT: usize = 32 * 1024;
 /// severity) stay in. Under no such heading, from where it is first named up to
 /// any heading; the whole answer when it names none.
 pub fn ledger(reply: &str) -> String {
-    let named = |line: &str| line.contains("问题台账");
-    // Each line with how high a heading it is, 0 when none: a number opening a
-    // line (「#12-P1-01」), figures alone (「# **43**」) and code only look like one.
+    let named = |line: &str| line.contains(LEDGER);
+    // Each line with how high a heading it is; in code none is.
     let mut code = false;
     let lines = reply.lines().map(|line| {
-        let mark = line.trim_start();
-        code ^= mark.starts_with("```");
-        let words = mark.trim_start_matches('#');
-        let heads = !code && words.starts_with(' ') && words.chars().any(char::is_alphabetic);
-        (line, if heads { mark.len() - words.len() } else { 0 })
+        code ^= line.trim_start().starts_with("```");
+        (line, if code { 0 } else { heading(line) })
     });
     let lines = lines.collect::<Vec<_>>();
     let headed = lines.iter().any(|(l, at)| *at > 0 && named(l));

@@ -1,12 +1,13 @@
 //! What an answer's problem ledger leaves open (#788): the numbers of its P0
 //! and P1, by which a fix is asked for.
-use super::{ledger, open_blockers};
+use super::{heading, ledger, open_blockers, LEDGER};
 
 /// The numbers of the P0 and P1 an answer's ledger leaves open (#788), one that
 /// waits on a decision saying so. A row opens with its number, and its one state
 /// stands beside it or on the line under it. None when the ledger is written
-/// another way, or does not come to what 「未决」 counts: a number missed or
-/// misread would send the session past a fix it owes.
+/// another way, tells of one settled and then open again, or does not come to
+/// what 「未决」 counts: a number missed or misread would send the session past a
+/// fix it owes.
 pub fn open_numbers(reply: &str) -> Vec<String> {
     const OPEN: [&str; 3] = ["待修复", "待复核", "待决策"];
     const SHUT: [&str; 3] = ["已验证关闭", "判定不成立", "范围外转单"];
@@ -15,8 +16,12 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
             .find(|word| severity(word).is_some())
             .map(str::to_owned)
     };
-    let (mut rows, mut above) = (std::collections::BTreeMap::new(), None);
+    let (mut rows, mut above, mut any) = (std::collections::BTreeMap::new(), None, false);
     for line in ledger(reply).lines() {
+        // A part starts over: no row before it is its own (#792).
+        if heading(line) > 0 && line.contains(LEDGER) {
+            (above, any) = (None, false);
+        }
         let line = line.replace(['*', '`'], "");
         let line = line.trim();
         if line.is_empty() {
@@ -32,9 +37,16 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
         match (number.clone().or(under), &states.collect::<Vec<_>>()[..]) {
             (_, []) => above = number,
             (Some(number), [state]) if !told => {
-                rows.insert(number, **state);
+                any = true;
+                let was = rows.insert(number, **state);
+                // Closed or left to the person, then open another way: last round's
+                // state may stand after this one's (#792).
+                let settled = was.filter(|was| !matches!(*was, "待修复" | "待复核"));
+                if settled.is_some_and(|was| was != **state && OPEN.contains(*state)) {
+                    return Vec::new();
+                }
             }
-            (None, _) if !rows.is_empty() => {}
+            (None, _) if any => {}
             // Rows grouped under their states, last round's state beside this
             // one's, or another row told of under this one: which is whose, or
             // which stands, is not to be told here.
