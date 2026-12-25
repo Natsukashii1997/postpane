@@ -236,13 +236,9 @@ mod tests {
     fn a_gateway_or_nothing_listening_is_no_model_server() {
         let gateway = serve(vec![("/health", r#"{"status":"ok"}"#)]);
         assert_eq!(probe(&gateway, Duration::from_secs(3)), None);
-        // A port nobody listens on: bind one, then let it go.
-        let free = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .to_string();
-        assert_eq!(probe(&free, Duration::from_secs(3)), None);
+        // Nothing listens on port 1. A port taken and let go may still be
+        // open in a child process another test is starting (L-113).
+        assert_eq!(probe("127.0.0.1:1", Duration::from_secs(3)), None);
     }
 
     #[test]
