@@ -6,11 +6,6 @@ import { resume, settle } from "./settle";
 const SHADOW =
   "drop-shadow(0 1px 1px rgba(0,0,0,.22)) drop-shadow(0 8px 14px rgba(0,0,0,.24))";
 
-/** Whether every picture in the ball has come or failed; a ball without any
- * counts. */
-const picturesIn = (ball: HTMLElement) =>
-  [...ball.querySelectorAll("img")].every((picture) => picture.complete);
-
 /** The part every self-built app's pendant shares (串挂同款, #155): the dashed
  * cord, the app's ball hung bare from it (no paper ring since 2026-11-11), the
  * sway from where the cord is tied. The app brings its ball's face (`children`) and its own motions,
@@ -51,13 +46,18 @@ export function PendantShell({
   // the swing's angle before it stops.
   const [hover, setHover] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  // The shadow goes on once the ball's pictures are all there (#794): when a
-  // picture arrives inside a drop-shadow filter, the system's WebKit (macOS
-  // 27.2, webkit.org/b/322424) redraws the picture's own box and not the shadow
-  // round it, which stayed cut to a square. Putting the filter on redraws all.
+  // The shadow goes on once every picture in the ball has come or failed
+  // (#794): when one turns up inside a drop-shadow filter, the system's WebKit
+  // (macOS 27.2, webkit.org/b/322424) redraws the picture's own box and not the
+  // shadow round it, which stayed cut to a square. Putting the filter on redraws
+  // it all. Pictures over 500 KB decoded would still turn up later, on their own
+  // (`decoding`).
   const [shaded, setShaded] = useState(false);
   const shade = (ball: HTMLElement | null) => {
-    if (ball && picturesIn(ball)) setShaded(true);
+    if (!ball) return;
+    const pictures = [...ball.querySelectorAll("img")];
+    for (const picture of pictures) picture.decoding = "sync";
+    if (pictures.every((picture) => picture.complete)) setShaded(true);
   };
   const cordColor = light ? "rgba(42,41,37,.5)" : "rgba(236,231,220,.5)";
   // Along the top or bottom the cord meets the ball at its middle.

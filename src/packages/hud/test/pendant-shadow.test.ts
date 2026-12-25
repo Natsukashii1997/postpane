@@ -1,8 +1,8 @@
-// The pendants' shadow, run in a browser on the scene preview (#794). The
-// system's WebKit (macOS 27.2) redraws only the box of a picture that arrives
-// inside a drop-shadow filter, not the shadow cast round it, so the shadow was
-// cut to the ball's square until something larger redrew it. The filter goes on
-// once the ball's pictures are all there: that redraws everything it covers.
+// The pendants' shadow, run in a browser on the scene preview (#794). When a
+// picture turns up inside a drop-shadow filter, the system's WebKit (macOS 27.2)
+// redraws only the picture's box and not the shadow cast round it, so the shadow
+// was cut to the ball's square until something larger redrew it. The filter goes
+// on once the ball's pictures are all there: that redraws all it covers.
 // Chromium has no such fault, so what is held here is that order; the drawing
 // itself was compared in the system's WebKit (evidence 2026-12-25-794).
 import { after, before, test } from "node:test";
@@ -196,6 +196,19 @@ for (const [first, last] of [
     await casts(page, "bare");
     await page.close();
   });
+
+// WebKit puts off decoding a picture over 500 KB, about 357 pixels square, and
+// draws it after the shadow, on its own: seen cut again with larger pictures.
+test("the pictures are drawn in the same stroke as the shadow (#794)", async () => {
+  const { page } = await hung();
+  assert.deepEqual(
+    await page.$$eval("[data-app] img", (pictures) =>
+      pictures.map((picture) => (picture as HTMLImageElement).decoding),
+    ),
+    ["sync", "sync", "sync"],
+  );
+  await page.close();
+});
 
 test("a ball drawn without pictures has its shadow at once (#794)", async () => {
   const { page } = await bare();
