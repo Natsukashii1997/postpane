@@ -246,3 +246,19 @@ E-01 至 E-05 是这份 skill 建立之前就已经长出来的规矩，补记�
 - 建议：`smoke.mjs after` 截到全空时每 3 秒重截一次，最多等 30 秒，仍是空的才报没过。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-23-782-main/`、`2026-12-23-786-main/`（各有 `smoke-after-1-1.png` 和 `retry/`）。
 - 状态：待批
+
+## E-28 第 2 步测试：前端在 UTC 下也跑一遍；第 5 步合并：先看上一次 CI 的结论（2026-12-26）
+
+- 步骤：test、merge-clean
+- 发生了什么：#796 一条新测试按北京时间写死零点，本机全过，GitHub 按 UTC 跑连着红了两次；推送的会话看到「还在跑」就继续往下做，没有回头看，独立审查第 3 轮才指出来，多走了一轮复审（L-127）。
+- 建议：SKILL.md 第 2 步三条全跑后面加一句：动过前端测试的，再跑 `TZ=UTC pnpm run test:ts`；第 5 步开头加一句：送审和交合并前先看这个 PR 上一次 `check` 的结论，红的先修。
+- 证据：#797 正文「审查」第 3 轮；GitHub 运行 51835245184、51841045189。
+- 状态：待批
+
+## E-29 第 5 步合并清理：推送前先看有没有会被合并执行器退回 3 的改动（2026-12-26）
+
+- 步骤：merge-clean
+- 发生了什么：#797 审查通过、CI 全绿后才交合并执行器，因为带一个用不着的改名被退回 3；撤回改名又等了一轮约 17 分钟的 CI（L-128）。
+- 建议：SKILL.md 第 5 步「合并顺序」前面加一句：推送前跑 `git diff -M --name-status origin/main...HEAD | grep '^R'` 应当没有输出，改动文件不超过 100 个，`docs/DECIDED.md` 只加不改；有一项对不上，开 PR 时就告诉常浩这一单要他回「合并」。
+- 证据：#797；digital-twin `hermes/scripts/merge_officer.py` 的 `exception_reasons`。
+- 状态：待批
