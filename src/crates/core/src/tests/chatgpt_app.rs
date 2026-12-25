@@ -4,8 +4,8 @@ use super::*;
 use agent_hud_agents::HookEvent;
 
 const MINUTE: i64 = 60_000;
-const CONVERSATION: &str = "6b2dee89-0796";
-const ID: &str = "chatgpt:6b2dee89-0796";
+const CONVERSATION: &str = "00000000-0796";
+const ID: &str = "chatgpt:00000000-0796";
 
 /// The app's two files under `home`, written as the app would.
 struct App {

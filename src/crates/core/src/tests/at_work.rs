@@ -4,7 +4,7 @@
 use super::*;
 
 const MINUTE: i64 = 60_000;
-const SESSION: &str = "01a2ac20-87b7-4000-8000-000000000796";
+const SESSION: &str = "00000796-0000-4000-8000-000000000796";
 
 /// A log under `home`, its lines written `ago` minutes ago.
 fn log(home: &Path, file: &str, ago: i64, lines: &[Value]) {
@@ -24,89 +24,11 @@ fn log(home: &Path, file: &str, ago: i64, lines: &[Value]) {
     fs::write(path, text).unwrap();
 }
 
-/// A Codex turn that went to sleep `ago` minutes ago; with `over`, it ended.
-fn codex_turn(home: &Path, ago: i64, over: bool) {
-    let mut lines = vec![
-        json!({"type": "session_meta", "payload": {"id": SESSION, "cwd": "/w/repo",
-            "source": "vscode", "originator": "Codex Desktop"}}),
-        json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}),
-        json!({"type": "response_item", "payload": {"type": "function_call", "name": "sleep",
-            "call_id": "c1", "arguments": "{\"duration_ms\":3500000}"}}),
-    ];
-    if over {
-        lines.push(
-            json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1",
-            "last_agent_message": "好了"}}),
-        );
-    }
-    let file = format!(".codex/sessions/2026/12/26/rollout-{SESSION}.jsonl");
-    log(home, &file, ago, &lines);
-}
-
-/// The desktop app under `home`, running, with `SESSION` at work.
-fn app(home: &Path) -> rusqlite::Connection {
-    let profile = home.join("Codex");
-    fs::create_dir_all(&profile).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        format!("mac.local-{}", std::process::id()),
-        profile.join("SingletonLock"),
-    )
-    .unwrap();
-    fs::create_dir_all(home.join(".codex/sqlite")).unwrap();
-    let database = rusqlite::Connection::open(home.join(".codex/sqlite/codex.db")).unwrap();
-    database
-        .execute_batch(
-            "CREATE TABLE active_chat_turns (profile TEXT NOT NULL, account_id TEXT NOT NULL, \
-             user_id TEXT NOT NULL, thread_id TEXT NOT NULL, launch_id TEXT NOT NULL, \
-             observed_at_ms INTEGER NOT NULL, \
-             PRIMARY KEY (profile, account_id, user_id, thread_id)) WITHOUT ROWID;",
-        )
-        .unwrap();
-    database
-        .execute(
-            "INSERT INTO active_chat_turns VALUES (?1, 'a', 'u', ?2, 'l', 0)",
-            [profile.to_str().unwrap(), SESSION],
-        )
-        .unwrap();
-    database
-}
-
 fn state(core: &mut AgentHudCore) -> Value {
     let snapshot = core.request("snapshot", json!({})).unwrap();
     let rows = snapshot["sessions"].as_array().unwrap();
     let row = rows.iter().find(|row| row["id"] == SESSION);
     row.expect("the session is listed")["state"].clone()
-}
-
-#[test]
-#[cfg(unix)]
-fn a_codex_turn_quiet_for_an_hour_runs_on_while_the_app_has_it_at_work() {
-    let home = tempfile::tempdir().unwrap();
-    codex_turn(home.path(), 58, false);
-    let app = app(home.path());
-    let mut core = fixture(home.path());
-    core.look();
-    assert_eq!(state(&mut core), "running");
-
-    let changed = json!({"changesOnly": true});
-    let unchanged = core.request("snapshot", changed.clone()).unwrap();
-    assert_eq!(unchanged, json!({"unchanged": true}));
-    app.execute("DELETE FROM active_chat_turns", []).unwrap();
-    assert!(core.look(), "the app no longer has it at work");
-    let shown = core.request("snapshot", changed).unwrap();
-    assert_eq!(shown["sessions"][0]["state"], "idle");
-}
-
-#[test]
-#[cfg(unix)]
-fn a_codex_turn_its_log_saw_end_is_over_whatever_the_app_still_has_at_work() {
-    let home = tempfile::tempdir().unwrap();
-    codex_turn(home.path(), 1, true);
-    let _app = app(home.path());
-    let mut core = fixture(home.path());
-    core.look();
-    assert_eq!(state(&mut core), "idle");
 }
 
 #[test]
@@ -133,4 +55,95 @@ fn a_claude_turn_quiet_for_an_hour_runs_on_while_its_process_is_busy() {
     registers("idle");
     assert!(core.look(), "its process is no longer busy");
     assert_eq!(state(&mut core), "idle");
+}
+
+/// The app marks the profile it runs in with a link, as Chromium does on Unix.
+#[cfg(unix)]
+mod codex_app {
+    use super::*;
+
+    /// A Codex turn that went to sleep `ago` minutes ago; with `over`, it ended.
+    fn codex_turn(home: &Path, ago: i64, over: bool) {
+        let mut lines = vec![
+            json!({"type": "session_meta", "payload": {"id": SESSION, "cwd": "/w/repo",
+                "source": "vscode", "originator": "Codex Desktop"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}),
+            json!({"type": "response_item", "payload": {"type": "function_call", "name": "sleep",
+                "call_id": "c1", "arguments": "{\"duration_ms\":3500000}"}}),
+        ];
+        if over {
+            lines.push(
+                json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1",
+                "last_agent_message": "好了"}}),
+            );
+        }
+        let file = format!(".codex/sessions/2026/12/26/rollout-{SESSION}.jsonl");
+        log(home, &file, ago, &lines);
+    }
+
+    /// The desktop app under `home`, running, with `SESSION` at work.
+    fn app(home: &Path) -> rusqlite::Connection {
+        let profile = home.join("Codex");
+        fs::create_dir_all(&profile).unwrap();
+        let mark = format!("mac.local-{}", std::process::id());
+        std::os::unix::fs::symlink(mark, profile.join("SingletonLock")).unwrap();
+        fs::create_dir_all(home.join(".codex/sqlite")).unwrap();
+        let database = rusqlite::Connection::open(home.join(".codex/sqlite/codex.db")).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE active_chat_turns (profile TEXT NOT NULL, account_id TEXT NOT NULL, \
+                 user_id TEXT NOT NULL, thread_id TEXT NOT NULL, launch_id TEXT NOT NULL, \
+                 observed_at_ms INTEGER NOT NULL, \
+                 PRIMARY KEY (profile, account_id, user_id, thread_id)) WITHOUT ROWID;",
+            )
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO active_chat_turns VALUES (?1, 'a', 'u', ?2, 'l', 0)",
+                [profile.to_str().unwrap(), SESSION],
+            )
+            .unwrap();
+        database
+    }
+
+    #[test]
+    fn a_codex_turn_quiet_for_an_hour_runs_on_while_the_app_has_it_at_work() {
+        let home = tempfile::tempdir().unwrap();
+        codex_turn(home.path(), 58, false);
+        let app = app(home.path());
+        let mut core = fixture(home.path());
+        core.look();
+        assert_eq!(state(&mut core), "running");
+
+        let changed = json!({"changesOnly": true});
+        let unchanged = core.request("snapshot", changed.clone()).unwrap();
+        assert_eq!(unchanged, json!({"unchanged": true}));
+        app.execute("DELETE FROM active_chat_turns", []).unwrap();
+        assert!(core.look(), "the app no longer has it at work");
+        let shown = core.request("snapshot", changed).unwrap();
+        assert_eq!(shown["sessions"][0]["state"], "idle");
+    }
+
+    #[test]
+    fn a_codex_turn_its_log_saw_end_is_over_whatever_the_app_still_has_at_work() {
+        let home = tempfile::tempdir().unwrap();
+        codex_turn(home.path(), 1, true);
+        let _app = app(home.path());
+        let mut core = fixture(home.path());
+        core.look();
+        assert_eq!(state(&mut core), "idle");
+    }
+
+    #[test]
+    fn a_turn_the_app_left_behind_as_it_went_does_not_run_on() {
+        let home = tempfile::tempdir().unwrap();
+        codex_turn(home.path(), 58, false);
+        let _app = app(home.path());
+        let mut core = fixture(home.path());
+        core.look();
+        assert_eq!(state(&mut core), "running");
+        fs::remove_file(home.path().join("Codex/SingletonLock")).unwrap();
+        assert!(core.look(), "the app has gone");
+        assert_eq!(state(&mut core), "idle");
+    }
 }

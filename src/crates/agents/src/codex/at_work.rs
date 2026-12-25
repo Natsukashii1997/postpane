@@ -27,16 +27,19 @@ impl AtWork {
 
     /// The threads whose app still runs.
     pub fn threads(&self) -> HashSet<String> {
-        self.threads_of(process_runs)
+        self.threads_of(|profile| {
+            let mark = std::fs::read_link(profile.join("SingletonLock"));
+            mark.is_ok_and(|mark| holder(&mark).is_some_and(process_runs))
+        })
     }
 
-    fn threads_of(&self, runs: impl Fn(i32) -> bool) -> HashSet<String> {
+    fn threads_of(&self, runs: impl Fn(&Path) -> bool) -> HashSet<String> {
         let mut last = None;
         let mut threads = HashSet::new();
         for (profile, thread) in &self.0 {
             let open = match last {
                 Some((known, open)) if known == profile => open,
-                _ => holder(Path::new(profile)).is_some_and(&runs),
+                _ => runs(Path::new(profile)),
             };
             last = Some((profile, open));
             if open {
@@ -47,62 +50,41 @@ impl AtWork {
     }
 }
 
-/// The process that has the profile open, as Chromium marks it there: a link
-/// to `<host>-<pid>`, which a crash leaves behind.
-fn holder(profile: &Path) -> Option<i32> {
-    let mark = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+/// The process that has a profile open, by the mark Chromium keeps in it: a
+/// link to `<host>-<pid>`, which a crash leaves behind.
+fn holder(mark: &Path) -> Option<i32> {
     mark.to_str()?.rsplit('-').next()?.parse().ok()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_millis(250);
 
-    /// The app's database under `home`, with one thread at work in each profile.
-    fn database(home: &Path, at_work: &[(&Path, &str)]) -> std::path::PathBuf {
-        let path = home.join("codex.db");
-        let database = rusqlite::Connection::open(&path).unwrap();
-        database
-            .execute_batch("CREATE TABLE active_chat_turns (profile TEXT, thread_id TEXT);")
-            .unwrap();
-        for (profile, thread) in at_work {
-            let row = [profile.to_str().unwrap(), thread];
-            database
-                .execute("INSERT INTO active_chat_turns VALUES (?1, ?2)", row)
-                .unwrap();
-        }
-        path
-    }
-
     #[test]
     fn a_thread_is_at_work_only_while_the_app_that_runs_it_does() {
         let home = tempfile::tempdir().unwrap();
-        let profile = |name: &str, mark: Option<&str>| {
-            let path = home.path().join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            if let Some(mark) = mark {
-                std::os::unix::fs::symlink(mark, path.join("SingletonLock")).unwrap();
-            }
-            path
-        };
-        let open = profile("open", Some("nats-mac.local-947"));
-        let crashed = profile("crashed", Some("nats-mac.local-948"));
-        let closed = profile("closed", None);
-        let path = database(
-            home.path(),
-            &[
-                (&open, "one"),
-                (&crashed, "two"),
-                (&closed, "three"),
-                (&open, "four"),
-            ],
-        );
+        let path = home.path().join("codex.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE active_chat_turns (profile TEXT, thread_id TEXT); \
+                 INSERT INTO active_chat_turns VALUES \
+                 ('open', 'one'), ('gone', 'two'), ('open', 'three');",
+            )
+            .unwrap();
         let read = AtWork::read(&path, WAIT);
-        let threads = read.threads_of(|pid| pid == 947);
-        assert_eq!(threads, ["one", "four"].map(str::to_owned).into());
+        let threads = read.threads_of(|profile| profile == Path::new("open"));
+        assert_eq!(threads, ["one", "three"].map(str::to_owned).into());
         assert!(read.threads_of(|_| false).is_empty());
+        assert!(read.threads().is_empty(), "no app has marked either");
+    }
+
+    #[test]
+    fn a_profile_s_mark_names_the_process_that_has_it_open() {
+        assert_eq!(holder(Path::new("a-mac.local-947")), Some(947));
+        assert_eq!(holder(Path::new("a-mac.local")), None);
     }
 
     #[test]

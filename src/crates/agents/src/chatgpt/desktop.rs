@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn a_row_says_no_more_than_is_known() {
         let c = Conversation {
-            id: "6b2dee89-6924".into(),
+            id: "00000000-0796".into(),
             title: Some("整理周报".into()),
             work: true,
             updated: Some(NOW + 3_000),
@@ -548,7 +548,7 @@ mod tests {
             ..Conversation::default()
         };
         let row = c.row(NOW + 5 * MINUTE).unwrap();
-        assert_eq!(row["id"], "chatgpt:6b2dee89-6924");
+        assert_eq!(row["id"], "chatgpt:00000000-0796");
         assert_eq!(row["source"], "chatgpt");
         assert_eq!(row["title"], "整理周报");
         assert_eq!(row["state"], "running");
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(row["liveFacts"]["lastEventAt"], "2026-12-23T04:26:43.000Z");
         assert_eq!(
             row["navigationTarget"],
-            json!({"kind": "chatgpt-app-conversation", "id": "6b2dee89-6924"})
+            json!({"kind": "chatgpt-app-conversation", "id": "00000000-0796"})
         );
         // Nothing heard for half an hour: neither at work nor answered.
         let quiet = c.row(NOW + 40 * MINUTE).unwrap();
