@@ -122,6 +122,39 @@ const notYours: Scene = {
   }),
 };
 
+/** A Codex turn that asked and works on (#796): the question is answered in
+ * Codex alone, whose app takes no answer from outside. */
+const codexAsks: Scene = {
+  key: "codex-asks",
+  title: "Codex 边干边问：会话还在跑，提问等在卡上，只能到 Codex 里回答",
+  snapshot: snapshot({
+    sessions: [
+      running[1],
+      session({
+        place: "codex",
+        id: "x-asks",
+        title: "核对周报数据口径",
+        state: "waiting",
+        startedAgo: 12,
+        asks: "question",
+      }),
+    ],
+    approvals: [
+      {
+        ...approval(
+          "codex",
+          "x-asks",
+          "question",
+          1,
+          "两份数据对不上，以哪一份为准？",
+        ),
+        toolName: "request_user_input_async",
+        answersQuestion: false,
+      },
+    ],
+  }),
+};
+
 const codexApproval: Scene = {
   key: "codex-approval-long",
   title: "Codex 等审批 45 分钟（超过原来的 30 分钟放弃线）",
@@ -1095,6 +1128,7 @@ const claudeReplyFirst: Scene = {
 export const SCENES: readonly Scene[] = [
   allRunning,
   notYours,
+  codexAsks,
   codexApproval,
   codexStale,
   claudeOldAsk,

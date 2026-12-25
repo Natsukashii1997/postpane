@@ -138,6 +138,7 @@ pub struct AgentHudCore {
     /// (`render_if_changed`).
     render: snapshot::Rendered,
     claude_desktop: crate::clients::claude_desktop::ClaudeDesktop,
+    openai_desktop: clients::openai_desktop::OpenAiDesktop,
     /// The host's way into a session (`replies`); None in the public build.
     session_replies: Option<std::sync::Arc<dyn replies::SessionReplies>>,
     /// The store that keeps conversations (`conversation_feed`); None in the
@@ -249,6 +250,7 @@ impl AgentHudCore {
             metrics_clock: None,
             render: Default::default(),
             claude_desktop: Default::default(),
+            openai_desktop: Default::default(),
             session_replies: None,
             conversation_sink: None,
             conversation_positions: None,
@@ -323,15 +325,7 @@ impl AgentHudCore {
     pub fn look(&mut self) -> bool {
         let active = self.active_logs();
         let mut due = self.reads.listing.stale(&self.provider_roots, &active);
-        if let Some((at, _)) = &self.reads.bot_poll {
-            if snapshot::wall_clock_ms() >= *at {
-                if let Some((_, path)) = self.reads.bot_poll.take() {
-                    self.reads.pending.insert(path.clone());
-                    self.reads.forced.insert(path);
-                    due = true;
-                }
-            }
-        }
+        due |= self.reads.take_bot_poll(snapshot::wall_clock_ms());
         if due {
             // The pass rechecks the logs held open at once and reads them.
             self.reads.active_checked_at = None;

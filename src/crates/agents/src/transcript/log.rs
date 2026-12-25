@@ -232,26 +232,8 @@ impl Log {
         self.prompts
             .begin(self.observed, self.client.as_deref(), self.live.started_at);
         self.live.ingest(&self.source, value);
-        // A desktop question asked on this line keeps where the line starts,
-        // so a later run reads its words again from there.
-        if let Some(ask) = self
-            .live
-            .activity
-            .as_mut()
-            .and_then(|activity| activity.desktop_ask.as_mut())
-            .filter(|ask| ask.offset.is_none() && ask.is_worded())
-        {
-            ask.offset = Some(self.meter_line_start);
-        }
-        // So does a handoff card (#245).
-        if let Some(card) = self
-            .live
-            .activity
-            .as_mut()
-            .and_then(|activity| activity.handoff.as_mut())
-            .filter(|card| card.offset.is_none() && card.is_worded())
-        {
-            card.offset = Some(self.meter_line_start);
+        if let Some(activity) = self.live.activity.as_mut() {
+            activity.asked_at(self.meter_line_start);
         }
         if let Some(timestamp) = value.get("timestamp").and_then(Value::as_str) {
             if timestamp > self.updated.as_str() {

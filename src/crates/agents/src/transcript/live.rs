@@ -103,6 +103,9 @@ pub struct Activity {
     /// withdrawn (#245). Kind "handoff", its title as the question.
     #[serde(default)]
     pub handoff: Option<DesktopAsk>,
+    /// What a Codex turn asked and works on past (`codex::asks`).
+    #[serde(default)]
+    pub asks: Vec<crate::codex::asks::Ask>,
     pub latest: Option<Work>,
 }
 
@@ -113,6 +116,7 @@ impl Activity {
     }
     pub fn end(&mut self) {
         self.calls.clear();
+        self.asks.clear();
         self.latest = None;
     }
     pub fn open(&mut self, call: Call) {
@@ -561,15 +565,8 @@ impl LiveLog {
 
     /// The requests the log holds open, however long they have stood.
     fn requests(&self) -> impl Iterator<Item = &Call> {
-        self.activity
-            .iter()
-            .flat_map(|activity| {
-                activity
-                    .calls
-                    .iter()
-                    .chain(activity.standing_question.iter())
-            })
-            .filter(|call| call.request.is_some())
+        let open = self.activity.iter().flat_map(Activity::open_calls);
+        open.filter(|call| call.request.is_some())
     }
 
     /// Since when the log has said nothing, `call` asked or later.

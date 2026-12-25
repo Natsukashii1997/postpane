@@ -3,10 +3,12 @@
 //! quota reading, relays, messages and the Sessions page go by all of them.
 use crate::*;
 use agent_hud_agents::claude::{entrypoint, transcript::TabSessions, AGENT as CLAUDE};
+use agent_hud_agents::codex::AGENT as CODEX;
 use agent_hud_agents::naming::surfaces::{client_category, Category};
 use std::{cell::RefCell, path::PathBuf};
 
-/// A run a script or another session started: `claude -p`, `codex exec`.
+/// A run a script or another session started: `claude -p`, `codex exec`, a
+/// Codex task Claude Code's Codex plugin gave out.
 const SCRIPT: &str = "script";
 /// What a desktop tab held before it went on in another session.
 const EARLIER: &str = "earlier";
@@ -51,7 +53,9 @@ impl Own<'_> {
                 return Some(SCRIPT);
             }
         }
-        (category == Category::Sdk).then_some(SCRIPT)
+        // The name the plugin gives its own Codex app-server.
+        let plugin = log.source == CODEX.id && client == "Claude Code";
+        (category == Category::Sdk || plugin).then_some(SCRIPT)
     }
 
     fn inherits(&self, log: &LogHead) -> bool {

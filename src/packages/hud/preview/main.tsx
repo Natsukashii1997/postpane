@@ -14,6 +14,7 @@ import "./preview.css";
 import { FormatProvider } from "@agent-hud/ui/format-context";
 import { HUDScene, HUDLogo } from "../src/HUDScene";
 import { SourceHoverPanel } from "../src/HoverPanel";
+import { sidebarSnapshot } from "../src/own-sessions";
 import { defaultHUDConfig } from "../src/model";
 import { PanelServicesProvider } from "../src/PanelContext";
 import { openHandoffCard } from "../src/alerts/HandoffCard";
@@ -227,7 +228,7 @@ function Preview() {
             >
               <SourceHoverPanel
                 config={config}
-                snapshot={current.snapshot}
+                snapshot={sidebarSnapshot(current.snapshot)}
                 light={light}
                 Logo={HUDLogo}
                 active

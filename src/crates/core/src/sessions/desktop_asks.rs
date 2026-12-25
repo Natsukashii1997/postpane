@@ -4,7 +4,32 @@
 use super::*;
 use agent_hud_agents::transcript::live::DesktopAsk;
 
+mod codex;
+
 impl AgentHudCore {
+    /// Brings the cards of the questions the desktop apps' sessions stand as
+    /// up to date with their logs.
+    pub(crate) fn sync_desktop_asks(&mut self, now: i64) {
+        self.sync_claude_desktop_asks(now);
+        self.sync_codex_asks(now);
+    }
+
+    /// The listed sessions' logs, which the cards of their questions are
+    /// drawn from.
+    fn asking_logs(&self) -> Vec<&LogHead> {
+        // Every pass prepares the projection first; its selection saves
+        // choosing among each session's copies again.
+        match &self.usage_projection {
+            Some(projection) => projection
+                .selected
+                .iter()
+                .filter_map(|path| self.logs.get(path))
+                .filter(|head| !head.gone && !head.archived && !head.live.is_internal)
+                .collect(),
+            None => self.listed_sessions(),
+        }
+    }
+
     /// Puts the questions the Claude desktop app asks in its own window among
     /// the requests the user is asked about, in place of the ones asked
     /// before. A next-step box whose session the host reaches is answerable
@@ -18,17 +43,7 @@ impl AgentHudCore {
         let claude = agent_hud_agents::claude::AGENT.id;
         if self.enabled.get(claude).copied().unwrap_or(true) {
             self.reword_desktop_asks(now);
-            // Every pass prepares the projection first; its selection saves
-            // choosing among each session's copies again.
-            let listed = match &self.usage_projection {
-                Some(projection) => projection
-                    .selected
-                    .iter()
-                    .filter_map(|path| self.logs.get(path))
-                    .filter(|head| !head.gone && !head.archived && !head.live.is_internal)
-                    .collect(),
-                None => self.listed_sessions(),
-            };
+            let listed = self.asking_logs();
             // When each listed session's latest turn started: a next step
             // pointing to it is done once the owner spoke there since.
             let started = listed

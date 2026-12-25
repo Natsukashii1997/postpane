@@ -1,5 +1,5 @@
 use super::super::desktop_io::IpcError;
-use agent_hud_agents::codex::AGENT;
+use agent_hud_agents::codex::{asks, AGENT};
 use agent_hud_core::l10n;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -240,21 +240,13 @@ pub(super) fn parse(state: &Value, thread: &str, owner: &str) -> Result<Vec<Pend
                     };
                     labels
                 };
-                let key =
-                    serde_json::to_string(&json!(["request_user_input_async", source, index]))
-                        .map_err(|_| IpcError::Protocol)?;
+                let key = asks::key(source, index);
                 if answered.contains(&key) {
                     continue;
                 }
                 let wire = json!({"turnId":turn_id,"sourceItemId":source,"questionIndex":index,"question":question});
-                let mut card = view(
-                    thread,
-                    title,
-                    "request_user_input_async",
-                    &state["cwd"],
-                    "question",
-                );
-                card["questions"] = json!([{"id":key,"answerKey":key,"question":title,"options":labels.iter().map(|label|json!({"label":label})).collect::<Vec<_>>(),"multiSelect":false}]);
+                let mut card = view(thread, title, asks::TOOL, &state["cwd"], "question");
+                card["questions"] = json!([asks::question(&key, title, &labels)]);
                 found.push(Pending {
                     id: identity("codex-desktop-question", thread, owner, &wire),
                     thread: thread.into(),
@@ -346,35 +338,7 @@ fn answered_ids(item: &Value) -> Vec<String> {
     else {
         return vec![];
     };
-    let Some(text) = parts[0]["text"].as_str() else {
-        return vec![];
-    };
-    let Some(payload) = text
-        .trim()
-        .strip_prefix("<send_user_message_question_reply>")
-        .and_then(|v| v.strip_suffix("</send_user_message_question_reply>"))
-    else {
-        return vec![];
-    };
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        return vec![];
-    };
-    let answers = if let Some(values) = value.as_array().filter(|v| !v.is_empty()) {
-        values.clone()
-    } else if value.is_object() {
-        vec![value]
-    } else {
-        return vec![];
-    };
-    if answers.iter().any(|v| {
-        !v["questionItemId"].is_string() || !v["question"].is_string() || !v["answer"].is_string()
-    }) {
-        return vec![];
-    }
-    answers
-        .into_iter()
-        .filter_map(|v| v["questionItemId"].as_str().map(str::to_owned))
-        .collect()
+    asks::replied(parts[0]["text"].as_str().unwrap_or(""))
 }
 pub(super) fn answer(
     item: &Pending,
