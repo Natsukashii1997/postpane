@@ -16,11 +16,13 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
             .find(|word| severity(word).is_some())
             .map(str::to_owned)
     };
-    let (mut rows, mut above, mut any) = (std::collections::BTreeMap::new(), None, false);
+    let (mut rows, mut above) = (std::collections::BTreeMap::new(), None);
+    // Whether the part has had a row's state, and whether one stands over what follows.
+    let (mut any, mut over) = (false, false);
     for line in ledger(reply).lines() {
         // A part starts over: no row before it is its own (#792).
         if heading(line) > 0 && line.contains(LEDGER) {
-            (above, any) = (None, false);
+            (above, any, over) = (None, false, false);
         }
         let line = line.replace(['*', '`'], "");
         let line = line.trim();
@@ -35,9 +37,14 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
         let under = above.take().filter(|_| !line.starts_with('#'));
         let states = OPEN.iter().chain(&SHUT).filter(|s| line.contains(**s));
         match (number.clone().or(under), &states.collect::<Vec<_>>()[..]) {
-            (_, []) => above = number,
+            // Grouped under that state, by the look of it (#792).
+            (Some(_), []) if over => return Vec::new(),
+            (_, []) => {
+                over &= !line.starts_with('#');
+                above = number;
+            }
             (Some(number), [state]) if !told => {
-                any = true;
+                (any, over) = (true, false);
                 let was = rows.insert(number, **state);
                 // Closed or left to the person, then open another way: last round's
                 // state may stand after this one's (#792).
@@ -46,7 +53,8 @@ pub fn open_numbers(reply: &str) -> Vec<String> {
                     return Vec::new();
                 }
             }
-            (None, _) if any => {}
+            // Said of the rows before it, or, unless a sentence, over those to come.
+            (None, _) if any => over = !line.contains(['，', '。']),
             // Rows grouped under their states, last round's state beside this
             // one's, or another row told of under this one: which is whose, or
             // which stands, is not to be told here.

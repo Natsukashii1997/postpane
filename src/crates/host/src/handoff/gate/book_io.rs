@@ -12,13 +12,15 @@ pub use open::open_numbers;
 
 /// What an answer calls its problem ledger.
 const LEDGER: &str = "问题台账";
+/// How high a title all in bold is that names it: under any heading (#792).
+const BOLD: usize = 7;
 /// The longest problem ledger carried into the next review.
 const LEDGER_KEPT: usize = 32 * 1024;
 
 /// How high a heading a line is, 0 when none: a number opening a line
-/// (「#12-P1-01」) and figures alone (「# **43**」) only look like one. A title all
-/// in bold that names the ledger is one too, under any other (#792); a sentence
-/// in bold that tells of it is not.
+/// (「#12-P1-01」) and figures alone (「# **43**」) only look like one. `BOLD` for a
+/// title of the ledger all in bold, but not for a sentence that tells of it: one
+/// with a full stop, or with a comma outside brackets.
 fn heading(line: &str) -> usize {
     let line = line.trim();
     let words = line.trim_start_matches('#');
@@ -28,17 +30,19 @@ fn heading(line: &str) -> usize {
     let line = line.trim_end_matches(['：', ':']);
     let bold = line.strip_prefix("**").and_then(|l| l.strip_suffix("**"));
     let title = bold.unwrap_or_default().trim_matches('*');
-    match title.split_once(LEDGER) {
-        Some((before, _)) if !before.contains('，') && !title.contains(['*', '。']) => 7,
-        _ => 0,
+    let said = title.split(['（', '(']).next().unwrap_or_default();
+    match title.contains(LEDGER) && !title.contains(['*', '。']) && !said.contains('，') {
+        true => BOLD,
+        false => 0,
     }
 }
 
 /// An answer's problem ledger: all it keeps under headings naming 「问题台账」
 /// (last round's settled under one, the new ones under another), each part up to
 /// the next heading as high as its own; smaller ones within it (grouping by
-/// severity) stay in. Under no such heading, from where it is first named up to
-/// any heading; the whole answer when it names none.
+/// severity) stay in. A title in bold counts beside such headings, never alone: it
+/// may come after the ledger itself. Under no such heading, from where it is first
+/// named up to any heading; the whole answer when it names none.
 pub fn ledger(reply: &str) -> String {
     let named = |line: &str| line.contains(LEDGER);
     // Each line with how high a heading it is; in code none is.
@@ -48,12 +52,15 @@ pub fn ledger(reply: &str) -> String {
         (line, if code { 0 } else { heading(line) })
     });
     let lines = lines.collect::<Vec<_>>();
-    let headed = lines.iter().any(|(l, at)| *at > 0 && named(l));
+    let headed = lines
+        .iter()
+        .any(|(l, at)| (1..BOLD).contains(at) && named(l));
     // Of the commits an answer names, the last is in its closing lines.
     let commit = |l: &str| l.trim().starts_with("受审版本");
     let closing = lines.iter().rposition(|(l, _)| commit(l));
     let (mut text, mut own) = (Vec::new(), 0);
     for (n, (line, at)) in lines.into_iter().enumerate() {
+        let at = if headed || at < BOLD { at } else { 0 };
         if (1..=own).contains(&at) || closing == Some(n) {
             own = 0;
         }

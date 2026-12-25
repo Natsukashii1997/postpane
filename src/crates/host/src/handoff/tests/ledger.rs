@@ -135,20 +135,34 @@ mod whole {
             let kept = format!("{title}\n| P1-01 | 待复核 |");
             let reply = format!("{other}\n## 四、证据\n通过\n{kept}\n### 附录\n正文");
             assert_eq!(given(&reply), format!("{other}\n{kept}"), "{title}");
-            // Named in passing first, under no heading at all.
-            assert_eq!(given(&format!("先看问题台账。\n{kept}\n{CLOSING}")), kept);
         }
         // What is said of it in bold is no title.
         for said in [
             "**没有要新增的问题台账项。**",
             "**另有一处缺口，见问题台账**",
-            "**问题台账**见上，**不再列**",
+            "**问题台账仍有 1 条待修复，不能合入**",
+            "**问题台账**见上；**不再列**",
             "**问题台账和上轮一样\n没有新增**",
             "**另外两条\n都已写进问题台账**",
         ] {
             let reply = format!("{other}\n## 四、证据\n{said}\n正文\n{CLOSING}");
             assert_eq!(given(&reply), other, "{said}");
         }
+    }
+
+    #[test]
+    fn a_title_in_bold_takes_nothing_from_a_ledger_under_no_heading() {
+        // The ledger is where it is first named, though a title comes after it.
+        let first = "问题台账：\n- P1-01：已验证关闭\n- P1-02：待修复";
+        let last = "**上一轮问题台账**\n- P1-01：待修复";
+        let closing = CLOSING.replace("P1 2", "P1 1");
+        let reply = format!("## 审查意见\n{first}\n## 附录\n{last}\n{closing}");
+        assert_eq!(given(&reply), first);
+        assert_eq!(open_numbers(&reply), ["P1-02"]);
+        // With no heading between, both go along, and neither state is taken for sure.
+        let reply = format!("{first}\n{last}\n{closing}");
+        assert_eq!(given(&reply), format!("{first}\n{last}"));
+        assert!(open_numbers(&reply).is_empty());
     }
 
     #[test]
@@ -190,6 +204,23 @@ mod book_open {
                 assert!(named(&first, &second).is_empty(), "{first}\n{second}");
             }
         }
+        // Nor when the part has a row with its own state first, or is one with what
+        // comes before; a table's head may stand between.
+        for grouped in [
+            "**已验证关闭**\n- P1-01：超时\n**待修复**\n- P1-02：重复写",
+            "### 已验证关闭（1 条）\n| 编号 | 问题 |\n| --- | --- |\n| P1-01 | 超时 |\n### 待修复（1 条）\n| 编号 | 问题 |\n| --- | --- |\n| P1-02 | 重复写 |",
+        ] {
+            for part in ["## 二、本轮问题台账\n- P2-01：待修复", "### 本轮"] {
+                let second = format!("{part}\n{grouped}");
+                assert!(named("- P1-01：待修复", &second).is_empty(), "{second}");
+            }
+        }
+        // Nor when it writes a state before the number it is of.
+        for opening in ["", "- P1-01：没有再出现\n说明见上\n"] {
+            let second =
+                format!("## 二、本轮问题台账\n{opening}- 已验证关闭：P1-01\n- 待修复：P1-02");
+            assert!(named("- P1-01：待修复", &second).is_empty(), "{second}");
+        }
         // Nor is a state in the title of a part that of the row before it.
         let titled = "**本轮问题台账（待修复 1 条）**\n- P1-03：丢字";
         assert!(named("- P1-01：已验证关闭\n- P1-02：重复写", titled).is_empty());
@@ -213,7 +244,8 @@ mod book_open {
 
     #[test]
     fn what_later_parts_plainly_say_is_still_named() {
-        let read = |first, second| named(first, &format!("## 二、本轮问题台账\n{second}"));
+        let read =
+            |first: &str, second: &str| named(first, &format!("## 二、本轮问题台账\n{second}"));
         // Settled since; said alike twice; or told of after the rows.
         for first in ["- P1-01：待修复", "- P1-01：待决策"] {
             let numbers = read(first, "- P1-01：待决策");
@@ -229,8 +261,23 @@ mod book_open {
                 "- P1-01：已验证关闭",
                 "- P1-02：待修复\n### 判断\n1 条已验证关闭，1 条没有。\n1. P1-02：补重试",
             ),
+            (
+                "- P1-02：待修复",
+                "- P1-01：已验证关闭\n以上已验证关闭 1 条",
+            ),
+            (
+                "- P1-01：已验证关闭",
+                "- P1-02：待修复\n以上 1 条待修复，做法见下\n1. P1-02：补重试",
+            ),
         ] {
             assert_eq!(read(first, second), ["P1-02"], "{first}\n{second}");
+        }
+        // A count of the rows before it is over none after a heading, a new part or
+        // a row with its own state.
+        for next in ["### P1", "**新增问题台账**", "- P2-02：待修复"] {
+            let second =
+                format!("- P2-01：待修复\n以上待修复 1 条\n{next}\n- P1-02：重复写\n待修复");
+            assert_eq!(read("- P1-01：已验证关闭", &second), ["P1-02"], "{second}");
         }
     }
 }
