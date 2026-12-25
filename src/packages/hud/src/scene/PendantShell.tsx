@@ -46,6 +46,19 @@ export function PendantShell({
   // the swing's angle before it stops.
   const [hover, setHover] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  // The shadow goes on once every picture in the ball has come or failed
+  // (#794): when one turns up inside a drop-shadow filter, the system's WebKit
+  // (macOS 27.2, webkit.org/b/322424) redraws the picture's own box and not the
+  // shadow round it, which stayed cut to a square. Putting the filter on redraws
+  // it all. Pictures over 500 KB decoded would still turn up later, on their own
+  // (`decoding`).
+  const [shaded, setShaded] = useState(false);
+  const shade = (ball: HTMLElement | null) => {
+    if (!ball) return;
+    const pictures = [...ball.querySelectorAll("img")];
+    for (const picture of pictures) picture.decoding = "sync";
+    if (pictures.every((picture) => picture.complete)) setShaded(true);
+  };
   const cordColor = light ? "rgba(42,41,37,.5)" : "rgba(236,231,220,.5)";
   // Along the top or bottom the cord meets the ball at its middle.
   const cordStyle: CSSProperties = horizontal
@@ -58,10 +71,13 @@ export function PendantShell({
     : { width: 0, height: cord, borderLeft: `1.5px dashed ${cordColor}` };
   const ballButton = (
     <button
+      ref={shade}
       type="button"
       className="hud-app-pendant-ball"
       aria-label={name}
       aria-pressed={open}
+      onLoadCapture={(event) => shade(event.currentTarget)}
+      onErrorCapture={(event) => shade(event.currentTarget)}
       onClick={(event) => {
         const scene = event.currentTarget.closest(".hud-scene");
         onPress(
@@ -80,7 +96,7 @@ export function PendantShell({
         border: 0,
         borderRadius: "50%",
         background: "none",
-        filter: SHADOW,
+        filter: shaded ? SHADOW : undefined,
         cursor: "pointer",
       }}
     >
