@@ -302,7 +302,7 @@ pub(crate) fn open_folder_in_app(bundle_id: &str, folder: &std::path::Path) -> b
     folder.is_absolute()
         && folder.is_dir()
         && super::unix::spawn_script(
-            include_str!("../../../scripts/macos/open-in-app.sh"),
+            include_str!("../../../scripts/macos/open-folder-in-app.sh"),
             &[std::ffi::OsStr::new(bundle_id), folder.as_os_str()],
         )
         .is_ok()

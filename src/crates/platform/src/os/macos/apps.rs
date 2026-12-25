@@ -14,7 +14,7 @@ pub(crate) fn app_running(bundle_id: &str) -> bool {
 /// without that app.
 pub(crate) fn open_url_in_app(bundle_id: &str, url: &str) -> bool {
     crate::os::unix::spawn_script(
-        include_str!("../../../scripts/macos/open-in-app.sh"),
+        include_str!("../../../scripts/macos/open-folder-in-app.sh"),
         &[bundle_id.as_ref(), url.as_ref()],
     )
     .is_ok()
