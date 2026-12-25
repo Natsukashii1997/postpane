@@ -58,6 +58,9 @@ one place (`src/crates/core/src/presentation/off_sidebar.rs`):
   holds it now, as one that took it up again in a terminal would;
 - `orphan`: a sub-agent whose session is not listed, or is off the sidebar.
 
+A session waiting on the person's approval or answer carries no mark until that
+is given, whoever started it.
+
 A session a desktop tab holds, or that runs as a background job, is the
 person's whatever its log says.
 
