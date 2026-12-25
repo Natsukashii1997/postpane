@@ -6,6 +6,7 @@ pub mod entrypoint;
 pub mod handoff_brief;
 mod hooks;
 pub mod jobs;
+pub mod last_words;
 pub mod plans;
 pub mod process;
 pub mod processes;

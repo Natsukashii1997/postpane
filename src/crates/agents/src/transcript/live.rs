@@ -180,8 +180,8 @@ pub struct Turn {
     pub limited_until: Option<i64>,
     /// What the agent said, kept only while the app runs: checkpoints store
     /// no conversation text, so after a relaunch a session's last reply is
-    /// blank until its next message (agent-hud-native-open TranscriptAccumulator,
-    /// CodexTranscripts).
+    /// blank until its next message or until it is read again from the log
+    /// (`claude::last_words`).
     #[serde(skip)]
     pub message: Option<String>,
 }

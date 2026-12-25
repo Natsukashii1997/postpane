@@ -71,6 +71,17 @@ that still runs, or OpenAI's desktop app lists the Codex thread in
 client says. When the app's list cannot be read, what was read before stands
 for a minute, and PostPane's log says so.
 
+## Claude's cards after a relaunch (#796)
+
+A checkpoint keeps nothing a session said, so the words of what waits on the
+person are read again from the logs: a next-step box or a handoff card from
+the line that asked it, and a reply whose closing lines ask for something
+(「**当前状态**：〔等你决定〕」, #562) from the end of its log. The reply is
+looked for in the person's own sessions whose last turn ended within seven
+days; older ones, hundreds of them, would bury the backlog. A card answered or
+put away stays away: `ingestion_meta` keeps its key, a hash, under
+`put_away_asks`.
+
 ## Questions a Codex thread asks while it works on (#796)
 
 `request_user_input_async` returns at once, so its question is read from the
@@ -114,6 +125,12 @@ too; none has the answer's words. A Work conversation that changes for another
 reason, as when it is renamed, stands among the day's answers as well: the
 catalogue does not tell the two apart. Nor does it tell whether an answer has
 been read: a status can go from at work to none at all with no one looking.
+
+A chat on chatgpt.com is told of by the Chrome extension: each turn's start,
+and its end only while its page is open. With no end told, it runs for 15
+minutes and is `unverified` for the rest of its day (half an hour at the
+least), then idle with no `outcome`. A review is its relay's to follow, and is
+idle after the 15 minutes.
 
 One the app takes out of its catalogue (archived, deleted) leaves the list at
 once, though the record of its last turn stays; one never catalogued (a

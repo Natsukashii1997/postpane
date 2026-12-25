@@ -5,6 +5,9 @@ use agent_hud_agents::claude::{transcript::*, AGENT as CLAUDE, REPLIES};
 use agent_hud_agents::replies::{AnswerFix, Unreachable};
 use agent_hud_agents::transcript::live::DesktopAsk;
 
+mod put_away;
+mod replies;
+
 impl crate::AgentHudCore {
     /// Gives each desktop question that would show a card, and that a
     /// checkpoint gave back without its words, its words again from its
@@ -185,6 +188,11 @@ impl crate::AgentHudCore {
             )?;
         }
         self.claude_desktop.settled.insert(key);
+        if let Some(database) = &self.database {
+            if let Err(error) = put_away::keep(database, &self.claude_desktop.settled) {
+                note!("Questions put away could not be kept: {error}");
+            }
+        }
         Ok(())
     }
 }
@@ -201,8 +209,12 @@ pub(crate) struct ClaudeDesktop {
     /// (its session and call) and the ticket that keeps the card answerable.
     pub(crate) asks: HashMap<String, (String, crate::requests::Ticket)>,
     /// The keys of questions answered or put away on the HUD or a phone: no
-    /// card comes back for them, answerable or not, while they stand.
+    /// card comes back for them, answerable or not, while they stand, nor
+    /// after a relaunch (`put_away`).
     pub(crate) settled: HashSet<String>,
+    /// The turns whose words were looked for in their logs since the launch,
+    /// each by its log and when it ended.
+    pub(crate) reread: HashSet<(std::path::PathBuf, i64)>,
     /// The keys of questions whose session the host has reached since they
     /// were asked: their cards stay answerable while they stand.
     pub(crate) reached: HashSet<String>,
@@ -217,6 +229,14 @@ pub(crate) struct ClaudeDesktop {
 }
 
 impl ClaudeDesktop {
+    /// As a launch finds it, with the questions put away before.
+    pub(crate) fn opened(database: Option<&rusqlite::Connection>) -> Self {
+        Self {
+            settled: database.map(put_away::read).unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
     /// Reads what changes without a log changing: the desktop app's archive
     /// and tabs, and which sessions' processes have gone (#251). True when
     /// either changed.

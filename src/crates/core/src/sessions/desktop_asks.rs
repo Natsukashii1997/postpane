@@ -43,6 +43,7 @@ impl AgentHudCore {
         let claude = agent_hud_agents::claude::AGENT.id;
         if self.enabled.get(claude).copied().unwrap_or(true) {
             self.reword_desktop_asks(now);
+            self.reread_replies(now);
             let listed = self.asking_logs();
             // When each listed session's latest turn started: a next step
             // pointing to it is done once the owner spoke there since.
