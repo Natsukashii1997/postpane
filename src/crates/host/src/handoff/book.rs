@@ -55,7 +55,8 @@ pub use doer::{by_doer, codex_began, codex_turn};
 pub use gate::{Checked, Gate, Notice, CHOICES, LIMIT, LIMITED_READ, UNLIMITED};
 pub(super) use gate_io::persist;
 pub use gate_io::{
-    archive, archived, head_in, review_limit, same_commit, set_review_limit, slim_kept,
+    archive, archived, head_in, open_numbers, review_limit, same_commit, set_review_limit,
+    slim_kept,
 };
 #[cfg(test)]
 pub use gate_io::{ledger, reviewed_commit};

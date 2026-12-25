@@ -634,6 +634,60 @@ mod tests {
     }
 
     #[test]
+    fn open_numbers_are_read_as_the_ledger_writes_them() {
+        let read = |rows: &str, open: &str| {
+            open_numbers(&format!(
+                "先说 P1-09 待修复\n## 问题台账\n{rows}\n## 其他\n未决：{open}\n审查出口：返修\n结论：需修改"
+            ))
+        };
+        // A table: the state in any column; closed, moved out and P2 rows left out.
+        let table = "| 编号 | 级别 | 问题 | 状态 |\n| --- | --- | --- | --- |\n| PP1-P1-01 | P1 | 由 P1-07 拆出 | 已验证关闭 |\n| PP1-P1-02 | P1 | 重复写 | **待修复** |\n| PP1-P0-01 | P0 | 丢数据 | 待复核 |\n| PP1-P1-03 | P1 | 另一处 | 范围外转单 |\n| PP1-P2-01 | P2 | 由 PP1-P1-04 降级 | 待修复 |";
+        assert_eq!(read(table, "P0 1，P1 1"), ["PP1-P0-01", "PP1-P1-02"]);
+        // Headed rows: the state beside the number, or on the line under it. One
+        // waiting on a decision says so: it is not the session's to settle.
+        let headed = "### `#7-P1-01`｜待修复｜重复写\n正文\n**P1-02：丢字**\n\n待决策\n- P2-01：命名\n待修复";
+        assert_eq!(read(headed, "P0 0，P1 2"), ["#7-P1-01", "P1-02（待决策）"]);
+        // The first number is the row's own, and the newest state stands.
+        for shut in ["已验证关闭", "判定不成立", "范围外转单"] {
+            let twice =
+                format!("| P1-01 | 待修复 |\n| P1-02 | P1-01 | 待修复 |\nP1-01 复核后{shut}");
+            assert_eq!(read(&twice, "P0 0，P1 1"), ["P1-02"], "{twice}");
+        }
+        // Grouped under their states, by a heading or a bold line: a state is not
+        // the row's before it, though the counts agree.
+        for (shut, open) in [("**已验证关闭**", "**待修复**"), ("### 关闭", "### 待修复")]
+        {
+            let grouped = format!("{shut}\n- P1-01：超时\n{open}\n- P1-02：重复写");
+            assert!(read(&grouped, "P0 0，P1 1").is_empty(), "{grouped}");
+        }
+        // A number after words is one the row tells of, not its own; and of last
+        // round's state beside this one's, which stands is not told. None of them
+        // is named: it may be closed, or the person's to settle.
+        for rows in [
+            "- P1-01：已验证关闭\n- 待修复：P1-01 拆出的 P1-04",
+            "- P1-01：已验证关闭\n- 由 P1-01 拆出的 P1-04：待修复",
+            "- P1-01 已关闭\n- 待修复：P1-02",
+            "| 编号 | 上轮 | 本轮 |\n| P1-01 | 待修复 | 已验证关闭 |",
+            "| 编号 | 上轮 | 本轮 |\n| P1-01 | 待修复 | 待决策 |",
+            "- P1-01：重复写\n已验证关闭\n待修复 1 条，见下节",
+            "- P1-01：上轮待修复，本轮已验证关闭\n- 新增 P1-02：待修复",
+        ] {
+            assert!(read(rows, "P0 0，P1 1").is_empty(), "{rows}");
+        }
+        // Not as many as counted, of each severity by itself, or no count: none.
+        for (rows, open) in [
+            (table, "P0 1，P1 2"),
+            (table, "P0 2，P1 0"),
+            (table, "见台账"),
+            ("- P1-01：状态没写", "P0 0，P1 1"),
+            ("- P1-01：状态没写\n正文\n待修复", "P0 0，P1 1"),
+            ("- P1-01：状态没写\n- P2-01：待修复", "P0 0，P1 1"),
+        ] {
+            assert!(read(rows, open).is_empty(), "{rows} {open}");
+        }
+    }
+
+    #[test]
     fn the_ledger_comes_from_the_answer_that_reviewed_not_its_mending() {
         let mut book = Book::default();
         let id = open(&mut book, "s1", None, None);
