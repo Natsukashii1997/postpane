@@ -265,7 +265,7 @@ test("a chat not known to be answered is not said to be (#796)", () => {
 });
 
 test("a chat not heard of since before midnight is still listed (#796)", () => {
-  const midnight = Date.parse("2026-11-05T16:00:00Z"); // 00:00 in Beijing
+  const midnight = new Date(2026, 10, 6).getTime(); // wherever this runs
   const heard = midnight - 10 * min;
   const unheard = {
     ...chat("q", heard, "unverified"),

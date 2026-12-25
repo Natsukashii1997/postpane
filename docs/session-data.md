@@ -78,8 +78,10 @@ person are read again from the logs: a next-step box or a handoff card from
 the line that asked it, and a reply whose closing lines ask for something
 (「**当前状态**：〔等你决定〕」, #562) from the end of its log. The reply is
 looked for in the person's own sessions whose last turn ended within seven
-days; older ones, hundreds of them, would bury the backlog. A card answered or
-put away stays away: `ingestion_meta` keeps its key, a hash, under
+days; older ones, hundreds of them, would bury the backlog. Seven days bounds
+this one look only: a log read whole again, as after its file was touched, has
+its words back however old, and a card already shown stands on. A card answered
+or put away stays away: `ingestion_meta` keeps its key, a hash, under
 `put_away_asks`.
 
 ## Questions a Codex thread asks while it works on (#796)
