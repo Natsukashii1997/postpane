@@ -39,9 +39,14 @@ impl AgentHudCore {
                     (log.id.clone(), at)
                 })
                 .collect::<HashMap<_, _>>();
+            // Only the person's own sessions leave them something to do: a
+            // sub-agent ends on words to its session, a script's run on words
+            // to the script (#796).
+            let own = self.claude_desktop.own();
             let candidates = listed
                 .into_iter()
-                .filter(|log| log.source == claude)
+                .filter(|log| log.source == claude && !log.live.is_subagent)
+                .filter(|log| own.off(log).is_none())
                 .flat_map(|log| {
                     // Its question, a handoff card (#245), a reply waiting on the owner (#562).
                     agent_hud_agents::transcript::closing::standing_asks(&log.live)

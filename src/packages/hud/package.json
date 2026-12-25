@@ -20,6 +20,7 @@
     "./geometry": "./src/geometry.ts",
     "./ground": "./src/ground.tsx",
     "./model": "./src/model.ts",
+    "./own-sessions": "./src/own-sessions.ts",
     "./panel/agent-board": "./src/panel/agent-board.ts",
     "./panel/window-labels": "./src/panel/window-labels.ts",
     "./paper": "./src/paper.ts",

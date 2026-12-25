@@ -216,6 +216,12 @@ export interface Session {
   navigationTarget?: unknown;
   /** Authoritative client events, when the provider supplies them; absent is unknown. */
   liveFacts?: SessionLiveFacts;
+  /** From Core: why the sidebar leaves the session out; absent on the
+   * person's own (#796). `script`: a script or another session started it
+   * (`claude -p`, `codex exec`); `earlier`: a desktop tab held it before it
+   * went on in another session; `orphan`: a sub-agent whose session is not
+   * listed or is left out itself. */
+  offSidebar?: "script" | "earlier" | "orphan";
 }
 /** The kinds a turn adds, as the charts stack them from the base up. */
 export type NewTokenKind = "cacheWrite" | "input" | "reasoning" | "output";

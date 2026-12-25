@@ -153,7 +153,7 @@ pub fn vendors<'a>(snapshot: &'a Value, mode: &str, now_ms: i64) -> Vec<Vendor<'
                     _ => Some((used, q)),
                 })
             });
-            let sessions: Vec<&Value> = list(snapshot, "sessions")
+            let sessions: Vec<&Value> = crate::own_sessions(snapshot)
                 .filter(|s| mark(s["source"].as_str().unwrap_or("")) == key)
                 .collect();
             let balance = quotas
@@ -740,6 +740,31 @@ mod tests {
             held_of(vec![window(97.0, "stale", "2026-11-01T11:00:00Z")]),
             None
         );
+    }
+
+    #[test]
+    fn a_session_off_the_sidebar_gives_no_mark_and_no_work() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-23T12:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let row = |id: &str, source: &str, off: Value| {
+            json!({"id": id, "source": source, "state": "running", "offSidebar": off,
+                   "updatedAt": "2026-10-23T11:59:00Z"})
+        };
+        let snapshot = json!({
+            "quotas": [], "billing": [], "providers": [], "approvals": [],
+            "sessions": [
+                row("own", "claude", Value::Null),
+                row("run", "claude", json!("script")),
+                row("before", "claude", json!("earlier")),
+                row("exec", "codex", json!("script")),
+            ]
+        });
+        let rows = vendors(&snapshot, "logos", now);
+        assert_eq!(rows.len(), 1, "only a script used Codex");
+        assert_eq!(rows[0].key, "claude");
+        assert_eq!(rows[0].working, 1);
+        assert_eq!(rows[0].sessions.len(), 1);
     }
 
     #[test]

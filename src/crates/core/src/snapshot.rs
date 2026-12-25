@@ -36,7 +36,7 @@ pub(crate) struct Rendered {
 /// The session rows a render built, kept for the next one.
 pub(crate) struct ListedRows {
     /// Each listed session's row with the log it came from.
-    rows: Vec<(PathBuf, Value)>,
+    pub(crate) rows: Vec<(PathBuf, Value)>,
 }
 
 impl crate::AgentHudCore {
@@ -446,11 +446,11 @@ impl crate::AgentHudCore {
             sessions.extend(extras.into_iter().filter(|value| {
                 self.enabled
                     .get(value["source"].as_str().unwrap_or(""))
-                    .copied()
-                    .unwrap_or(true)
+                    .is_none_or(|enabled| *enabled)
             }));
         }
         sessions.extend(self.live_elsewhere());
+        self.mark_off_sidebar(&mut sessions);
         presentation::sort_sessions(&mut sessions);
         sessions
     }

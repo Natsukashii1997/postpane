@@ -286,5 +286,6 @@ pub(super) fn sort_sessions(sessions: &mut [Value]) {
 }
 
 mod hermes;
+mod off_sidebar;
 #[cfg(test)]
 mod tests;

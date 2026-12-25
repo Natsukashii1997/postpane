@@ -73,6 +73,55 @@ const allRunning: Scene = {
   snapshot: snapshot({ sessions: running }),
 };
 
+const notYours: Scene = {
+  key: "not-yours",
+  title:
+    "Claude、Codex 各有一条自己的在跑；另有脚本跑的测试、旧会话段和没有主会话的子代理，都不上侧栏",
+  snapshot: snapshot({
+    sessions: [
+      running[0],
+      running[1],
+      session({
+        place: "claude",
+        id: "c-script",
+        title: "记住暗号：青柠42。只回复：好",
+        state: "running",
+        off: "script",
+      }),
+      session({
+        place: "claude",
+        id: "c-earlier",
+        title: "整理周报模板（改写前）",
+        state: "waiting",
+        asks: "question",
+        off: "earlier",
+      }),
+      session({
+        place: "claude",
+        id: "c-orphan",
+        title: "核对附件清单",
+        state: "waiting",
+        asks: "question",
+        off: "orphan",
+      }),
+      session({
+        place: "codex",
+        id: "x-script",
+        title: "审查这次提交",
+        state: "running",
+        off: "script",
+      }),
+      session({
+        place: "antigravity",
+        id: "a-script",
+        title: "只回复 OK",
+        state: "running",
+        off: "script",
+      }),
+    ],
+  }),
+};
+
 const codexApproval: Scene = {
   key: "codex-approval-long",
   title: "Codex 等审批 45 分钟（超过原来的 30 分钟放弃线）",
@@ -1045,6 +1094,7 @@ const claudeReplyFirst: Scene = {
 
 export const SCENES: readonly Scene[] = [
   allRunning,
+  notYours,
   codexApproval,
   codexStale,
   claudeOldAsk,

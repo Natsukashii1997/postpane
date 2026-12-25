@@ -14,11 +14,12 @@ pub(super) struct Ended<'a> {
 
 /// The sessions' ended turns whose outcome is one of `outcomes`, oldest first.
 /// A subagent (a session with a parent) is not a task of its own: its parent
-/// tells how the work went, so the sidebar shows one line per task session.
+/// tells how the work went, so the sidebar shows one line per task session. A
+/// session the sidebar leaves out (`offSidebar`) tells nothing there.
 pub(super) fn ended<'a>(sessions: &'a [Value], outcomes: &[&str]) -> Vec<Ended<'a>> {
     let mut turns = sessions
         .iter()
-        .filter(|session| session["parentId"].is_null())
+        .filter(|session| session["parentId"].is_null() && session["offSidebar"].is_null())
         .filter_map(|session| {
             let facts = &session["liveFacts"];
             let outcome = facts["outcome"].as_str().filter(|o| outcomes.contains(o))?;

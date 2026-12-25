@@ -7,6 +7,7 @@ mod claude_desktop;
 mod conversation_feed;
 mod hermes;
 mod ingestion;
+mod off_sidebar;
 mod plan_value;
 mod quota_history;
 mod sessions;

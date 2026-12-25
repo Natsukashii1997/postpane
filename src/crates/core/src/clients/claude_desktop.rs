@@ -211,6 +211,9 @@ pub(crate) struct ClaudeDesktop {
     pub(crate) forwarded: HashSet<String>,
     /// The host's way to start a handoff card's session (#617).
     pub(crate) starts: Option<std::sync::Arc<dyn crate::replies::HandoffStarts>>,
+    /// Whether each log that names the desktop app and no tab holds inherited
+    /// that name (`entrypoint::inherited`), as first read (#796).
+    pub(crate) inherited: std::cell::RefCell<HashMap<std::path::PathBuf, bool>>,
 }
 
 impl ClaudeDesktop {

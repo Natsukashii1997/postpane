@@ -985,10 +985,7 @@ pub fn resting_agents(snapshot: &Value, mode: &str, now: i64) -> Vec<String> {
                 add(b["vendor"].as_str().unwrap_or(""));
             }
         } else {
-            let mut recent: Vec<(i64, &str)> = snapshot["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let mut recent: Vec<(i64, &str)> = crate::own_sessions(snapshot)
                 .filter_map(|s| {
                     let source = s["source"].as_str()?;
                     let at = chrono::DateTime::parse_from_rfc3339(s["updatedAt"].as_str()?)

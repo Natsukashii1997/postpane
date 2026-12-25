@@ -18,6 +18,7 @@ use std::{
 };
 
 mod desktop_tabs;
+pub use desktop_tabs::TabSessions;
 
 /// A copy of what Claude Code sent to the model (2.1.299 and later write
 /// `api-request-blob` lines, and `api-request…` lines about them). A copy
@@ -1196,20 +1197,7 @@ pub struct ClaudeDesktopIndex {
 struct DesktopFile {
     stamp: (Option<std::time::SystemTime>, u64),
     /// The tab the file records; None for a file that is not such a record.
-    tab: Option<DesktopTab>,
-}
-
-/// A desktop tab's record: its kind, its own id (`local_…`), the Claude Code
-/// session it holds, whether it is archived, the reasoning effort it runs at
-/// and the account (`<organization>/<account>`) whose folder holds it.
-#[derive(Clone)]
-struct DesktopTab {
-    kind: &'static str,
-    id: String,
-    cli_id: String,
-    archived: bool,
-    effort: Option<String>,
-    scope: String,
+    tab: Option<desktop_tabs::DesktopTab>,
 }
 
 /// What the desktop app shows about a Claude Code session that its log does

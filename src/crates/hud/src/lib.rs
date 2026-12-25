@@ -8,3 +8,16 @@ pub mod bots;
 pub mod presentation;
 pub mod stale;
 pub mod vendors;
+
+/// The sessions the sidebar shows, the person's own: Core says on each other
+/// one why it stays off (`offSidebar`, #796). As src/packages/hud/src/
+/// own-sessions.ts does.
+pub(crate) fn own_sessions(
+    snapshot: &serde_json::Value,
+) -> impl Iterator<Item = &serde_json::Value> {
+    snapshot["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|session| session["offSidebar"].is_null())
+}
