@@ -42,6 +42,9 @@ before(async () => {
     configFile: fileURLToPath(
       new URL("../preview/vite.config.ts", import.meta.url),
     ),
+    // A cache of its own: Vite counts the plugins' names towards what its cache
+    // is good for, and would empty the one motion-runtime's server is reading.
+    cacheDir: "../node_modules/.vite-pendant-shadow",
     server: { port: 0, strictPort: false },
     logLevel: "silent",
     plugins: [
@@ -57,6 +60,11 @@ before(async () => {
   assert.ok(address && typeof address === "object");
   base = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch();
+  // The first page has the whole preview built, half a minute on a slow
+  // machine: not out of a test's own time.
+  const page = await browser.newPage();
+  await page.goto(`${base}/?scene=mixed&pendants`, { timeout: 180_000 });
+  await page.close();
 });
 
 after(async () => {
@@ -89,7 +97,7 @@ async function holding(...names: string[]) {
   );
   /** Waits until the page has asked for them all. */
   const asked = async () => {
-    for (let tries = 0; tries < 200 && held.size < names.length; tries++)
+    for (let tries = 0; tries < 600 && held.size < names.length; tries++)
       await page.waitForTimeout(50);
     assert.deepEqual([...held.keys()].sort(), [...names].sort());
   };
@@ -135,7 +143,6 @@ const casts = (page: Page, app: string) =>
         document.querySelector(`[data-app="${key}"] .hud-app-pendant-ball`)!,
       ).filter === want,
     [app, CAST] as const,
-    { timeout: 10_000 },
   );
 
 /** Still no shadow, a moment after the page has heard of the picture. */
