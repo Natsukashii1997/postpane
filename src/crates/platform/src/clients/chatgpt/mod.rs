@@ -39,7 +39,7 @@ use sending::Unasked;
 use texts::refused;
 pub use turns::{completion, started};
 use watched::{add_watched, tell_watch, watched_entry};
-pub use watched::{load_watched, save_watched, Ended, Watched};
+pub use watched::{load_watched, opened, save_watched, Ended, Watched};
 
 // A Unix socket; Windows has no transport yet.
 #[cfg(unix)]

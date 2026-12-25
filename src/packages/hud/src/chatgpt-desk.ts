@@ -12,6 +12,7 @@ import {
   STALE_REVIEW,
   type RelayGroup,
 } from "./relay-groups.ts";
+import { isStale } from "./stale.ts";
 
 /** The upper slip lists at most this many chats. */
 export const DESK_CHATS = 3;
@@ -19,13 +20,13 @@ export const DESK_CHATS = 3;
  * (#427). */
 export const DESK_REVIEWS = 4;
 
-export interface DeskChat {
-  id: string;
-  title: string;
-  state: "answering" | "replied";
-  /** Milliseconds: the turn's start while answering, else its reply. */
-  at: number;
-}
+/** A chat, its `at` in milliseconds: its turn's start while answering, null
+ * when that is not known; else its reply. An `unheard` one was answering when
+ * last heard of, at `at`, too long ago to say it still is (「待核对」, #796). */
+export type DeskChat = { id: string; title: string } & (
+  | { state: "answering"; at: number | null }
+  | { state: "replied" | "unheard"; at: number }
+);
 
 export interface DeskReview {
   id: string;
@@ -121,9 +122,12 @@ export function chatgptDesk(
   const listed = todays.map((s): DeskChat => ({
     id: s.id,
     title: s.title,
-    state: live.has(s.id) ? "answering" : "replied",
-    at:
-      (live.has(s.id) && Date.parse(s.liveFacts?.turnStartedAt ?? "")) || at(s),
+    ...(live.has(s.id)
+      ? {
+          state: "answering",
+          at: Date.parse(s.liveFacts?.turnStartedAt ?? "") || null,
+        }
+      : { state: isStale(s) ? "unheard" : "replied", at: at(s) }),
   }));
   const chats = listed.slice(0, DESK_CHATS);
   const grouped = groupRelays(handoffs, snapshot.sessions, now);

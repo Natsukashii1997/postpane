@@ -10,6 +10,9 @@
 //! Claude Code that does not register yet (a terminal session before its
 //! first reply) is no sign of an ended one.
 //!
+//! A file also says whether its session is at work (`status`), which its log
+//! may not show for a long while (#796).
+//!
 //! A file's process counts only while the process on its pid started when the
 //! file says (`procStart`): a reused pid is another program. Only the platform
 //! layer can ask the operating system that (`set_host`); until it does, every
@@ -35,6 +38,11 @@ pub fn set_host(os: crate::Os, runs: Runs) {
     let _ = HOST.set((pid_domain(os), runs));
 }
 
+/// Whether a process runs on `pid`, whenever it started.
+pub(crate) fn process_runs(pid: i32) -> bool {
+    HOST.get().is_none_or(|(_, runs)| runs(pid, None))
+}
+
 fn pid_domain(os: crate::Os) -> &'static str {
     match os {
         crate::Os::MacOs => "darwin",
@@ -50,6 +58,7 @@ struct Entry {
     session: Option<String>,
     domain: Option<String>,
     started: Option<i64>,
+    busy: bool,
 }
 
 impl Entry {
@@ -66,6 +75,8 @@ impl Entry {
                 .and_then(|pid| i32::try_from(pid).ok()),
             session: text("sessionId").filter(|id| super::transcript::uuid(id)),
             domain: text("pidDomain"),
+            // Otherwise `idle`, or `waiting` on a dialog in its terminal.
+            busy: value["status"] == "busy",
             // `Mon Nov  9 00:21:08 2026`, in UTC.
             started: value["procStart"].as_str().and_then(|text| {
                 chrono::NaiveDateTime::parse_from_str(text, "%a %b %e %H:%M:%S %Y")
@@ -93,6 +104,8 @@ pub struct ClaudeProcesses {
     files: HashMap<PathBuf, Entry>,
     /// Sessions a running process names now.
     held: HashSet<String>,
+    /// Those it is at work on, by its own word.
+    busy: HashSet<String>,
     /// Sessions whose last process has gone, and when that was first seen.
     gone: HashMap<String, i64>,
     /// This registry's own host, over the platform layer's (tests).
@@ -144,12 +157,16 @@ impl ClaudeProcesses {
             }
         }
         self.files = files;
+        self.busy.clear();
         let (mut held, mut dead) = (HashSet::new(), HashSet::new());
         for entry in self.files.values() {
             let Some(session) = entry.session.clone() else {
                 continue;
             };
             if entry.runs(host) {
+                if entry.busy {
+                    self.busy.insert(session.clone());
+                }
                 held.insert(session);
             } else {
                 dead.insert(session);
@@ -171,6 +188,11 @@ impl ClaudeProcesses {
         // A gone session stays gone until a process holds it again: a request
         // its log left open never lapses on its own (ADR 0001).
         changed
+    }
+
+    /// Whether a running process says it is at work on the session.
+    pub fn busy(&self, session: &str) -> bool {
+        self.busy.contains(session)
     }
 
     /// Whether the session's process has gone since its last event: a file

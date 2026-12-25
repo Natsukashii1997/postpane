@@ -14,7 +14,7 @@ mod process;
 mod proxy;
 mod secrets;
 pub(crate) use app_cookies::{app_cookie, unseal_safe_storage};
-pub(crate) use apps::{activate_app, app_running, ACTIVATES_APPS};
+pub(crate) use apps::{activate_app, app_running, open_url_in_app, ACTIVATES_APPS};
 pub(crate) use process::{codex_cli_on_port, parent_processes, process_runs};
 pub(crate) use proxy::system_proxy;
 pub(crate) use secrets::stored_secret;
@@ -302,7 +302,7 @@ pub(crate) fn open_folder_in_app(bundle_id: &str, folder: &std::path::Path) -> b
     folder.is_absolute()
         && folder.is_dir()
         && super::unix::spawn_script(
-            include_str!("../../../scripts/macos/open-folder-in-app.sh"),
+            include_str!("../../../scripts/macos/open-in-app.sh"),
             &[std::ffi::OsStr::new(bundle_id), folder.as_os_str()],
         )
         .is_ok()

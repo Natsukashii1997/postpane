@@ -213,3 +213,30 @@ test("the panel lists every chat of today, as many as the stub counts", () => {
   );
   assert.equal(quiet.stub.text, `${quiet.day.length} 对话`);
 });
+
+test("a chat not heard of for a while is neither answering nor replied (#796)", () => {
+  const unheard = {
+    ...chat("q", now - 40 * min, "unverified"),
+    liveFacts: { lastEventAt: iso(now - 40 * min), requests: [] },
+  } as unknown as Session;
+  const desk = chatgptDesk(
+    {
+      sessions: [unheard, chat("a", now - 50 * min), chat("b", now, "running")],
+      handoffs: [],
+    },
+    now,
+    true,
+  );
+  assert.deepEqual(
+    desk.chats.map((c) => [c.id, c.state, c.at]),
+    [
+      // Its turn's start is not known: the time it was heard of is not it.
+      ["chatgpt:b", "answering", null],
+      ["chatgpt:q", "unheard", now - 40 * min],
+      ["chatgpt:a", "replied", now - 50 * min],
+    ],
+  );
+  // Counted among today's, and no sign that ChatGPT is answering.
+  const quiet = chatgptDesk({ sessions: [unheard], handoffs: [] }, now, true);
+  assert.deepEqual(quiet.stub, { text: "1 对话", tone: "ink", review: false });
+});

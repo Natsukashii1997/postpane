@@ -10,13 +10,13 @@ export function liveSessionLine(
   language: Language,
 ): string {
   const { approval, session } = entry;
+  if (entry.stale)
+    return say(
+      language,
+      "待核对：很久没有新动静",
+      "Unconfirmed: quiet for a while",
+    );
   if (entry.status === "waiting") {
-    if (entry.stale)
-      return say(
-        language,
-        "待核对：很久没有新动静",
-        "Unconfirmed: quiet for a while",
-      );
     if (!approval) return say(language, "等你回复", "Waiting for you");
     const question = approval.questions?.[0]?.question?.trim();
     if (approval.kind === "question" || question)

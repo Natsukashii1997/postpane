@@ -7,7 +7,7 @@ import { useFormat } from "@agent-hud/ui/format-context";
 import { dateFormat } from "@agent-hud/ui/format";
 import type { ChatGPTDesk } from "../chatgpt-desk";
 import { airmailStripes, relayPaperOf } from "../paper";
-import { reviewWord } from "./desk-words";
+import { chatWord, reviewWord } from "./desk-words";
 import { replyTime } from "./hermes-peek";
 import {
   DESK_CHAT,
@@ -115,7 +115,11 @@ export function DeskLines({
               height: 6 * scale,
               borderRadius: "50%",
               background:
-                chat.state === "answering" ? inks.answering : inks.replied,
+                chat.state === "answering"
+                  ? inks.answering
+                  : chat.state === "replied"
+                    ? inks.replied
+                    : inks.dim,
             }}
           />
           <span
@@ -137,14 +141,8 @@ export function DeskLines({
               whiteSpace: "nowrap",
             }}
           >
-            {time(chat.at)}{" "}
-            {chat.state === "answering"
-              ? zh
-                ? "起"
-                : "on"
-              : zh
-                ? "回"
-                : "reply"}
+            {chat.at !== null && `${time(chat.at)} `}
+            {chatWord(chat, zh)}
           </span>
         </div>
       ))}

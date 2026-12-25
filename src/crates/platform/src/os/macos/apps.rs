@@ -10,6 +10,16 @@ pub(crate) fn app_running(bundle_id: &str) -> bool {
         .is_empty()
 }
 
+/// Opens `url` in the app `bundle_id`, whichever app its links go to; false
+/// without that app.
+pub(crate) fn open_url_in_app(bundle_id: &str, url: &str) -> bool {
+    crate::os::unix::spawn_script(
+        include_str!("../../../scripts/macos/open-in-app.sh"),
+        &[bundle_id.as_ref(), url.as_ref()],
+    )
+    .is_ok()
+}
+
 pub(crate) fn activate_app(bundle_id: &str) -> bool {
     let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
         bundle_id,

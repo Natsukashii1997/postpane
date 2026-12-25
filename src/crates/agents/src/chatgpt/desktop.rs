@@ -1,0 +1,589 @@
+//! The ChatGPT conversations OpenAI's desktop app lists (#796). They run on
+//! OpenAI's servers, so no log of theirs is on this computer. For its own
+//! sidebar the app keeps a catalogue of them, brought up to date while it is
+//! in use, and for each turn it sends a record to take the answer up again
+//! with. Both are read as they stand. Of a record only its conversation and
+//! its end are read: the rest of it is a key to the conversation.
+use super::{conversation_id, session_id};
+use crate::codex::at_work::AtWork;
+use crate::l10n;
+use crate::naming::surfaces::{Category, Surface};
+use crate::sqlite::{rows, DatabaseFailure};
+use crate::transcript::live::ABANDONED_MS;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// The app, which opens a conversation's address on chatgpt.com by itself.
+pub const BUNDLE: &str = "com.openai.codex";
+/// The navigation target of a conversation in the app.
+pub const NAVIGATION_KIND: &str = "chatgpt-app-conversation";
+
+/// How long after its turn was sent a record ends.
+const RECORD_MS: i64 = 4 * 3_600_000;
+/// The catalogue's `chatgpt_async_status` of a conversation at work:
+/// streaming, or in a voice call; 4 is an answer not read yet.
+const WORKING: [i64; 3] = [3, 5, 6];
+/// The `conversation_origin` of the app's Work conversations. The app itself
+/// goes by the status of these alone: an ordinary chat can keep a stale one.
+const WORK: &str = "tpp";
+/// A busy app may hold its database this long before a read gives up.
+const WAIT: Duration = Duration::from_millis(250);
+
+/// The app's files, in Codex's home, which it shares with Codex.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Files {
+    catalogue: PathBuf,
+    state: PathBuf,
+}
+
+/// What tells whether the files changed: each one's time and size, a
+/// database's write-ahead log included.
+pub type Stamp = [Option<(SystemTime, u64)>; 4];
+
+impl Files {
+    /// The files beside the first of Codex's session folders in `roots`.
+    pub fn beside(roots: &[(PathBuf, &'static str)]) -> Option<Self> {
+        let home = roots
+            .iter()
+            .find(|(path, source)| *source == crate::codex::AGENT.id && path.ends_with("sessions"))
+            .and_then(|(path, _)| path.parent())?;
+        Some(Self {
+            catalogue: home.join("sqlite/codex.db"),
+            state: home.join(".codex-global-state.sqlite"),
+        })
+    }
+
+    pub fn stamp(&self) -> Stamp {
+        let logged = |path: &Path| {
+            let mut name = path.as_os_str().to_owned();
+            name.push("-wal");
+            PathBuf::from(name)
+        };
+        [
+            self.catalogue.clone(),
+            logged(&self.catalogue),
+            self.state.clone(),
+            logged(&self.state),
+        ]
+        .map(|path| {
+            let metadata = path.metadata().ok()?;
+            Some((metadata.modified().ok()?, metadata.len()))
+        })
+    }
+
+    /// The Codex threads the app has at work.
+    pub fn at_work(&self) -> AtWork {
+        AtWork::read(&self.catalogue, WAIT)
+    }
+
+    /// The conversations that changed since `since`, or that the app sent a
+    /// turn in since. A Mac without the app has none; any other failure
+    /// means the app keeps them otherwise than this reads them.
+    pub fn read(&self, since: i64, now: i64) -> Result<Vec<Conversation>, DatabaseFailure> {
+        if !self.catalogue.is_file() {
+            return Ok(vec![]);
+        }
+        let mut sent = self.sent(since, now)?;
+        let named = json!(sent.keys().collect::<Vec<_>>()).to_string();
+        let seconds = (since / 1000).to_string();
+        let mut found = Vec::new();
+        for row in rows(&self.catalogue, CATALOGUE, &[&seconds, &named], WAIT)? {
+            let [id, title, project, origin, updated, status, deleted] = row.as_slice() else {
+                continue;
+            };
+            let Some(id) = id.as_str().filter(|id| conversation_id(id)) else {
+                continue;
+            };
+            let text = |value: &Value| {
+                let text = value.as_str().map(str::trim)?;
+                (!text.is_empty()).then(|| text.to_owned())
+            };
+            let sent = sent.remove(id);
+            if deleted == 1 {
+                continue;
+            }
+            found.push(Conversation {
+                id: id.to_owned(),
+                title: text(title),
+                project: text(project),
+                work: origin == WORK,
+                updated: updated.as_f64().map(|at| (at * 1000.0) as i64),
+                working: origin == WORK && status.as_i64().is_some_and(|at| WORKING.contains(&at)),
+                sent,
+            });
+        }
+        found.extend(sent.into_iter().map(|(id, at)| Conversation {
+            id,
+            sent: Some(at),
+            ..Conversation::default()
+        }));
+        Ok(found)
+    }
+
+    /// When the app last sent a turn in each conversation it holds a record
+    /// of. One that would have been sent after `now` ends on other terms
+    /// than those known here, and says nothing.
+    fn sent(&self, since: i64, now: i64) -> Result<HashMap<String, i64>, DatabaseFailure> {
+        let records = match rows(&self.state, RECORDS, &[], WAIT) {
+            Err(DatabaseFailure::Missing) => vec![],
+            records => records?,
+        };
+        let sent = records.iter().filter_map(|record| {
+            let id = record.first()?.as_str().filter(|id| conversation_id(id))?;
+            let at = record.get(1)?.as_i64()? - RECORD_MS;
+            (since..=now + 60_000)
+                .contains(&at)
+                .then(|| (id.to_owned(), at))
+        });
+        Ok(sent.collect())
+    }
+}
+
+/// The catalogue's conversations changed since a time (in seconds), and those
+/// of the ids given.
+const CATALOGUE: &str = "SELECT thread_id, display_title, project_id, conversation_origin, \
+     source_updated_at, chatgpt_async_status, missing_candidate FROM local_thread_catalog \
+     WHERE source_kind = 'chatgpt' AND (source_updated_at >= ?1 \
+     OR thread_id IN (SELECT value FROM json_each(?2)))";
+/// Each record's conversation, the second word of its key, and its end.
+const RECORDS: &str =
+    "SELECT CASE WHEN json_valid(record.key) THEN json_extract(record.key, '$[1]') END, \
+     json_extract(record.value, '$.expiresAtMs') \
+     FROM settings, json_each(settings.value) AS record \
+     WHERE settings.key = 'chatgpt-conversation-resume-tokens-v1'";
+
+/// A conversation as the app last knew it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Conversation {
+    pub id: String,
+    /// None while the app has not catalogued a new conversation yet.
+    pub title: Option<String>,
+    pub project: Option<String>,
+    /// A Work conversation: its status says whether it is at work.
+    pub work: bool,
+    /// When it last changed on the server.
+    pub updated: Option<i64>,
+    /// Whether the server had it at work then.
+    pub working: bool,
+    /// When this app last sent a turn in it.
+    pub sent: Option<i64>,
+}
+
+/// How a conversation's latest turn stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// At work since the time given, when that is known.
+    Working(Option<i64>),
+    /// At work when last heard of, too long ago to say it still is.
+    Unheard,
+    /// Over, with whether that is known to have been an answer to a turn
+    /// sent here: a conversation also changes as it is renamed or moved.
+    Ended { answered: bool },
+}
+
+impl Conversation {
+    /// The time of the newest thing known of it.
+    pub fn heard(&self) -> i64 {
+        self.updated.max(self.sent).unwrap_or(0)
+    }
+
+    pub fn turn(&self, now: i64) -> Turn {
+        // Sent since the server's last word, which is of the turn before.
+        let ahead = self.sent > self.updated;
+        // The turn sent here, while its record would still be kept.
+        let sent = self.sent.filter(|sent| self.heard() - sent < RECORD_MS);
+        if !ahead && !self.working {
+            Turn::Ended {
+                answered: self.work && sent.is_some(),
+            }
+        } else if now - self.heard() >= ABANDONED_MS {
+            Turn::Unheard
+        } else {
+            Turn::Working(sent)
+        }
+    }
+
+    /// When `turn` next changes with nothing new heard.
+    pub fn next_change(&self, now: i64) -> Option<i64> {
+        matches!(self.turn(now), Turn::Working(_)).then(|| self.heard() + ABANDONED_MS)
+    }
+
+    /// Its row in the session list; none for one never catalogued whose
+    /// record has ended, as of a chat the app does not keep. Its turn may
+    /// have an answer, but its words are nowhere here.
+    pub fn row(&self, now: i64) -> Option<Value> {
+        let turn = self.turn(now);
+        if self.updated.is_none() && now - self.heard() >= RECORD_MS {
+            return None;
+        }
+        let id = session_id(&self.id);
+        let heard = iso(self.heard());
+        let mut facts = json!({"turnId": null, "turnStartedAt": null, "outcome": null, "endedAt": null,
+            "limitedUntil": null, "observedAt": heard, "lastEventAt": heard, "activity": null, "requests": []});
+        let state = match turn {
+            Turn::Working(since) => {
+                facts["turnId"] = json!(since.map(|at| format!("sent-{at}")));
+                facts["turnStartedAt"] = json!(since.map(iso));
+                "running"
+            }
+            Turn::Unheard => "unverified",
+            Turn::Ended { answered } => {
+                if answered {
+                    facts["turnId"] = json!(self.sent.map(|at| format!("sent-{at}")));
+                    facts["turnStartedAt"] = json!(self.sent.map(iso));
+                    facts["outcome"] = json!("completed");
+                    facts["endedAt"] = json!(heard);
+                }
+                "idle"
+            }
+        };
+        let title = self.title.clone();
+        let origin = Surface::new(Category::Desktop, super::AGENT.id).tag();
+        Some(json!({
+            "id": id,
+            "source": super::AGENT.id,
+            "title": title.unwrap_or_else(|| l10n::text("新对话", "New chat")),
+            "model": "Unknown",
+            "cwd": null,
+            "updatedAt": heard,
+            "lastMessageAt": heard,
+            "state": state,
+            "tokens": 0,
+            "cost": null,
+            "contextPercent": null,
+            "logPath": null,
+            "parentId": null,
+            "usageStatus": "unavailable",
+            "evidence": "chatgpt-app",
+            "review": false,
+            "origins": {"init": origin, "latest": origin},
+            "navigationTarget": {"kind": NAVIGATION_KIND, "id": self.id},
+            "liveFacts": facts,
+        }))
+    }
+}
+
+fn iso(at: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(at)
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    const MINUTE: i64 = 60_000;
+    const NOW: i64 = 1_798_000_000_000;
+
+    fn app(home: &Path) -> (Connection, Connection) {
+        std::fs::create_dir_all(home.join("sqlite")).unwrap();
+        let catalogue = Connection::open(home.join("sqlite/codex.db")).unwrap();
+        catalogue
+            .execute_batch(
+                "CREATE TABLE local_thread_catalog (host_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                 display_title TEXT NOT NULL, source_updated_at REAL NOT NULL, source_kind TEXT NOT NULL,
+                 missing_candidate INTEGER NOT NULL DEFAULT 0, project_id TEXT, conversation_origin TEXT,
+                 chatgpt_async_status INTEGER, PRIMARY KEY (host_id, thread_id));",
+            )
+            .unwrap();
+        let state = Connection::open(home.join(".codex-global-state.sqlite")).unwrap();
+        state
+            .execute_batch(
+                "CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                 PRIMARY KEY (scope, key)) WITHOUT ROWID;",
+            )
+            .unwrap();
+        (catalogue, state)
+    }
+
+    fn files(home: &Path) -> Files {
+        Files::beside(&[
+            (home.join("session_index.jsonl"), "codex-index"),
+            (home.join("sessions"), "codex"),
+        ])
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list(
+        catalogue: &Connection,
+        id: &str,
+        updated: i64,
+        kind: &str,
+        origin: Option<&str>,
+        project: Option<&str>,
+        status: Option<i64>,
+        missing: i64,
+    ) {
+        catalogue
+            .execute(
+                "INSERT OR REPLACE INTO local_thread_catalog VALUES ('h', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![id, format!("对话 {id}"), updated as f64 / 1000.0, kind, missing, project, origin, status],
+            )
+            .unwrap();
+    }
+
+    fn records(state: &Connection, sent: &[(&str, i64)]) {
+        let value = sent
+            .iter()
+            .map(|(id, at)| {
+                let key = json!([r#"["user-1","account-1"]"#, id]).to_string();
+                let record = json!({"expiresAtMs": at + RECORD_MS, "promptMessageId": "m", "token": "secret", "turnTraceId": "t"});
+                (key, record)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        state
+            .execute(
+                "INSERT OR REPLACE INTO settings VALUES ('owner', 'chatgpt-conversation-resume-tokens-v1', ?1)",
+                [Value::Object(value).to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_catalogue_and_the_records_say_what_each_conversation_last_did() {
+        let home = tempfile::tempdir().unwrap();
+        let (catalogue, state) = app(home.path());
+        let hour = 60 * MINUTE;
+        list(
+            &catalogue,
+            "work",
+            NOW - hour,
+            "chatgpt",
+            Some("tpp"),
+            None,
+            Some(3),
+            0,
+        );
+        list(
+            &catalogue,
+            "read",
+            NOW - hour,
+            "chatgpt",
+            Some("tpp"),
+            Some("g-p-1"),
+            None,
+            0,
+        );
+        list(
+            &catalogue,
+            "unread",
+            NOW - hour,
+            "chatgpt",
+            Some("tpp"),
+            None,
+            Some(4),
+            0,
+        );
+        // An ordinary chat keeps a status nobody clears.
+        list(
+            &catalogue,
+            "stuck",
+            NOW - hour,
+            "chatgpt",
+            None,
+            None,
+            Some(3),
+            0,
+        );
+        list(
+            &catalogue,
+            "old",
+            NOW - 90 * 24 * hour,
+            "chatgpt",
+            None,
+            None,
+            None,
+            0,
+        );
+        // Long untouched, and taken up again a minute ago.
+        list(
+            &catalogue,
+            "again",
+            NOW - 90 * 24 * hour,
+            "chatgpt",
+            None,
+            None,
+            None,
+            0,
+        );
+        list(
+            &catalogue,
+            "deleted",
+            NOW - hour,
+            "chatgpt",
+            None,
+            None,
+            None,
+            1,
+        );
+        list(
+            &catalogue,
+            "thread",
+            NOW - hour,
+            "vscode",
+            None,
+            None,
+            None,
+            0,
+        );
+        records(
+            &state,
+            &[
+                ("work", NOW - 61 * MINUTE),
+                ("again", NOW - MINUTE),
+                ("new", NOW - MINUTE),
+                // Not four hours to its end: the app keeps them otherwise now.
+                ("odd", NOW + hour),
+            ],
+        );
+        let mut read = files(home.path()).read(NOW - 30 * 24 * hour, NOW).unwrap();
+        read.sort_by(|a, b| a.id.cmp(&b.id));
+        let conversation =
+            |id: &str, updated: Option<i64>, working: bool, sent: Option<i64>| Conversation {
+                id: id.into(),
+                title: updated.map(|_| format!("对话 {id}")),
+                project: (id == "read").then(|| "g-p-1".into()),
+                work: ["read", "unread", "work"].contains(&id),
+                updated,
+                working,
+                sent,
+            };
+        let recent = Some(NOW - hour);
+        assert_eq!(
+            read,
+            [
+                conversation(
+                    "again",
+                    Some(NOW - 90 * 24 * hour),
+                    false,
+                    Some(NOW - MINUTE)
+                ),
+                conversation("new", None, false, Some(NOW - MINUTE)),
+                conversation("read", recent, false, None),
+                conversation("stuck", recent, false, None),
+                conversation("unread", recent, false, None),
+                conversation("work", recent, true, Some(NOW - 61 * MINUTE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mac_without_the_app_has_none_and_an_app_that_changed_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(files(home.path()).read(0, NOW), Ok(vec![]));
+        let (catalogue, _state) = app(home.path());
+        assert_eq!(files(home.path()).read(0, NOW), Ok(vec![]));
+        catalogue
+            .execute_batch("DROP TABLE local_thread_catalog;")
+            .unwrap();
+        assert_eq!(
+            files(home.path()).read(0, NOW),
+            Err(DatabaseFailure::Unrecognized)
+        );
+    }
+
+    #[test]
+    fn a_turn_works_until_the_app_hears_it_ended_and_not_forever() {
+        // A real turn's times (2026-12-25): sent 23:52:41, over at 00:27:14,
+        // and heard of by the app at 23:52:44, 00:05:49 and 00:39:49.
+        let sent = NOW;
+        let known = |updated: i64, working: bool| Conversation {
+            id: "c".into(),
+            work: true,
+            updated: Some(updated),
+            working,
+            sent: Some(sent),
+            ..Conversation::default()
+        };
+        let before = known(sent - 19 * MINUTE, false);
+        assert_eq!(before.turn(sent + 13 * MINUTE), Turn::Working(Some(sent)));
+        let begun = known(sent + 3_000, true);
+        assert_eq!(begun.turn(sent + 13 * MINUTE), Turn::Working(Some(sent)));
+        let later = known(sent + 13 * MINUTE, true);
+        assert_eq!(later.turn(sent + 34 * MINUTE), Turn::Working(Some(sent)));
+        assert_eq!(
+            later.next_change(sent + 34 * MINUTE),
+            Some(sent + 43 * MINUTE)
+        );
+        assert_eq!(later.turn(sent + 43 * MINUTE), Turn::Unheard);
+        assert_eq!(later.next_change(sent + 43 * MINUTE), None);
+        let over = known(sent + 34 * MINUTE, false);
+        let ended = |answered| Turn::Ended { answered };
+        assert_eq!(over.turn(sent + 47 * MINUTE), ended(true));
+        assert_eq!(over.heard(), sent + 34 * MINUTE);
+        // Sent from a phone hours after this app's own turn: nobody here
+        // knows since when it works.
+        let elsewhere = known(sent + 5 * 60 * MINUTE, true);
+        assert_eq!(
+            elsewhere.turn(sent + 5 * 60 * MINUTE + 1),
+            Turn::Working(None)
+        );
+        let renamed = known(sent + 5 * 60 * MINUTE, false);
+        assert_eq!(renamed.turn(sent + 6 * 60 * MINUTE), ended(false));
+        // Of an ordinary chat nothing says that an answer is whole.
+        let chat = Conversation {
+            work: false,
+            ..known(sent + 3_000, false)
+        };
+        assert_eq!(chat.turn(sent + MINUTE), ended(false));
+    }
+
+    #[test]
+    fn a_row_says_no_more_than_is_known() {
+        let c = Conversation {
+            id: "6b2dee89-6924".into(),
+            title: Some("整理周报".into()),
+            work: true,
+            updated: Some(NOW + 3_000),
+            working: true,
+            sent: Some(NOW),
+            ..Conversation::default()
+        };
+        let row = c.row(NOW + 5 * MINUTE).unwrap();
+        assert_eq!(row["id"], "chatgpt:6b2dee89-6924");
+        assert_eq!(row["source"], "chatgpt");
+        assert_eq!(row["title"], "整理周报");
+        assert_eq!(row["state"], "running");
+        assert_eq!(
+            row["liveFacts"]["turnStartedAt"],
+            "2026-12-23T04:26:40.000Z"
+        );
+        assert_eq!(row["liveFacts"]["lastEventAt"], "2026-12-23T04:26:43.000Z");
+        assert_eq!(
+            row["navigationTarget"],
+            json!({"kind": "chatgpt-app-conversation", "id": "6b2dee89-6924"})
+        );
+        // Nothing heard for half an hour: neither at work nor answered.
+        let quiet = c.row(NOW + 40 * MINUTE).unwrap();
+        assert_eq!(quiet["state"], "unverified");
+        assert_eq!(quiet["liveFacts"]["outcome"], Value::Null);
+        let over = Conversation {
+            updated: Some(NOW + 34 * MINUTE),
+            working: false,
+            ..c.clone()
+        }
+        .row(NOW + 47 * MINUTE)
+        .unwrap();
+        assert_eq!(over["state"], "idle");
+        assert_eq!(over["liveFacts"]["outcome"], "completed");
+        assert_eq!(over["liveFacts"]["turnId"], row["liveFacts"]["turnId"]);
+        assert_eq!(over["liveFacts"]["endedAt"], "2026-12-23T05:00:40.000Z");
+        let new = Conversation {
+            title: None,
+            updated: None,
+            ..c
+        };
+        let untitled = new.row(NOW).unwrap();
+        assert!(!untitled["title"].as_str().unwrap().is_empty());
+        // A chat the app keeps nowhere is gone with its record.
+        assert!(new.row(NOW + RECORD_MS).is_none());
+    }
+}

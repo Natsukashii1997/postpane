@@ -6,6 +6,7 @@ import { isReview } from "./chatgpt-desk.ts";
 import { groupRelays, splitRelays } from "./relay-groups.ts";
 import { placeId, placeOf } from "./places.ts";
 import { inBacklog } from "./panel/backlog.ts";
+import { sure } from "./stale.ts";
 
 export { isStale } from "./stale.ts";
 
@@ -47,6 +48,7 @@ export function cardRelays(
 export interface Workspace {
   /** Waiting on you, those stale (「待核对」) last; each with its card, if any. */
   waiting: LiveSession[];
+  /** At work, those stale last. */
   running: LiveSession[];
   /** Whose last turn failed or hit a limit: not idle work (ADR-0001 「出错」). */
   failed: Session[];
@@ -84,8 +86,8 @@ export function workspaceOf(
 
 /** What a stub's peek counts on its work line (ADR-0001 C3): waiting on
  * you, as the board and the card count it (#640: not those 「待核对」 nor
- * the backlog); running; and the relays it takes part in, none for a place
- * with no part in relays. */
+ * the backlog); running, not those 「待核对」 either; and the relays it takes
+ * part in, none for a place with no part in relays. */
 export interface PeekWork {
   waiting: number;
   running: number;
@@ -141,12 +143,9 @@ export function peekWork(
   const waiting = place.waiting.filter(
     (entry) => !entry.stale && !inBacklog(entry, now),
   );
+  const running = sure(place.running);
   if (!relay)
-    return {
-      waiting: waiting.length,
-      running: place.running.length,
-      relays: null,
-    };
+    return { waiting: waiting.length, running: running.length, relays: null };
   const handoffs = snapshot.handoffs ?? [];
   const own = (list: readonly LiveSession[]) =>
     list.filter((entry) => !relayRow(entry.session, handoffs)).length;
@@ -154,7 +153,7 @@ export function peekWork(
   return {
     waiting: own(waiting) + split.waiting.length,
     running:
-      own(place.running) +
+      own(running) +
       split.running.filter((entry) => entry.group === "move").length,
     relays: place.relays.length,
   };

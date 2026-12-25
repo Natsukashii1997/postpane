@@ -35,7 +35,7 @@ const CLIENTS: Record<Place, string> = {
   hermes: "",
 };
 
-export type Live = "running" | "waiting" | "idle";
+export type Live = "running" | "waiting" | "idle" | "unverified";
 
 export interface SessionSpec {
   place: Place;

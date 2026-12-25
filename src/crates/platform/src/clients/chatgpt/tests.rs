@@ -91,6 +91,30 @@ fn the_watched_list_is_kept_between_runs() {
     );
 }
 
+// #796: the ChatGPT app lists PostPane's conversations beside the owner's.
+#[test]
+fn what_postpane_opened_goes_by_its_conversations_and_its_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    assert!(opened(&data).is_empty());
+    let mut list = vec![];
+    add_watched(&mut list, "68a1", "", false, 1);
+    save_watched(&data, &list).unwrap();
+    let project = |id: &str| json!(format!("https://chatgpt.com/g/{id}/project"));
+    files::set_config(&data, "project", project("g-p-0123abcd-驿窗审核")).unwrap();
+    files::set_config(&data, "selfCheckProject", project("g-p-4567ef")).unwrap();
+    let ids = ["68a1", "g-p-0123abcd", "g-p-4567ef"].map(str::to_owned);
+    assert_eq!(opened(&data), std::collections::HashSet::from(ids));
+    files::set_config(&data, "project", json!(null)).unwrap();
+    files::set_config(
+        &data,
+        "selfCheckProject",
+        json!("https://evil.example/g/g-p-1/project"),
+    )
+    .unwrap();
+    assert_eq!(opened(&data).len(), 1);
+}
+
 // #542: the conversations every handoff of which ended ride with the list,
 // only when there are any: their tabs in the relay group are closed.
 #[test]

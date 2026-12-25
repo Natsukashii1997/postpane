@@ -2,7 +2,9 @@
 //! grouped by what they cover.
 use super::*;
 
+mod at_work;
 mod chatgpt;
+mod chatgpt_app;
 mod claude_desktop;
 mod codex_asks;
 mod conversation_feed;

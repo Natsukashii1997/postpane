@@ -1,6 +1,19 @@
-// The words a relay's row on ChatGPT's peek prints (#145, #427): moved out
-// of DeskLines.tsx for the 300-line ratchet.
-import type { DeskReview } from "../chatgpt-desk";
+// The words a chat's row and a relay's on ChatGPT's peek print (#145,
+// #427): moved out of DeskLines.tsx for the 300-line ratchet.
+import type { DeskChat, DeskReview } from "../chatgpt-desk";
+
+/** What a chat's time is of: 「起」 its turn, 「回」 its reply. */
+export function chatWord(chat: DeskChat, zh: boolean): string {
+  switch (chat.state) {
+    case "answering":
+      if (chat.at === null) return zh ? "在答" : "live";
+      return zh ? "起" : "on";
+    case "replied":
+      return zh ? "回" : "reply";
+    case "unheard":
+      return zh ? "待核对" : "unconfirmed";
+  }
+}
 
 /** What a review's phase reads as on the slip, and in which ink. */
 export function reviewPhase(

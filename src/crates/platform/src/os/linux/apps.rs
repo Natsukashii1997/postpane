@@ -14,3 +14,8 @@ pub(crate) fn app_running(_bundle_id: &str) -> bool {
 pub(crate) fn activate_app(_bundle_id: &str) -> bool {
     false
 }
+
+/// Not implemented on this host: callers open the link in the browser.
+pub(crate) fn open_url_in_app(_bundle_id: &str, _url: &str) -> bool {
+    false
+}

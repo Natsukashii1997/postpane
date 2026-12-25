@@ -117,6 +117,8 @@ impl Runtime {
         core.set_platform(platform.name());
         core.set_provider_discovery(platform.discover_providers());
         core.set_claude_desktop_bases(platform.claude_desktop_bases());
+        let data = data_dir.clone();
+        core.set_chatgpt_ours(move || chatgpt::opened(&data));
         let legacy_database = platform.legacy_quota_database();
         let gate = CollectionGate::default();
         let accounts = if read_accounts {

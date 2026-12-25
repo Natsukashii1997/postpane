@@ -81,11 +81,10 @@ export function SourceSessions({
       : null;
   const replied = desk
     ? desk.day.flatMap((chat) => {
-        const session =
-          chat.state === "replied" &&
-          !live.some((entry) => entry.session.id === chat.id)
-            ? snapshot.sessions.find((s) => s.id === chat.id)
-            : undefined;
+        if (chat.state !== "replied") return [];
+        const session = live.some((entry) => entry.session.id === chat.id)
+          ? undefined
+          : snapshot.sessions.find((s) => s.id === chat.id);
         return session ? [{ chat, session }] : [];
       })
     : [];

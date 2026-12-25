@@ -5,6 +5,8 @@
 use crate::{Agent, Carries, Channel, Discovery, Location, PerOs, Support};
 use serde_json::{json, Value};
 
+pub mod desktop;
+
 /// The extension's fixed id: its manifest's `key` pins it, wherever the
 /// folder is loaded from.
 pub const EXTENSION_ID: &str = "fjjbgamejbdjdaddinacpbmaeokinbjl";

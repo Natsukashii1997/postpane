@@ -19,6 +19,7 @@ impl AgentHudCore {
             self.statistics.revision,
             self.requests.revision(),
             self.hook_events.clock_fingerprint(now),
+            self.openai_desktop.fingerprint(now),
         );
         if self
             .sessions_checked
@@ -76,6 +77,7 @@ impl AgentHudCore {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.requests.revision().hash(&mut hash);
         self.hook_events.clock_fingerprint(now).hash(&mut hash);
+        self.openai_desktop.fingerprint(now).hash(&mut hash);
         unlisted.hash(&mut hash);
         (logs.len(), listed).hash(&mut hash);
         let fingerprint = hash.finish();
@@ -229,28 +231,13 @@ impl AgentHudCore {
                             .is_some_and(|at| at >= now - days * 86_400_000))
             })
             .collect::<Vec<_>>();
-        let extras = if parent.is_none() && self.hook_events.revision() != 0 {
-            let existing = self.known_sessions();
-            self.hook_events
-                .extra_sessions(
-                    now,
-                    if scope == "all" {
-                        30
-                    } else if scope == "active" {
-                        1
-                    } else {
-                        7
-                    },
-                    &existing,
-                )
-                .into_iter()
-                .filter(|row| {
-                    self.enabled
-                        .get(row["source"].as_str().unwrap_or(""))
-                        .copied()
-                        .unwrap_or(true)
-                })
-                .collect::<Vec<_>>()
+        let extras = if parent.is_none() {
+            let days = match scope {
+                "all" => 30,
+                "active" => 1,
+                _ => 7,
+            };
+            self.unlogged_sessions(now, days)
         } else {
             vec![]
         };
@@ -579,24 +566,11 @@ impl AgentHudCore {
         let logs = self.listed_sessions();
         let selected = logs.iter().copied().find(|log| log.id == id);
         let Some(selected) = selected else {
-            let existing = self.known_sessions();
             let session = self
-                .hook_events
-                .extra_sessions(now, 30, &existing)
+                .unlogged_sessions(now, 30)
                 .into_iter()
-                .find(|session| {
-                    session["id"] == id
-                        && self
-                            .enabled
-                            .get(session["source"].as_str().unwrap_or(""))
-                            .copied()
-                            .unwrap_or(true)
-                })
-                .or_else(|| {
-                    self.live_elsewhere()
-                        .into_iter()
-                        .find(|session| session["id"] == id)
-                })
+                .chain(self.live_elsewhere())
+                .find(|session| session["id"] == id)
                 .ok_or("Session was not found; refresh first")?;
             return Ok(
                 json!({"session":session,"usage":Usage::default().json(),"turns":[],"calls":[],"parent":null,"children":[]}),

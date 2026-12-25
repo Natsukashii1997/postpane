@@ -7,6 +7,7 @@ import { sourceID, sourcesForMark } from "../resting-agents.ts";
 import type { LiveSession } from "./agent-board.ts";
 import { inBacklog } from "./backlog.ts";
 import { PLACES, placeId, placeOf } from "../places.ts";
+import { sure } from "../stale.ts";
 import { placeRelays, relayRow } from "../workspace.ts";
 
 /** Past this many running sessions, a place's fold into one line. */
@@ -36,19 +37,20 @@ export function sessionScope(
   return { sources, has };
 }
 
-/** A place's rows: those waiting on you, 「待核对」 last, then those
- * running; past `RUNNING_FOLD` running ones they fold into one line
- * (`folded`, how many) unless it was opened. Waiting ones never fold. */
+/** A place's rows: those waiting on you, then those running, 「待核对」 last
+ * of each; past `RUNNING_FOLD` running ones they fold into one line
+ * (`folded`, how many) unless it was opened. The others never fold. */
 export function placeRows(rows: readonly LiveSession[], unfolded: boolean) {
   const waiting = rows.filter((entry) => entry.status === "waiting");
-  const running = rows.filter((entry) => entry.status === "running");
+  const listed = rows.filter((entry) => entry.status === "running");
+  const running = sure(listed);
   const folds = running.length > RUNNING_FOLD;
   return {
-    waiting: [
-      ...waiting.filter((entry) => !entry.stale),
-      ...waiting.filter((entry) => entry.stale),
+    waiting: [...sure(waiting), ...waiting.filter((entry) => entry.stale)],
+    running: [
+      ...(folds && !unfolded ? [] : running),
+      ...listed.filter((entry) => entry.stale),
     ],
-    running: folds && !unfolded ? [] : running,
     folded: folds ? running.length : 0,
   };
 }
@@ -160,7 +162,7 @@ export const boardWaitingTotal = (places: readonly PlaceWaiting[]) =>
  * backlog, as the peek and the board count them (#640, PP644-P2-02). The
  * 「待核对」 rows still show, last. */
 export const cardWaiting = (entries: readonly LiveSession[], now: number) =>
-  splitWork(entries, now).waiting.filter((entry) => !entry.stale).length;
+  sure(splitWork(entries, now).waiting).length;
 
 /** On one agent's card (owner, 2026-11-14): 「等待处理」 then 「正在进行」:
  * the waiting rows, 「待核对」 last, those waited on 48 hours apart as the
