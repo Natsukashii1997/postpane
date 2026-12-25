@@ -7,6 +7,7 @@
 //   ?still        report reduced motion, so a capture is never mid-animation (L-29)
 //                 (window.systemStill(on) flips it later, #687)
 //   ?calm         the side bar's own 动画 switch off; window.calm(on) flips it (#687)
+//   ?pendants     hang 随手记 and 磁盘瘦身 under the sidebar (#794)
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "./preview.css";
@@ -242,6 +243,11 @@ function Preview() {
             // The foot's links do nothing here but say so (#378).
             onConfigure={() => console.info("[预览台] 打开设置")}
             onStats={() => console.info("[预览台] 打开统计")}
+            {...(params.has("pendants") && {
+              onFloatNotes: async () => true,
+              diskSlim: { installed: true, panelOpen: false },
+              onDiskSlim: async () => {},
+            })}
           />
         </div>
       </PanelServicesProvider>
