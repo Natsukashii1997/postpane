@@ -338,3 +338,95 @@ fn an_app_that_keeps_its_conversations_otherwise_is_said_so() {
         .unwrap();
     assert_eq!(notice(&at(&mut core, now + 3 * MINUTE)), Value::Null);
 }
+
+/// A turn begun on chatgpt.com in Chrome, as the extension tells of it.
+fn begun_on_the_web(at: i64, review: bool) -> HookEvent {
+    HookEvent {
+        source: "chatgpt".into(),
+        session_id: ID.into(),
+        kind: "session-observation".into(),
+        at_ms: at,
+        data: json!({"state": "running", "turnId": format!("start-{at}"), "startedAtMs": at,
+            "title": "周报方案", "review": review}),
+    }
+}
+
+/// Yesterday at `hour`:`minute` by this computer's clock.
+fn yesterday(hour: u32, minute: u32) -> i64 {
+    let day = chrono::Local::now().date_naive() - chrono::Days::new(1);
+    day.and_hms_opt(hour, minute, 0)
+        .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// What `core` shows of the conversation as of `now`: its state, and whether
+/// its answer is known of.
+fn stands(core: &mut AgentHudCore, now: i64) -> (String, bool) {
+    let row = row(&at(core, now)).expect("listed");
+    let state = row["state"].as_str().unwrap().to_owned();
+    (state, !row["liveFacts"]["outcome"].is_null())
+}
+
+/// The extension sees an answer end only while its page is open: after the
+/// tab is closed no one tells of it, and it is not said to be answered.
+#[test]
+fn a_chat_on_the_web_whose_end_is_never_told_is_to_be_checked_till_its_day_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let mut core = core(home.path());
+    let began = yesterday(10, 0);
+    let midnight = yesterday(23, 59) + MINUTE;
+    at(&mut core, began - 1);
+    // Answered once before that day: the answer is not that of this turn.
+    core.ingest_hook_events(vec![
+        HookEvent {
+            source: "chatgpt".into(),
+            session_id: ID.into(),
+            kind: "completion".into(),
+            at_ms: began - 30 * MINUTE,
+            data: json!({"turnId": "msg-1", "title": "周报方案", "message": "写好了。", "review": false}),
+        },
+        begun_on_the_web(began, false),
+    ]);
+    let said = |state: &str| (state.to_owned(), false);
+    assert_eq!(stands(&mut core, began + 14 * MINUTE), said("running"));
+    let quiet = began + 15 * MINUTE;
+    assert_eq!(core.hook_events.next_change(began + MINUTE), Some(quiet));
+    for now in [quiet, began + 200 * MINUTE, midnight - 1] {
+        assert_eq!(stands(&mut core, now), said("unverified"));
+    }
+    assert_eq!(core.hook_events.next_change(quiet), Some(midnight));
+    let over = at(&mut core, midnight);
+    assert_eq!(row(&over).unwrap()["state"], "idle");
+    assert!(row(&over).unwrap()["liveFacts"]["outcome"].is_null());
+    assert!(replies(&over).is_empty());
+}
+
+#[test]
+fn a_chat_begun_on_the_web_just_before_midnight_is_not_dropped_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let mut core = core(home.path());
+    let began = yesterday(23, 50);
+    at(&mut core, began - 1);
+    core.ingest_hook_events(vec![begun_on_the_web(began, false)]);
+    for (minutes, state) in [
+        (14, "running"),
+        (15, "unverified"),
+        (44, "unverified"),
+        (45, "idle"),
+    ] {
+        assert_eq!(stands(&mut core, began + minutes * MINUTE).0, state);
+    }
+}
+
+/// The relay that opened it tells how it goes.
+#[test]
+fn a_review_whose_end_is_never_told_is_over_after_a_quarter_of_an_hour() {
+    let home = tempfile::tempdir().unwrap();
+    let mut core = core(home.path());
+    let began = yesterday(10, 0);
+    at(&mut core, began - 1);
+    core.ingest_hook_events(vec![begun_on_the_web(began, true)]);
+    assert_eq!(stands(&mut core, began + 14 * MINUTE).0, "running");
+    assert_eq!(stands(&mut core, began + 15 * MINUTE).0, "idle");
+}

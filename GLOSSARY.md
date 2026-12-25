@@ -73,7 +73,7 @@
 | 工作场所 | place、workspace；`hud/workspace.ts` 的 `workspaceOf` |
 | 能力表 | `hud/places.ts` 的 `placeOf`、`Place` |
 | 等你 | waiting、request、approval；后端 `crates/core/src/requests.rs` |
-| 待核对 | stale；`hud/stale.ts` 的 `isStale`；会话状态是 `unverified` 的（ChatGPT 应用里的对话）也算 |
+| 待核对 | stale；`hud/stale.ts` 的 `isStale`；会话状态是 `unverified` 的（ChatGPT 的对话）也算 |
 | 自己的会话 | 会话行不带 `offSidebar`；后端 `crates/core/src/presentation/off_sidebar.rs` 判一次，两套侧栏只读标记（`hud/own-sessions.ts`、`crates/hud/src/lib.rs`） |
 | 在跑 | running、working、busy；`hud/stale.ts` 的 `isBusy` |
 | 接力 | 协议和后端叫 `Handoff`（`src/packages/protocol/src/handoffs.ts`、`crates/host/src/handoff.rs`；记录与状态在 `crates/host/src/handoff/book.rs`，7a 批 2 从 platform 搬来；其余按概念放在 `handoff/` 下的 `gate/`、`back/`、`answers/`、`sending/`、`notice/`，见 `handoff/README.md`）；hud 的文件名和 MCP 工具名叫 relay（`relay_to_chatgpt`） |

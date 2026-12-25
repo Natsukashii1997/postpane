@@ -7,13 +7,16 @@ use agent_hud_agents::{HookEvent, COMPLETION_SOURCES};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+
+mod under_way;
+
 const DAY: i64 = 86_400_000;
 const COMPACTION: i64 = 300_000;
 const FUTURE: i64 = 60_000;
 const PI_HEARTBEAT: i64 = 120_000;
 /// ChatGPT reports a turn's start once, not a heartbeat: a reply still
 /// streaming after this long (a tab closed mid-answer) is no longer shown
-/// answering.
+/// answering (`under_way`).
 const CHATGPT_TURN: i64 = 15 * 60_000;
 /// How long a running observation lasts with no renewal.
 fn heartbeat(source: &str) -> i64 {
@@ -59,11 +62,8 @@ fn observation_state(event: &HookEvent, now: i64) -> Option<&'static str> {
     // Only Pi reports in-flight observer snapshots; its extension renews them
     // every 15 seconds. OpenCode observations already carry terminal states.
     match event.data["state"].as_str()? {
-        "running" | "waiting" if now.saturating_sub(event.at_ms) >= heartbeat(&event.source) => {
-            Some("idle")
-        }
-        "running" => Some("running"),
-        "waiting" => Some("waiting"),
+        "running" => Some(under_way::as_of("running", event, now)),
+        "waiting" => Some(under_way::as_of("waiting", event, now)),
         "completed" | "ended" => Some("idle"),
         _ => None,
     }
@@ -328,7 +328,7 @@ impl HookEvidence {
         for evidence in self.sessions.values().flat_map(HashMap::values) {
             if let Some(event) = &evidence.observation {
                 if matches!(event.data["state"].as_str(), Some("running" | "waiting")) {
-                    times.push(event.at_ms.saturating_add(heartbeat(&event.source)));
+                    times.extend(under_way::due(event));
                 }
             }
             for (event, retention) in [
