@@ -6,6 +6,7 @@ import { cardColumn } from "../card-column";
 import { launchFor } from "../places";
 import { usePaper } from "../paper";
 import { SectionTitle, cardInks } from "../permissions/ListCard";
+import { sure } from "../stale";
 import { runningForMark } from "./running-rows";
 import {
   removedKey,
@@ -37,7 +38,7 @@ export function CardRunning({
   return (
     <div className="hud-card-running" style={cardColumn(0)}>
       <SectionTitle inks={inks}>
-        {language === "zh" ? "正在进行" : "In progress"} · {live.length}
+        {language === "zh" ? "正在进行" : "In progress"} · {sure(live).length}
       </SectionTitle>
       {live.map((entry, index) => (
         <LiveRow

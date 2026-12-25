@@ -846,6 +846,7 @@
 - 正确做法：共用中间产物时，`.cargo/config.toml` 配 `rustc-workspace-wrapper` 写相对路径（`scripts/rustc-per-worktree.sh`，原样转交给 rustc）：每个工作目录解析成不同的绝对路径，cargo 把它算进本仓库 crate 的哈希，本仓库的 crate 各一份，第三方依赖仍共用。`pnpm run lint` 用 `CARGO_BUILD_BUILD_DIR=target` 让 clippy 用本工作目录的 `target/`。清理只删本工作目录的 `target/`（`rm -rf target`）或 `git worktree remove`，不跑 `cargo clean`。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-12-691-shared-build-dir/`：`toy-none.log`（不加包装脚本，B 输出 `bin v=1`）、`toy-wrapper.log`（加了输出 `bin v=2`，共用目录里 `libw` 两份）、`red.txt`（新测试去掉包装脚本时 `actual: 'A'` / `expected: 'B'`）、`green.txt`（`ℹ pass 4`）、`experiment.log`（真仓库两份克隆）。
 - 升级：〔机检〕已升级（2026-12-12，#691）：`tests/shared-build-dir.test.mjs` 进 CI 必经检查（`node --test tests/*.test.mjs`），查包装脚本在、clippy 用自己的目录、CI 放回 `target/`，并用两份小工作区实编一次。`scripts/setup-worktree.sh` 不再接受共用构建目录、环境里有 `CARGO_TARGET_DIR` 就拒绝（`tests/setup-worktree.test.mjs`）；`pnpm test` 遇到 `RUSTC_WORKSPACE_WRAPPER` 或 `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` 就拒绝（`tests/test-all.test.mjs`）。`cargo clean` 那半条是〔文字〕：写进 AGENTS.md「规则」和驿窗一轮 SKILL.md 第 5 步（E-26，常浩 2026-12-12 批）。
+- 补（2026-12-26，#796）：人在 A 工作目录里用 `cargo test --manifest-path <B>/Cargo.toml` 编 B，cargo 读的仍是当前目录 A 的 `.cargo/config.toml`，包装脚本解析成 A 的路径，B 的产物就记在 A 名下。随后 A 自己编译拿到 B 的旧代码：这次两边差得多，报 `unresolved import` 才看出来；差得少时不报错，测的就是别人的代码。编哪个目录就在哪个目录里跑（脚本里给 `cwd`）；已经串了，把本目录 `src/crates` 下的 `.rs` 全部 `touch` 一遍再编。〔文字〕
 
 ## L-105 侧栏「动画」开关只改了一个 CSS 属性，用脚本逐帧驱动的小人收不到，照旧每秒 24 帧地动；motion 的 useReducedMotion 只在挂载时读一次系统设置（2026-12-12）
 
@@ -1001,3 +1002,35 @@
 - 正确做法：测试里自己起 vite，配置和别的测试只要有一点不同，就给它自己的 `cacheDir`。新加会起服务或开真浏览器的测试，除了全量，再按 CI 的核数反复跑：`node --test --test-concurrency=2 "src/packages/*/test/*.test.ts"` 十次以上，另外先清掉 `node_modules/.vite*` 再跑几次；本机一次全绿不能说明它不会碰别的测试。第一次开页面要现编整个预览台，慢机器上要半分钟，放在 `before` 里做，不占单条测试的时限。
 - 证据：同上目录的 `审查第1轮/logs/`（`conc-2-*`、`conc-3-*`）、`7-共用vite缓存-直接复现.txt`（在对方启动的头 0.2 秒里开页面，共用缓存 12 轮有 5 轮画不出来，各用各的 0 轮）、`返修后-前端整套.txt`。
 - 升级：〔提醒〕未升级：没有自动拦截共用缓存目录的写法。
+
+## L-123 听别家应用的私有通道，对方一次更新就没了，这边一直悄悄重连（2026-12-26）
+
+- 现象：Codex 边干边问的提问，侧栏一张卡都没有。2026-12-26 01:28:20 Codex 问了一句，19 秒后驿窗的快照里 96 张卡全是 Claude 的，没有 Codex；01:30:43 在 Codex 里答完。
+- 根因：提问和审批原来听的是 Codex 桌面应用的本机通道（`~/.codex/ipc/ipc.sock`）。应用后来的版本不再提供它：套接字是 11-27 留下的空文件，26.1218.51550 的代码里也搜不到原来的方法名。驿窗连不上就隔一会儿再连，日志、设置页和侧栏都没有一个字，看起来像「没有人在等你」。
+- 正确做法：① 听别家没有公开承诺的通道，连不上要在日志里说一次，连上过再断会再说（`stream/reach.rs`）；② 同一件事优先从对方自己落盘的记录里认（会话日志、应用库），通道只当锦上添花；③ 查「看不到」时，先用对方当前版本现做一次，再看这边收没收到，不拿「以前接过」当证据。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-25-session-truth/before-codex-asks/`（抓到的那次快照和前后时间）。
+- 升级：〔提醒〕未升级：连不上会写日志，但没有自动检查对方版本更新后通道还在不在。
+
+## L-124 拿「日志 30 分钟没动静」当「这一轮停了」，长命令和等模型的那几条会从侧栏消失（2026-12-26）
+
+- 现象：Codex 明明还在跑，侧栏上没有它。近 10 天的日志里找到 2 次，分别消失约 28 分钟和 157 分钟，后来日志又接着写。
+- 根因：判断「在跑」只看会话日志。日志最后一行过了 30 分钟就按「被丢下的一轮」算成空闲，但等一条长命令、等模型回话时，客户端本来就什么都不写。
+- 正确做法：先问客户端自己：Codex 看应用库里的在跑名单（`active_chat_turns`），并确认应用进程还在；Claude Code 看进程登记的 `status: busy`。客户端说在跑的不按静默算；日志写明结束的以日志为准。客户端没有这种记录、又超过 30 分钟没听到消息的（ChatGPT 应用里的对话），标「待核对」，不当空闲，也不计进「在跑」。
+- 证据：同上目录 `red/`（改前失败的测试）、`runs/`。
+- 升级：〔机检〕已升级（2026-12-26，#796）：`core/src/tests/at_work.rs`、`agents/src/codex/at_work.rs`、`hud/test/stale.test.ts` 守着，随 `check` 必跑。
+
+## L-125 桌面会话里跑的 `claude -p`，日志写的也是 `claude-desktop`，按入口名分不出是谁开的（2026-12-26）
+
+- 现象：侧栏「等待处理」「积压事项」里几乎全是评测脚本起的会话，看着和自己开的标签页一样。
+- 根因：`claude -p` 会继承外层会话的 `CLAUDE_CODE_ENTRYPOINT`，日志每一行都写 `claude-desktop`。
+- 正确做法：桌面应用自己的登记（标签页、后台任务）优先，登记里有的一律算自己的；没登记的再看日志第一条带入口的行有没有 `entrypointInherited: true`（最晚从 2.1.334 起有，标签页自己的日志没有）。旧版（本机见到的是 2.1.318、2.1.319）不写这个标记，认不出，照旧显示。Codex 的插件派的任务看 `originator` 是不是 `Claude Code`。
+- 证据：同上目录 `before/`；本机近期没登记的桌面入口日志 497 份，493 份带标记，另 4 份是旧版写的。
+- 升级：〔机检〕已升级（2026-12-26，#796）：`core/src/tests/off_sidebar.rs`、`agents/src/claude/entrypoint.rs` 守着，随 `check` 必跑。
+
+## L-126 卡片靠只在内存里的那句话出，应用一重启就少一批「等你」，点过「知道了」的又冒回来（2026-12-26）
+
+- 现象：同一时刻，没重启过的应用列着 17 条回复末尾「等你」的会话，刚启动的核心一条都没有；反过来，点过「知道了」的下一步框重启后又出现。两天内停下来等人拍板的会话里，有 4 条在上一次重启时已经从侧栏消失，没有人发现。
+- 根因：进度库按约定不存会话说的话，回复末尾的「当前状态 / 下一步」（#562）取自只在内存里的 `Turn.message`；「收走了哪些」也只在内存里。原来的测试都在同一个进程里看结果，没有一条带重启。
+- 正确做法：凡是会一直停在侧栏等人的东西，测试里都要重建一次核心再看一遍；原话不进库，就从日志重新读回来（`claude/last_words.rs`），「收走了」这种状态要落盘（`put_away_asks`）。装机前拿真实进度库的副本跑一遍新核心，和正在用的那份逐条比，差几条就查几条。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-25-session-truth/live/重启后等你行-对账.txt`，改前失败的测试在同目录上一层 `red/13-*.txt`。
+- 升级：〔机检〕已升级（2026-12-26，#796）：`core/src/tests/claude_desktop.rs` 末尾两条带重启的测试守着，随 `check` 必跑。

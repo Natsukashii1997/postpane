@@ -103,6 +103,9 @@ pub struct Activity {
     /// withdrawn (#245). Kind "handoff", its title as the question.
     #[serde(default)]
     pub handoff: Option<DesktopAsk>,
+    /// What a Codex turn asked and works on past (`codex::asks`).
+    #[serde(default)]
+    pub asks: Vec<crate::codex::asks::Ask>,
     pub latest: Option<Work>,
 }
 
@@ -113,6 +116,7 @@ impl Activity {
     }
     pub fn end(&mut self) {
         self.calls.clear();
+        self.asks.clear();
         self.latest = None;
     }
     pub fn open(&mut self, call: Call) {
@@ -176,8 +180,8 @@ pub struct Turn {
     pub limited_until: Option<i64>,
     /// What the agent said, kept only while the app runs: checkpoints store
     /// no conversation text, so after a relaunch a session's last reply is
-    /// blank until its next message (agent-hud-native-open TranscriptAccumulator,
-    /// CodexTranscripts).
+    /// blank until its next message or until it is read again from the log
+    /// (`claude::last_words`).
     #[serde(skip)]
     pub message: Option<String>,
 }
@@ -215,6 +219,10 @@ pub struct LiveLog {
     /// Background commands still out, by task id, with their launch (#353).
     #[serde(default)]
     pub background: std::collections::BTreeMap<String, i64>,
+    /// Whether the client itself says the session is at work, as the core
+    /// last heard: its turn then goes on however long the log is quiet (#796).
+    #[serde(skip)]
+    pub at_work: bool,
 }
 
 impl LiveLog {
@@ -499,7 +507,7 @@ impl LiveLog {
 
     pub fn session_state(&self, now: i64, source: &str, subagents_at: Option<i64>) -> &'static str {
         let subagents_at = self.with_background(now, subagents_at);
-        let Some(last) = self.last_event().filter(|_| !self.is_internal) else {
+        if self.is_internal || self.last_event().is_none() {
             // Claude and Codex record every turn, so a session of theirs with no event is unknown.
             // Sources read from a database (Antigravity) or whose session never prompted (DeepSeek)
             // carry no lifecycle: nothing says work is in flight, so they are idle, not out of date,
@@ -509,32 +517,30 @@ impl LiveLog {
             } else {
                 "idle"
             };
-        };
+        }
         // A request the log still holds open waits however long it stands
         // (ADR 0001 「等你」); `facts` marks one gone quiet as stale.
         if self.requests().next().is_some() {
             return "waiting";
         }
-        let turn = self.turns.back();
         let fresh_child = subagents_at.is_some_and(|at| now - at < ABANDONED_MS);
-        let in_flight = match turn {
-            Some(turn) if !turn.running => fresh_child,
-            Some(turn) => {
-                now - last
-                    < if source == "claude" && turn.started.is_none() {
-                        QUIET_MS
-                    } else {
-                        ABANDONED_MS
-                    }
-                    || fresh_child
-            }
-            None => now - last < QUIET_MS || fresh_child,
-        };
-        if in_flight {
+        if fresh_child || self.goes_on(now, source) {
             "running"
         } else {
             "idle"
         }
+    }
+
+    /// Until when the latest turn goes on with nothing more written: none
+    /// once it is over, `i64::MAX` while its client has it at work.
+    pub(super) fn goes_until(&self, source: &str) -> Option<i64> {
+        let patience = match self.turns.back() {
+            Some(turn) if !turn.running => return None,
+            _ if self.at_work => return Some(i64::MAX),
+            Some(turn) if source != "claude" || turn.started.is_some() => ABANDONED_MS,
+            _ => QUIET_MS,
+        };
+        Some(self.last_event()? + patience)
     }
 
     /// The first time after `now` at which `session_state`, or the requests
@@ -547,29 +553,16 @@ impl LiveLog {
             .map(|call| self.quiet_since(call) + ABANDONED_MS)
             .chain(subagents_at.map(|at| at + ABANDONED_MS))
             .collect::<Vec<_>>();
-        if let Some(last) = self.last_event().filter(|_| !self.is_internal) {
-            match self.turns.back() {
-                Some(turn) if !turn.running => {}
-                Some(turn) if !(source == "claude" && turn.started.is_none()) => {
-                    times.push(last + ABANDONED_MS)
-                }
-                _ => times.push(last + QUIET_MS),
-            }
+        if !self.is_internal && !self.at_work {
+            times.extend(self.goes_until(source));
         }
         times.into_iter().filter(|at| *at > now).min()
     }
 
     /// The requests the log holds open, however long they have stood.
     fn requests(&self) -> impl Iterator<Item = &Call> {
-        self.activity
-            .iter()
-            .flat_map(|activity| {
-                activity
-                    .calls
-                    .iter()
-                    .chain(activity.standing_question.iter())
-            })
-            .filter(|call| call.request.is_some())
+        let open = self.activity.iter().flat_map(Activity::open_calls);
+        open.filter(|call| call.request.is_some())
     }
 
     /// Since when the log has said nothing, `call` asked or later.

@@ -1,10 +1,11 @@
 //! The watched list (docs/chatgpt-channel.md): the conversations PostPane
 //! opened, which the extension may send to. Kept in
 //! `<data>/chatgpt/watched.json` and told to the extension whole.
-use super::{agent, folder, post_locked, shadow, write_private, State};
+use super::{agent, files::config, folder, post_locked, shadow, write_private, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -50,6 +51,23 @@ pub fn save_watched(data: &Path, list: &[Watched]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(list).map_err(|_| "Watched list unavailable")?;
     write_private(data, "watched", &bytes, &watched_path(data))
         .map_err(|_| "The watched list could not be saved".into())
+}
+/// By id, the conversations PostPane opened and the projects it opens them
+/// in. The ChatGPT app lists these beside the owner's own (#796).
+pub fn opened(data: &Path) -> HashSet<String> {
+    let config = config(data);
+    let projects = ["project", "selfCheckProject"]
+        .into_iter()
+        .filter_map(|key| project_id(config[key].as_str()?));
+    let conversations = load_watched(data).into_iter().map(|entry| entry.id);
+    conversations.chain(projects).collect()
+}
+/// The id in a project's address, where its name can follow:
+/// `https://chatgpt.com/g/g-p-<id>-<name>/project`.
+fn project_id(address: &str) -> Option<String> {
+    let rest = address.strip_prefix("https://chatgpt.com/g/g-p-")?;
+    let id = rest.split(['-', '/']).next().filter(|id| !id.is_empty())?;
+    Some(format!("g-p-{id}"))
 }
 /// The watched list, as the extension is told it; with the shadow switch
 /// (#488) when it is on.

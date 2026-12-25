@@ -43,6 +43,103 @@ scope boundaries, independently of the snapshot clock. Hidden Sessions windows
 stop querying and retain their last display. Partially loaded list summaries
 are labelled as covering loaded sessions.
 
+## Sessions off the sidebar (#796)
+
+A row's `offSidebar` says why the sidebar leaves it out; both sidebars, the
+receipts and the Bots go by that mark alone, and quota reading, relays,
+messages, the Sessions page and MCP still list every session. Core sets it in
+one place (`src/crates/core/src/presentation/off_sidebar.rs`):
+
+- `script`: a script or another session started it. Its log names an SDK
+  client (`claude -p`, `codex exec`), or Claude Code's Codex plugin, or a
+  desktop entrypoint it inherited (`entrypointInherited: true`, which Claude
+  Code writes since 2.1.334 at the latest);
+- `earlier`: a desktop tab went on from it in another session, and no process
+  holds it now, as one that took it up again in a terminal would;
+- `orphan`: a sub-agent whose session is not listed, or is off the sidebar.
+
+A session a desktop tab holds, or that runs as a background job, is the
+person's whatever its log says.
+
+## Turns gone quiet (#796)
+
+A turn whose log says nothing for 30 minutes counts as abandoned, unless its
+client itself has it at work: Claude Code's register says `busy` for a process
+that still runs, or OpenAI's desktop app lists the Codex thread in
+`active_chat_turns` (`~/.codex/sqlite/codex.db`) and still runs, by the
+`SingletonLock` of its profile. An end the log records stands whatever the
+client says. When the app's list cannot be read, what was read before stands
+for a minute, and PostPane's log says so.
+
+## Claude's cards after a relaunch (#796)
+
+A checkpoint keeps nothing a session said, so the words of what waits on the
+person are read again from the logs: a next-step box or a handoff card from
+the line that asked it, and a reply whose closing lines ask for something
+(「**当前状态**：〔等你决定〕」, #562) from the end of its log. The reply is
+looked for in the person's own sessions whose last turn ended within seven
+days; older ones, hundreds of them, would bury the backlog. Seven days bounds
+this one look only: a log read whole again, as after its file was touched, has
+its words back however old, and a card already shown stands on. A card answered
+or put away stays away: `ingestion_meta` keeps its key, a hash, under
+`put_away_asks`.
+
+## Questions a Codex thread asks while it works on (#796)
+
+`request_user_input_async` returns at once, so its question is read from the
+thread's log: it stands until a reply names it or its turn ends, as a request
+card that is answered in Codex. The app takes no answer from outside. A turn
+gone quiet as above, as one the app left behind when it quit, takes no answer
+either: the card goes, and the session's row is 「待核对」.
+
+## The ChatGPT app's conversations (#796)
+
+They run on OpenAI's servers and leave no log here. The app
+(`com.openai.codex`, which holds Codex and ChatGPT alike) keeps two files that
+are read as they stand, at a look (3 s) after either changed
+(`src/crates/agents/src/chatgpt/desktop.rs`):
+
+- `~/.codex/sqlite/codex.db`, `local_thread_catalog`: each conversation's
+  title, project and time, and for its Work conversations whether the server
+  has them at work;
+- `~/.codex/.codex-global-state.sqlite`, the key
+  `chatgpt-conversation-resume-tokens-v1`: for each turn the app sent, the
+  conversation and the record's end, four hours after it was sent. The
+  record's `token` is a key to the conversation and is never read.
+
+A turn sent here shows as running within seconds. What follows depends on the
+conversation:
+
+- A Work conversation (`conversation_origin` is `tpp`) is at work, or
+  answered, by its status. Its end shows once the app has brought the
+  catalogue up to date, which it does while it is in use, so it can come
+  a quarter of an hour late and more. At work with nothing heard for 30
+  minutes, it is `unverified` (「待核对」).
+- Of an ordinary chat the app never tells the end: its status can stay at
+  work for weeks, and its time moves seconds after a turn is sent. So it is
+  `unverified` from then on, and 30 minutes after it last changed it is idle
+  with no `outcome`. It is never said to be answered, unless the Chrome
+  extension saw the answer.
+
+A conversation counts as answered (「已回」) by `liveFacts.outcome` alone. An
+answer to a turn sent from this Mac in a Work conversation gives a receipt
+too; none has the answer's words. A Work conversation that changes for another
+reason, as when it is renamed, stands among the day's answers as well: the
+catalogue does not tell the two apart. Nor does it tell whether an answer has
+been read: a status can go from at work to none at all with no one looking.
+
+A chat on chatgpt.com is told of by the Chrome extension: each turn's start,
+and its end only while its page is open. With no end told, it runs for 15
+minutes and is `unverified` for the rest of its day (half an hour at the
+least), then idle with no `outcome`. A review is its relay's to follow, and is
+idle after the 15 minutes.
+
+One the app takes out of its catalogue (archived, deleted) leaves the list at
+once, though the record of its last turn stays; one never catalogued (a
+temporary chat) leaves it after 30 minutes. PostPane's own reviews and
+self-checks are left out by conversation and project. When the files cannot be
+read for a minute, ChatGPT's card says that conversations may be missing.
+
 ## Claude Code processes that have gone (#251)
 
 Claude Code registers each live process in `sessions/<pid>.json` under its

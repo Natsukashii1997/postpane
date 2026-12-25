@@ -7,6 +7,7 @@ import { SourceHoverPanel } from "@agent-hud/hud/HoverPanel";
 import { HUDScene, HUDLogo } from "@agent-hud/hud/HUDScene";
 import { HUDGroundProvider } from "@agent-hud/hud/ground";
 import { stripMetrics } from "@agent-hud/hud/geometry";
+import { sidebarSnapshot } from "@agent-hud/hud/own-sessions";
 import {
   vendorKey,
   configuredVendors,
@@ -65,8 +66,8 @@ export function pictureSnapshot(
       ...a,
       label: a.label ? mask(a.label) : null,
     })),
-    sessions: snapshot.sessions
-      .filter(
+    sessions: sidebarSnapshot(snapshot)
+      .sessions.filter(
         (s) => !projects?.length || projects.includes(s.cwd ?? "unassigned"),
       )
       .map((s, i) => ({

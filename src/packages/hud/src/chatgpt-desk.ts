@@ -12,6 +12,7 @@ import {
   STALE_REVIEW,
   type RelayGroup,
 } from "./relay-groups.ts";
+import { isStale } from "./stale.ts";
 
 /** The upper slip lists at most this many chats. */
 export const DESK_CHATS = 3;
@@ -19,13 +20,13 @@ export const DESK_CHATS = 3;
  * (#427). */
 export const DESK_REVIEWS = 4;
 
-export interface DeskChat {
-  id: string;
-  title: string;
-  state: "answering" | "replied";
-  /** Milliseconds: the turn's start while answering, else its reply. */
-  at: number;
-}
+/** A chat, its `at` in milliseconds: its turn's start while answering, null
+ * when that is not known; else its reply. Of an `unheard` one, last heard of
+ * at `at`, no one can say whether it still answers (「待核对」, #796). */
+export type DeskChat = { id: string; title: string } & (
+  | { state: "answering"; at: number | null }
+  | { state: "replied" | "unheard"; at: number }
+);
 
 export interface DeskReview {
   id: string;
@@ -49,7 +50,7 @@ export interface ChatGPTDesk {
   day: DeskChat[];
   /** Today's chats past the ones listed. */
   more: number;
-  /** How many chats had a turn today. */
+  /** How many chats had a turn today, as far as is known. */
   today: number;
   /** The relays the lower slip lists: the first `DESK_REVIEWS` of the
    * open ones, in their groups (#427). */
@@ -113,7 +114,14 @@ export function chatgptDesk(
     (s) => s.source === "chatgpt" && !isReview(s, handoffs),
   );
   const todays = own
-    .filter((s) => live.has(s.id) || day(at(s)) === today)
+    // One whose facts name no outcome is not known to have an answer: it was
+    // renamed, or its client does not tell (#796).
+    .filter(
+      (s) =>
+        live.has(s.id) ||
+        isStale(s) ||
+        (day(at(s)) === today && s.liveFacts?.outcome !== null),
+    )
     .sort(
       (a, b) =>
         Number(live.has(b.id)) - Number(live.has(a.id)) || at(b) - at(a),
@@ -121,9 +129,12 @@ export function chatgptDesk(
   const listed = todays.map((s): DeskChat => ({
     id: s.id,
     title: s.title,
-    state: live.has(s.id) ? "answering" : "replied",
-    at:
-      (live.has(s.id) && Date.parse(s.liveFacts?.turnStartedAt ?? "")) || at(s),
+    ...(live.has(s.id)
+      ? {
+          state: "answering",
+          at: Date.parse(s.liveFacts?.turnStartedAt ?? "") || null,
+        }
+      : { state: isStale(s) ? "unheard" : "replied", at: at(s) }),
   }));
   const chats = listed.slice(0, DESK_CHATS);
   const grouped = groupRelays(handoffs, snapshot.sessions, now);

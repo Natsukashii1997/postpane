@@ -1107,3 +1107,69 @@ fn the_backlogs_stop_sends_its_words_into_a_session_with_no_question_left() {
         .request("tell_session", json!({"id": "s-old", "words": " "}))
         .is_err());
 }
+
+/// The checkpoints keep no words a session said: its cards are read again
+/// from its log after a relaunch (#796).
+#[test]
+fn a_reply_that_waits_on_the_owner_has_its_card_again_after_a_relaunch() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let root = home.join(".claude/projects/test");
+    fs::create_dir_all(&root).unwrap();
+    closing_with(
+        &root,
+        "11111111-2222-3333-4444-555555555555",
+        "等你决定",
+        false,
+    );
+    closing_with(
+        &root,
+        "22222222-2222-3333-4444-555555555555",
+        "已结束",
+        false,
+    );
+    let before = desktop_cards(&mut fixture(home));
+    assert_eq!(before.len(), 1);
+    assert_eq!(desktop_cards(&mut fixture(home)), before);
+
+    // Of one left for more than a week the words are not looked for, however
+    // long a card may wait.
+    for (days, cards) in [(6, 1), (8, 0)] {
+        let later = Utc::now().timestamp_millis() + days * 86_400_000;
+        crate::snapshot::PINNED_CLOCK.set(Some(later));
+        let mut backend = fixture(home);
+        backend.requests.set_hold_ms(0);
+        assert_eq!(desktop_cards(&mut backend).len(), cards, "{days} days on");
+    }
+}
+
+#[test]
+fn a_card_put_away_does_not_come_back_with_a_relaunch() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let root = home.join(".claude/projects/test");
+    fs::create_dir_all(&root).unwrap();
+    for (session, boxed) in [
+        ("11111111-2222-3333-4444-555555555555", false),
+        ("22222222-2222-3333-4444-555555555555", true),
+        ("33333333-2222-3333-4444-555555555555", true),
+    ] {
+        closing_with(&root, session, "等你决定", boxed);
+    }
+    let mut backend = fixture(home);
+    let cards = desktop_cards(&mut backend);
+    assert_eq!(cards.len(), 3);
+    let kept = "33333333-2222-3333-4444-555555555555";
+    for card in cards.iter().filter(|card| card["sessionId"] != kept) {
+        backend
+            .request(
+                "answer_request",
+                json!({"id": card["id"], "decision": "leave"}),
+            )
+            .unwrap();
+    }
+    drop(backend);
+    let again = desktop_cards(&mut fixture(home));
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["sessionId"], kept);
+}

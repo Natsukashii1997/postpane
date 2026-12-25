@@ -11,7 +11,8 @@
 | 观察通道 | 驿窗知道一个工作实例状态的途径：会话记录、钩子、桌面观察器、Chrome 插件、提问流等 | 数据源（太宽） |
 | 工作项 | 一件需要常浩关注的工作：等你、在跑、刚回复或出错，属于一个工作实例 | 通知、消息 |
 | 等你 | 有明确的用户动作义务（审批、提问、等你回复），证据仍有效 | 待审核（只是其中一种） |
-| 待核对 | 曾经在等，但观察器失联或日志静默，看不清；不当空闲，也不当可点的审批 | 超时、过期 |
+| 待核对 | 曾经在等或在跑，但观察器失联、日志静默或客户端不说结束没有，看不清；不当空闲，也不当可点的审批，不计数。曾经在等的排在「等待处理」最后，曾经在跑的排在「正在进行」最后（#796） | 超时、过期 |
+| 自己的会话 | 常浩自己开的会话，只有它们上侧栏。脚本或别的会话拉起的（`claude -p`、`codex exec`、Claude 的 Codex 插件派的任务）、桌面标签页续到新会话后留下的旧段、找不到主会话的子代理都不算，仍列在统计的「会话」页和 MCP 里（#796） | 隐藏的会话 |
 | 已处理 | 作答、撤回或确认终止，退出等你 | 清掉 |
 | 在跑 | 回合进行中、没有等用户 | 运行中 |
 | 刚回复 | 一轮刚完成；回执按各家停留规则收起 | 新消息 |
@@ -72,7 +73,8 @@
 | 工作场所 | place、workspace；`hud/workspace.ts` 的 `workspaceOf` |
 | 能力表 | `hud/places.ts` 的 `placeOf`、`Place` |
 | 等你 | waiting、request、approval；后端 `crates/core/src/requests.rs` |
-| 待核对 | stale；`hud/stale.ts` 的 `isStale` |
+| 待核对 | stale；`hud/stale.ts` 的 `isStale`；会话状态是 `unverified` 的（ChatGPT 的对话）也算 |
+| 自己的会话 | 会话行不带 `offSidebar`；后端 `crates/core/src/presentation/off_sidebar.rs` 判一次，两套侧栏只读标记（`hud/own-sessions.ts`、`crates/hud/src/lib.rs`） |
 | 在跑 | running、working、busy；`hud/stale.ts` 的 `isBusy` |
 | 接力 | 协议和后端叫 `Handoff`（`src/packages/protocol/src/handoffs.ts`、`crates/host/src/handoff.rs`；记录与状态在 `crates/host/src/handoff/book.rs`，7a 批 2 从 platform 搬来；其余按概念放在 `handoff/` 下的 `gate/`、`back/`、`answers/`、`sending/`、`notice/`，见 `handoff/README.md`）；hud 的文件名和 MCP 工具名叫 relay（`relay_to_chatgpt`） |
 | 接力的执行方 | doer；字段 `claude_session` / `claudeSession` 在执行方是 Codex 时装的是 Codex 线程 |

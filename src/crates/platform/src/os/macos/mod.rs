@@ -14,7 +14,7 @@ mod process;
 mod proxy;
 mod secrets;
 pub(crate) use app_cookies::{app_cookie, unseal_safe_storage};
-pub(crate) use apps::{activate_app, app_running, ACTIVATES_APPS};
+pub(crate) use apps::{activate_app, app_running, open_url_in_app, ACTIVATES_APPS};
 pub(crate) use process::{codex_cli_on_port, parent_processes, process_runs};
 pub(crate) use proxy::system_proxy;
 pub(crate) use secrets::stored_secret;

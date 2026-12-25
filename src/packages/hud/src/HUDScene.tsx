@@ -29,6 +29,8 @@ import { RequestDeliveryNotice } from "./permissions/RequestDeliveryNotice";
 import { HUDExpandedSurface } from "./scene/HUDExpandedSurface";
 import { SideTags, sideTagRects } from "./scene/SideTags";
 import { clearOf } from "./scene/side-tag-stack";
+import { rectContains, rectsMeet } from "./scene/rects";
+import { sidebarSnapshot } from "./own-sessions";
 import { agentUnder, tagFoldKey, tagWaits } from "./scene/tag-fold";
 import { useTagFold } from "./scene/useTagFold";
 import { AppPendant } from "./scene/AppPendant";
@@ -143,24 +145,6 @@ const position = (rect: HUDRect): CSSProperties => ({
   height: rect.height,
 });
 
-function rectsMeet(a: HUDRect, b: HUDRect) {
-  return (
-    a.x < b.x + b.width &&
-    b.x < a.x + a.width &&
-    a.y < b.y + b.height &&
-    b.y < a.y + a.height
-  );
-}
-
-function rectContains(rect: HUDRect, point: { x: number; y: number }) {
-  return (
-    point.x >= rect.x &&
-    point.x <= rect.x + rect.width &&
-    point.y >= rect.y &&
-    point.y <= rect.y + rect.height
-  );
-}
-
 /** `value` while `live`; otherwise the value it had when it was last live. */
 function useLatestWhile<T>(value: T, live: boolean): T {
   const latest = useRef(value);
@@ -181,7 +165,7 @@ const Redraw = memo(
  * Geometry, hover timing, logo identity, three modes and the approval surface follow the Swift source.
  */
 export function HUDScene({
-  snapshot,
+  snapshot: every,
   config: supplied,
   onConfigure,
   onFloatNotes,
@@ -206,6 +190,7 @@ export function HUDScene({
   panelCommand,
   flights,
 }: HUDSceneProps) {
+  const snapshot = sidebarSnapshot(every);
   const sourceConfig = useMemo(
     () => ({ ...defaultHUDConfig, ...supplied }),
     [supplied],

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { GoButton } from "../GoButton";
-import { RunningMark } from "./RunningMark";
+import { WorkMark } from "./RunningMark";
 import { runningSince } from "./running-rows";
 import { TRAY, TrayHint } from "./TrayHint";
 import { OpenNotice, useOpenFailures } from "../OpenNotice";
@@ -59,7 +59,7 @@ export function RepliedRow({
   first,
   onStats,
 }: {
-  chat: DeskChat;
+  chat: Extract<DeskChat, { at: number }>;
   session: Snapshot["sessions"][number];
   now: number;
   light: boolean;
@@ -256,7 +256,7 @@ export function LiveRow({
   const waiting = entry.status === "waiting";
   const since = backlog
     ? backlog.since
-    : waiting
+    : waiting || entry.stale
       ? null
       : runningSince(session, now, language);
   const bot = session.bot ?? null;
@@ -567,7 +567,7 @@ export function LiveRow({
               color={inks.red}
             />
           ) : (
-            <RunningMark label={zh ? "在跑" : "Running"} color={inks.green} />
+            <WorkMark stale={entry.stale} inks={inks} />
           )}
           <span
             style={{

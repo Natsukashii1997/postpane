@@ -114,6 +114,19 @@ fn record_in(bases: &[std::path::PathBuf], id: &str, cowork: bool) -> Option<Val
         .flatten()
         .map(|(_, meta)| meta)
 }
+/// Shows a ChatGPT conversation where it is: one the ChatGPT app holds in the
+/// app, any other in its tab, which the extension brings forward. False when
+/// neither does, and chatgpt.com opens in the browser.
+pub(super) fn open_chatgpt(target: &Value) -> bool {
+    use agent_hud_agents::chatgpt::{desktop, NAVIGATION_KIND};
+    let in_app = target["kind"] == desktop::NAVIGATION_KIND;
+    if !in_app && target["kind"] != NAVIGATION_KIND {
+        return false;
+    }
+    (in_app
+        && session_url(target).is_some_and(|url| crate::os::open_url_in_app(desktop::BUNDLE, &url)))
+        || crate::clients::chatgpt::focus(target["id"].as_str().unwrap_or(""))
+}
 /// What a target with no link comes to. A Claude desktop or Cowork session
 /// whose tab cannot be found is not reached by bringing the app forward.
 pub(super) fn without_link(target: &Value) -> Result<bool, String> {
@@ -215,7 +228,9 @@ fn session_url_on(target: &Value, os: Os, registered: impl Fn(&str) -> bool) -> 
         }
         // A ChatGPT conversation opens on chatgpt.com when the extension
         // cannot bring its tab forward.
-        "chatgpt-conversation" if agent_hud_agents::chatgpt::conversation_id(id) => {
+        "chatgpt-conversation" | "chatgpt-app-conversation"
+            if agent_hud_agents::chatgpt::conversation_id(id) =>
+        {
             Some(format!("https://chatgpt.com/c/{id}"))
         }
         // A Hermes bot's Feishu chat opens in the Feishu app by its own

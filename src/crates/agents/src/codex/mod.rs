@@ -1,5 +1,7 @@
 //! Codex.
 pub mod account;
+pub mod asks;
+pub mod at_work;
 mod hook_review;
 mod hooks;
 pub mod plans;
@@ -13,6 +15,9 @@ use crate::{Location, Source};
 
 /// The Codex desktop app's IPC: the approvals and questions it waits on, and
 /// the answers to them. Platform runs it in `platform/src/clients/codex/`.
+/// The app stopped serving it (seen in 26.1218.51550, #796): questions are
+/// read from the thread's log instead (`asks`), and a command's approval
+/// comes by the permission hook.
 pub static DESKTOP: Channel = Channel {
     name: "Codex desktop app IPC",
     carries: &[Carries::Requests],

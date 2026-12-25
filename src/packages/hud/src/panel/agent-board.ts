@@ -313,18 +313,21 @@ export interface LiveSession {
   status: "waiting" | "running";
   /** The oldest request it waits on, when there is one. */
   approval: Approval | null;
-  /** Waiting on a request heard nothing of for a while: 「待核对」. */
+  /** Heard nothing of for a while, and not seen to end: 「待核对」. */
   stale?: boolean;
 }
 
 /** The sessions the panel lists (owner, 2026-11-05): those waiting on you,
- * then those at work, each newest message first; a session with a request
- * open waits whatever its state says. Sub-agents stand behind their session. */
+ * then those at work, each newest message first, one 「待核对」 last of those
+ * at work; a session with a request open waits whatever its state says.
+ * Sub-agents stand behind their session. */
 export function liveSessions(
   sessions: readonly Session[],
   approvals: readonly Approval[],
 ): LiveSession[] {
   const ids = new Set(sessions.map((session) => session.id));
+  const rank = ({ status, stale }: LiveSession) =>
+    status === "waiting" ? 0 : stale ? 2 : 1;
   const time = (session: Session) => {
     const at = Date.parse(session.lastMessageAt ?? session.updatedAt);
     return Number.isFinite(at) ? at : 0;
@@ -340,23 +343,15 @@ export function liveSessions(
               sessions.filter((other) => other.id === session.id).length === 1),
         )
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      const stale = !asks.length && isStale(session);
       if (asks.length || session.state === "waiting")
-        return {
-          session,
-          status: "waiting",
-          approval: asks[0] ?? null,
-          stale: !asks.length && isStale(session),
-        };
-      if (session.state === "running")
-        return { session, status: "running", approval: null };
+        return { session, status: "waiting", approval: asks[0] ?? null, stale };
+      if (session.state === "running" || stale)
+        return { session, status: "running", approval: null, stale };
       return null;
     })
     .filter((entry): entry is LiveSession => entry !== null)
-    .sort(
-      (a, b) =>
-        Number(a.status === "running") - Number(b.status === "running") ||
-        time(b.session) - time(a.session),
-    );
+    .sort((a, b) => rank(a) - rank(b) || time(b.session) - time(a.session));
 }
 
 /** Whether an agent gets a block on the board: one with quota windows, a

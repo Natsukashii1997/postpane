@@ -1,11 +1,14 @@
-//! 「待核对」 (ADR-0001): a session waiting on requests its log still holds
-//! open but has heard nothing of for half an hour. Ported from
-//! src/packages/hud/src/stale.ts.
+//! 「待核对」 (ADR-0001): a session nothing was heard of for half an hour
+//! that no one saw end. Ported from src/packages/hud/src/stale.ts.
 use serde_json::Value;
 
-/// Waiting, and every request it waits on is stale. A request card from a
-/// hook is evidence enough, so the callers that know of cards check them.
+/// Waiting, and every request it waits on is stale; or at work when last
+/// heard of (a ChatGPT conversation, #796). A request card from a hook is
+/// evidence enough, so the callers that know of cards check them.
 pub fn is_stale(session: &Value) -> bool {
+    if session["state"] == "unverified" {
+        return session["liveFacts"]["lastEventAt"].is_string();
+    }
     let requests = session["liveFacts"]["requests"].as_array();
     session["state"] == "waiting"
         && requests.is_some_and(|requests| {
@@ -43,5 +46,10 @@ mod tests {
         assert!(busy(&waiting(&[false])));
         assert!(busy(&json!({"state": "running"})));
         assert!(!busy(&json!({"state": "idle"})));
+        // At work when last heard of; one never heard of says nothing.
+        let heard = json!({"lastEventAt": "2026-12-26T01:00:00Z"});
+        let unheard = json!({"state": "unverified", "liveFacts": heard});
+        assert!(is_stale(&unheard) && !busy(&unheard));
+        assert!(!is_stale(&json!({"state": "unverified"})));
     }
 }

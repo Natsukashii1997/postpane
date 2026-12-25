@@ -1,3 +1,5 @@
+import { MotionConfig } from "motion/react";
+import { useFormat } from "@agent-hud/ui/format-context";
 import { useStill } from "../still";
 
 /** Each dot's place along the diagonal, top-left (0) to bottom-right (4). */
@@ -47,5 +49,27 @@ export function RunningMark({
         />
       ))}
     </span>
+  );
+}
+
+/** A listed session's mark: at work, or, 「待核对」, the same dots in grey and
+ * at rest, since whether it still works is not known (#796). */
+export function WorkMark({
+  stale = false,
+  inks,
+}: {
+  stale?: boolean;
+  inks: { green: string; tertiary: string };
+}) {
+  const zh = useFormat().language === "zh";
+  return stale ? (
+    <MotionConfig reducedMotion="always">
+      <RunningMark
+        label={zh ? "待核对" : "Unconfirmed"}
+        color={inks.tertiary}
+      />
+    </MotionConfig>
+  ) : (
+    <RunningMark label={zh ? "在跑" : "Running"} color={inks.green} />
   );
 }

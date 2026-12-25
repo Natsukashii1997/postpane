@@ -1,3 +1,5 @@
+mod reach;
+
 use super::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -11,22 +13,14 @@ const RETRY: Duration = Duration::from_secs(30);
 
 pub(super) fn work(shared: Arc<Shared>) {
     let mut backoff = Duration::from_secs(1);
+    let mut reach = reach::Reach::default();
     while shared.active.load(Ordering::Acquire) {
         if shared.wanted().is_empty() {
             shared.pause(Duration::from_secs(1));
             continue;
         }
         let began = Instant::now();
-        if let Ok(mut connection) =
-            DesktopIpc::connect(&endpoint(&shared.data), Duration::from_secs(5))
-        {
-            if let Ok(handle) = connection.shutdown_handle() {
-                shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .connection = Some(handle);
-            }
+        if let Some(mut connection) = reach.connect(&shared) {
             let _ = serve(&shared, &mut connection);
         }
         shared.forget_connection();

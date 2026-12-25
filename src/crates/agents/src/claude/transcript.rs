@@ -18,6 +18,7 @@ use std::{
 };
 
 mod desktop_tabs;
+pub use desktop_tabs::TabSessions;
 
 /// A copy of what Claude Code sent to the model (2.1.299 and later write
 /// `api-request-blob` lines, and `api-request…` lines about them). A copy
@@ -1060,17 +1061,7 @@ pub fn claude_handoff(
 /// most 64 KiB of the log are read. None when that line is gone, longer, or
 /// holds no such call (agent-hud-native-open ClaudeTranscriptStore.reworded).
 pub fn reworded_desktop_ask(path: &Path, ask: &DesktopAsk) -> Option<DesktopAsk> {
-    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(ask.offset?)).ok()?;
-    let mut line = Vec::new();
-    BufReader::new(file.take(64 << 10))
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    if line.last() != Some(&b'\n') {
-        return None;
-    }
-    let value = serde_json::from_slice::<Value>(&line).ok()?;
+    let value = crate::transcript::asked::line_at(path, ask.offset?)?;
     let call = value["message"]["content"]
         .as_array()?
         .iter()
@@ -1196,20 +1187,7 @@ pub struct ClaudeDesktopIndex {
 struct DesktopFile {
     stamp: (Option<std::time::SystemTime>, u64),
     /// The tab the file records; None for a file that is not such a record.
-    tab: Option<DesktopTab>,
-}
-
-/// A desktop tab's record: its kind, its own id (`local_…`), the Claude Code
-/// session it holds, whether it is archived, the reasoning effort it runs at
-/// and the account (`<organization>/<account>`) whose folder holds it.
-#[derive(Clone)]
-struct DesktopTab {
-    kind: &'static str,
-    id: String,
-    cli_id: String,
-    archived: bool,
-    effort: Option<String>,
-    scope: String,
+    tab: Option<desktop_tabs::DesktopTab>,
 }
 
 /// What the desktop app shows about a Claude Code session that its log does

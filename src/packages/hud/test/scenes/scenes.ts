@@ -10,6 +10,7 @@ import {
   session,
   snapshot,
 } from "./build.ts";
+import { chatgptApp, chatgptAppReply, chatgptUnread } from "./chatgpt-app.ts";
 import {
   relayIdleStopped,
   relayStaleBack,
@@ -71,6 +72,88 @@ const allRunning: Scene = {
   key: "all-running",
   title: "五家各有一个在跑，没有任何审批",
   snapshot: snapshot({ sessions: running }),
+};
+
+const notYours: Scene = {
+  key: "not-yours",
+  title:
+    "Claude、Codex 各有一条自己的在跑；另有脚本跑的测试、旧会话段和没有主会话的子代理，都不上侧栏",
+  snapshot: snapshot({
+    sessions: [
+      running[0],
+      running[1],
+      session({
+        place: "claude",
+        id: "c-script",
+        title: "记住暗号：青柠42。只回复：好",
+        state: "running",
+        off: "script",
+      }),
+      session({
+        place: "claude",
+        id: "c-earlier",
+        title: "整理周报模板（改写前）",
+        state: "waiting",
+        asks: "question",
+        off: "earlier",
+      }),
+      session({
+        place: "claude",
+        id: "c-orphan",
+        title: "核对附件清单",
+        state: "waiting",
+        asks: "question",
+        off: "orphan",
+      }),
+      session({
+        place: "codex",
+        id: "x-script",
+        title: "审查这次提交",
+        state: "running",
+        off: "script",
+      }),
+      session({
+        place: "antigravity",
+        id: "a-script",
+        title: "只回复 OK",
+        state: "running",
+        off: "script",
+      }),
+    ],
+  }),
+};
+
+/** A Codex turn that asked and works on (#796): the question is answered in
+ * Codex alone, whose app takes no answer from outside. */
+const codexAsks: Scene = {
+  key: "codex-asks",
+  title: "Codex 边干边问：会话还在跑，提问等在卡上，只能到 Codex 里回答",
+  snapshot: snapshot({
+    sessions: [
+      running[1],
+      session({
+        place: "codex",
+        id: "x-asks",
+        title: "核对周报数据口径",
+        state: "waiting",
+        startedAgo: 12,
+        asks: "question",
+      }),
+    ],
+    approvals: [
+      {
+        ...approval(
+          "codex",
+          "x-asks",
+          "question",
+          1,
+          "两份数据对不上，以哪一份为准？",
+        ),
+        toolName: "request_user_input_async",
+        answersQuestion: false,
+      },
+    ],
+  }),
 };
 
 const codexApproval: Scene = {
@@ -1045,6 +1128,11 @@ const claudeReplyFirst: Scene = {
 
 export const SCENES: readonly Scene[] = [
   allRunning,
+  notYours,
+  codexAsks,
+  chatgptApp,
+  chatgptAppReply,
+  chatgptUnread,
   codexApproval,
   codexStale,
   claudeOldAsk,

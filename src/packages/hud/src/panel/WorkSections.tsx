@@ -15,6 +15,7 @@ import { SHOWN_ENTRIES } from "../permissions/approval-list";
 import { cardFolds, FoldButton, ListFolding } from "../permissions/FoldButton";
 import { cardInks } from "../permissions/ListCard";
 import type { GroupedRelay } from "../relay-groups";
+import { sure } from "../stale";
 import type { LiveSession } from "./agent-board";
 import { BacklogFold } from "./BacklogFold";
 import { RelayRows } from "./RelayRows";
@@ -155,7 +156,10 @@ export function WorkSections({
       )}
       {(card || runningCount > 0) && (
         <div style={{ paddingTop: card || waitingCount > 0 ? 8 : 0 }}>
-          <SessionsHeading light={light} count={runningCount}>
+          <SessionsHeading
+            light={light}
+            count={relaysRunning.length + sure(running).length}
+          >
             {zh ? "正在进行" : "IN PROGRESS"}
           </SessionsHeading>
           {card ? (

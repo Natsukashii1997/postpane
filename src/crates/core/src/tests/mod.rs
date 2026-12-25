@@ -2,11 +2,15 @@
 //! grouped by what they cover.
 use super::*;
 
+mod at_work;
 mod chatgpt;
+mod chatgpt_app;
 mod claude_desktop;
+mod codex_asks;
 mod conversation_feed;
 mod hermes;
 mod ingestion;
+mod off_sidebar;
 mod plan_value;
 mod quota_history;
 mod sessions;

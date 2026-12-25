@@ -100,7 +100,7 @@ pub struct AgentHudCore {
     sessions_revision: u64,
     sessions_fingerprint: Option<u64>,
     /// What the session fingerprint was last worked out from, and when.
-    sessions_checked: Option<((u64, u64, u64), i64)>,
+    sessions_checked: Option<((u64, u64, u64, (u64, usize)), i64)>,
     /// The listed session rows of the last render and what they were built
     /// from; a render with no session input changed reuses them.
     listed_rows: Option<(u64, snapshot::ListedRows)>,
@@ -138,6 +138,7 @@ pub struct AgentHudCore {
     /// (`render_if_changed`).
     render: snapshot::Rendered,
     claude_desktop: crate::clients::claude_desktop::ClaudeDesktop,
+    openai_desktop: clients::openai_desktop::OpenAiDesktop,
     /// The host's way into a session (`replies`); None in the public build.
     session_replies: Option<std::sync::Arc<dyn replies::SessionReplies>>,
     /// The store that keeps conversations (`conversation_feed`); None in the
@@ -231,6 +232,7 @@ impl AgentHudCore {
             listed_rows: None,
             window_shares: None,
             projection_sources: 0,
+            claude_desktop: clients::claude_desktop::ClaudeDesktop::opened(database.as_ref()),
             database,
             storage_issue,
             settings_issue: None,
@@ -248,7 +250,7 @@ impl AgentHudCore {
             statistics: Default::default(),
             metrics_clock: None,
             render: Default::default(),
-            claude_desktop: Default::default(),
+            openai_desktop: Default::default(),
             session_replies: None,
             conversation_sink: None,
             conversation_positions: None,
@@ -323,15 +325,7 @@ impl AgentHudCore {
     pub fn look(&mut self) -> bool {
         let active = self.active_logs();
         let mut due = self.reads.listing.stale(&self.provider_roots, &active);
-        if let Some((at, _)) = &self.reads.bot_poll {
-            if snapshot::wall_clock_ms() >= *at {
-                if let Some((_, path)) = self.reads.bot_poll.take() {
-                    self.reads.pending.insert(path.clone());
-                    self.reads.forced.insert(path);
-                    due = true;
-                }
-            }
-        }
+        due |= self.reads.take_bot_poll(snapshot::wall_clock_ms());
         if due {
             // The pass rechecks the logs held open at once and reads them.
             self.reads.active_checked_at = None;
@@ -342,7 +336,7 @@ impl AgentHudCore {
             self.usage_projection = None;
             due = true;
         }
-        due
+        due | self.refresh_chatgpt_app() | self.mark_at_work()
     }
 
     /// When a pass is due with no event to wake it: the next walk of every

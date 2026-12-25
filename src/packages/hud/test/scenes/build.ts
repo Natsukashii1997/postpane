@@ -52,6 +52,8 @@ export interface SessionSpec {
   stale?: boolean;
   client?: string;
   origin?: string;
+  /** Why it is not one of the person's own (#796). */
+  off?: Session["offSidebar"];
 }
 
 export function session(spec: SessionSpec): Session {
@@ -87,6 +89,7 @@ export function session(spec: SessionSpec): Session {
     contextPercent: null,
     logPath: null,
     parentId: null,
+    ...(spec.off && { offSidebar: spec.off }),
     liveFacts: {
       turnId: `turn:${spec.id}`,
       turnStartedAt,

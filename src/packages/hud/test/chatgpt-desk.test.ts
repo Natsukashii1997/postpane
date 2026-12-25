@@ -213,3 +213,71 @@ test("the panel lists every chat of today, as many as the stub counts", () => {
   );
   assert.equal(quiet.stub.text, `${quiet.day.length} 对话`);
 });
+
+test("a chat not heard of for a while is neither answering nor replied (#796)", () => {
+  const unheard = {
+    ...chat("q", now - 40 * min, "unverified"),
+    liveFacts: { lastEventAt: iso(now - 40 * min), requests: [] },
+  } as unknown as Session;
+  const desk = chatgptDesk(
+    {
+      sessions: [unheard, chat("a", now - 50 * min), chat("b", now, "running")],
+      handoffs: [],
+    },
+    now,
+    true,
+  );
+  assert.deepEqual(
+    desk.chats.map((c) => [c.id, c.state, c.at]),
+    [
+      // Its turn's start is not known: the time it was heard of is not it.
+      ["chatgpt:b", "answering", null],
+      ["chatgpt:q", "unheard", now - 40 * min],
+      ["chatgpt:a", "replied", now - 50 * min],
+    ],
+  );
+  // Counted among today's, and no sign that ChatGPT is answering.
+  const quiet = chatgptDesk({ sessions: [unheard], handoffs: [] }, now, true);
+  assert.deepEqual(quiet.stub, { text: "1 对话", tone: "ink", review: false });
+});
+
+test("a chat not known to be answered is not said to be (#796)", () => {
+  // Renamed, or answered or not: its facts name no outcome.
+  const told = (id: string, outcome: string | null) =>
+    ({
+      ...chat(id, now - 5 * min),
+      liveFacts: { outcome, lastEventAt: iso(now - 5 * min), requests: [] },
+    }) as unknown as Session;
+  const desk = chatgptDesk(
+    { sessions: [told("a", null), told("b", "completed")], handoffs: [] },
+    now,
+    true,
+  );
+  assert.deepEqual(
+    desk.day.map((c) => [c.id, c.state]),
+    [["chatgpt:b", "replied"]],
+  );
+  assert.deepEqual(desk.chats, desk.day);
+  assert.equal(desk.today, 1);
+  assert.equal(desk.stub.text, "1 对话");
+  const none = chatgptDesk({ sessions: [told("a", null)] }, now, true);
+  assert.deepEqual(none.stub, { text: "--", tone: "dim", review: false });
+});
+
+test("a chat not heard of since before midnight is still listed (#796)", () => {
+  const midnight = new Date(2026, 10, 6).getTime(); // wherever this runs
+  const heard = midnight - 10 * min;
+  const unheard = {
+    ...chat("q", heard, "unverified"),
+    liveFacts: { outcome: null, lastEventAt: iso(heard), requests: [] },
+  } as unknown as Session;
+  const desk = chatgptDesk(
+    { sessions: [unheard, chat("old", heard)], handoffs: [] },
+    midnight + 25 * min,
+    true,
+  );
+  assert.deepEqual(
+    desk.day.map((c) => [c.id, c.state]),
+    [["chatgpt:q", "unheard"]],
+  );
+});

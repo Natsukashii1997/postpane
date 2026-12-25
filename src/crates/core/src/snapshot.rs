@@ -36,7 +36,7 @@ pub(crate) struct Rendered {
 /// The session rows a render built, kept for the next one.
 pub(crate) struct ListedRows {
     /// Each listed session's row with the log it came from.
-    rows: Vec<(PathBuf, Value)>,
+    pub(crate) rows: Vec<(PathBuf, Value)>,
 }
 
 impl crate::AgentHudCore {
@@ -65,6 +65,8 @@ impl crate::AgentHudCore {
         if self.claude_desktop.refresh(&self.provider_roots) {
             self.usage_projection = None;
         }
+        self.refresh_chatgpt_app();
+        self.mark_at_work();
         if self.usage_projection.is_none() {
             self.read_projection_sources();
         }
@@ -131,6 +133,9 @@ impl crate::AgentHudCore {
         self.statistics.revision.hash(&mut hash);
         self.render.accounts.hash(&mut hash);
         self.hook_events.revision().hash(&mut hash);
+        self.openai_desktop
+            .fingerprint(wall_clock_ms())
+            .hash(&mut hash);
         self.requests.revision().hash(&mut hash);
         self.settings.to_string().hash(&mut hash);
         self.source_notice.hash(&mut hash);
@@ -190,6 +195,7 @@ impl crate::AgentHudCore {
             Some(now + SAFETY_REFRESH_MS),
             live,
             self.hook_events.next_change(now),
+            self.openai_desktop.next_change(now),
             self.requests.next_deadline(),
             self.meters.view.as_ref().and_then(|view| view.valid_until),
         ]
@@ -439,18 +445,9 @@ impl crate::AgentHudCore {
                 row
             })
             .collect::<Vec<_>>();
-        if self.hook_events.revision() != 0 {
-            let extras = self
-                .hook_events
-                .extra_sessions(now, 1, &self.known_sessions());
-            sessions.extend(extras.into_iter().filter(|value| {
-                self.enabled
-                    .get(value["source"].as_str().unwrap_or(""))
-                    .copied()
-                    .unwrap_or(true)
-            }));
-        }
+        sessions.extend(self.unlogged_sessions(now, 1));
         sessions.extend(self.live_elsewhere());
+        self.mark_off_sidebar(&mut sessions);
         presentation::sort_sessions(&mut sessions);
         sessions
     }
@@ -549,9 +546,12 @@ impl crate::AgentHudCore {
                     }
                 }
                 let detected = discovery.installed || discovery.configured || discovery.usage;
-                // A source's notice is what its account reading says; how a
-                // reader works is not the person's concern (Open shows none).
-                let notice = Value::Null;
+                // A source's notice is what its account reading says, or that
+                // its conversations cannot be read; how a reader works is not
+                // the person's concern (Open shows none).
+                let notice = (id == agent_hud_agents::chatgpt::AGENT.id)
+                    .then(|| self.openai_desktop.notice())
+                    .flatten();
                 let mut row = json!({"id":id,"name":provider.name,"recent":recent.get(id).map(metering::Recent::json),"detected":detected,"enabled":self.enabled.get(id).copied().unwrap_or(true),"notice":notice,"sessions":projection.counts.get(id).copied().unwrap_or_default(),"discovery":discovery,"dataStatus":if provider.sessions {"supported"} else {"detection-only"}});
                 if let Some(account) = self.accounts.providers.get(id) {
                     row["accountStatus"] = account.clone();

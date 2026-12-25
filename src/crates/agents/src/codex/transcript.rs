@@ -285,36 +285,36 @@ impl LiveLog {
             {
                 return;
             }
-            let item = payload["type"].as_str().unwrap_or("");
-            let is_call = matches!(
-                item,
-                "function_call" | "custom_tool_call" | "local_shell_call"
-            );
-            let is_output = matches!(item, "function_call_output" | "custom_tool_call_output");
-            if !(is_call || is_output) {
-                return;
-            }
+            // The tool a call names; none on what a call returned.
+            let called = match payload["type"].as_str() {
+                Some("function_call" | "custom_tool_call") => payload["name"].as_str().or(Some("")),
+                Some("local_shell_call") => Some("shell"),
+                Some("function_call_output" | "custom_tool_call_output") => None,
+                Some("message") => {
+                    if let Some(activity) = &mut self.activity {
+                        activity.ask_answered(payload);
+                    }
+                    return;
+                }
+                _ => return,
+            };
             let Some(id) = payload["call_id"].as_str() else {
                 return;
             };
             self.touch_running(at);
             let activity = self.activity.get_or_insert_with(Activity::default);
-            if is_call {
-                let name = if item == "local_shell_call" {
-                    "shell"
-                } else {
-                    payload["name"].as_str().unwrap_or("")
-                };
+            if let Some(name) = called {
                 let work = codex_work(name, payload["namespace"].as_str());
-                let request = (work == Some(Work::Question)).then(|| "question".into());
+                let waits = work == Some(Work::Question) && !activity.ask(name, id, at, payload);
                 activity.open(Call {
                     id: id.into(),
                     work,
                     at,
-                    request,
+                    request: waits.then(|| "question".into()),
                 });
             } else {
                 activity.close(id, at, false);
+                activity.ask_taken(id, &payload["output"]);
             }
             newer(&mut self.last_event, at);
             return;

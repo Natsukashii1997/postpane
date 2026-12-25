@@ -116,3 +116,21 @@ fn a_session_whose_process_exited_cleanly_stays_ended() {
     processes.refresh_with(&roots(&config), 5_000 + 86_400_000, Some(("darwin", runs)));
     assert!(processes.ended(SESSION, Some(4_000)));
 }
+
+#[test]
+fn a_session_is_at_work_while_its_running_process_says_so() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join(".claude");
+    let mut processes = ClaudeProcesses::default();
+    let file = register(&config, 500, SESSION);
+    register(&config, 41_107, OTHER);
+    processes.refresh_with(&roots(&config), 5_000, Some(("darwin", runs)));
+    assert!(processes.busy(SESSION));
+    // Killed while at work: its file still says busy.
+    assert!(!processes.busy(OTHER));
+
+    let idle = fs::read_to_string(&file).unwrap().replace("busy", "idle!");
+    fs::write(&file, idle).unwrap();
+    processes.refresh_with(&roots(&config), 6_000, Some(("darwin", runs)));
+    assert!(!processes.busy(SESSION));
+}

@@ -49,6 +49,21 @@ impl Requests {
             self.wake();
         }
     }
+    /// Whether a card other than `own` asks the question `key`: one a
+    /// client's own channel shows can be answered here, one read from a log
+    /// cannot.
+    pub(crate) fn asked(&self, key: &str, own: &str) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.pending.iter().any(|item| {
+            let super::Content::Native(view) = &item.content else {
+                return false;
+            };
+            item.id != own
+                && view["questions"]
+                    .as_array()
+                    .is_some_and(|asked| asked.iter().any(|one| one["answerKey"] == key))
+        })
+    }
     /// Waiting sessions by source, every observer's together.
     pub fn native_waiting_sessions(&self) -> HashMap<String, HashSet<String>> {
         let state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());

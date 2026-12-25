@@ -14,11 +14,12 @@ pub(super) struct Ended<'a> {
 
 /// The sessions' ended turns whose outcome is one of `outcomes`, oldest first.
 /// A subagent (a session with a parent) is not a task of its own: its parent
-/// tells how the work went, so the sidebar shows one line per task session.
+/// tells how the work went, so the sidebar shows one line per task session. A
+/// session the sidebar leaves out (`offSidebar`) tells nothing there.
 pub(super) fn ended<'a>(sessions: &'a [Value], outcomes: &[&str]) -> Vec<Ended<'a>> {
     let mut turns = sessions
         .iter()
-        .filter(|session| session["parentId"].is_null())
+        .filter(|session| session["parentId"].is_null() && session["offSidebar"].is_null())
         .filter_map(|session| {
             let facts = &session["liveFacts"];
             let outcome = facts["outcome"].as_str().filter(|o| outcomes.contains(o))?;
@@ -190,6 +191,21 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["parent"]);
         assert_eq!(events[0]["kind"], "completion");
+    }
+
+    /// A script's session is not the owner's to read (#796).
+    #[test]
+    fn a_session_off_the_sidebar_tells_nothing_there() {
+        let mut tracker = Tracker::new();
+        let at = tracker.started + 1_000;
+        let mut script = turn("script", None, "completed", at);
+        script["offSidebar"] = json!("script");
+        let mut failed = turn("probe", None, "failed", at);
+        failed["offSidebar"] = json!("script");
+        let sessions = [script, failed, turn("own", None, "completed", at)];
+        let events = told(&mut tracker, &sessions, at + 5);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["sessionId"], "own");
     }
 
     /// An Antigravity Stop that could not tell its turn takes the log's,
