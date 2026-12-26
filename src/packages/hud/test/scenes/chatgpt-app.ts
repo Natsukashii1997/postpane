@@ -75,13 +75,15 @@ const told: Session[] = [
   }),
 ];
 /** Each with its way back to the app, as every one there has (#803). */
-const chats = told.map((chat): Session => ({
-  ...chat,
-  navigationTarget: {
-    kind: "chatgpt-app-conversation",
-    id: chat.id.replace("chatgpt:", ""),
-  },
-}));
+const inApp = (list: readonly Session[]) =>
+  list.map((chat): Session => ({
+    ...chat,
+    navigationTarget: {
+      kind: "chatgpt-app-conversation",
+      id: chat.id.replace("chatgpt:", ""),
+    },
+  }));
+const chats = inApp(told);
 
 export const chatgptApp: Scene = {
   key: "chatgpt-app",
@@ -121,4 +123,32 @@ export const chatgptUnread: Scene = {
         : provider,
     ),
   },
+};
+
+const answered: readonly [id: string, title: string, lastAgo: number][] = [
+  ["g-list", "列一份采购清单", 55],
+  ["g-lens", "对比两款投影仪", 80],
+  ["g-notes", "给读书笔记分类", 140],
+];
+
+export const chatgptAnswered: Scene = {
+  key: "chatgpt-answered",
+  title:
+    "ChatGPT 五条都已回、没有在答的：票根、小收据、单家卡数的是同一份，点开一条，三处各减一（#805）",
+  snapshot: snapshot({
+    sessions: [
+      ...chats.slice(4),
+      ...inApp(
+        answered.map(([id, title, lastAgo]) =>
+          session({
+            place: "chatgpt",
+            id: `chatgpt:${id}`,
+            title,
+            state: "idle",
+            lastAgo,
+          }),
+        ),
+      ),
+    ],
+  }),
 };

@@ -281,3 +281,66 @@ test("a chat not heard of since before midnight is still listed (#796)", () => {
     [["chatgpt:q", "unheard"]],
   );
 });
+
+test("what was answered and opened since is on neither the stub nor the receipt (#805)", () => {
+  const sessions = ["a", "b", "c", "d", "e"].map((id, index) =>
+    chat(id, now - (index + 1) * 10 * min),
+  );
+  const desk = (...ids: string[]) =>
+    chatgptDesk(
+      { sessions, handoffs: [] },
+      now,
+      true,
+      Object.fromEntries(ids.map((id) => [`chatgpt:${id}`, now])),
+    );
+  const shows = ({ stub, chats, more, day }: ReturnType<typeof desk>) => ({
+    stub: stub.text,
+    receipt: chats.map((c) => c.id.replace("chatgpt:", "")).join(" "),
+    more,
+    listed: day.length,
+  });
+  assert.deepEqual(shows(desk()), {
+    stub: "5 对话",
+    receipt: "a b c",
+    more: 2,
+    listed: 5,
+  });
+  // The next one takes the place of the one opened.
+  assert.deepEqual(shows(desk("a")), {
+    stub: "4 对话",
+    receipt: "b c d",
+    more: 1,
+    listed: 4,
+  });
+  assert.deepEqual(shows(desk("a", "c", "e")), {
+    stub: "2 对话",
+    receipt: "b d",
+    more: 0,
+    listed: 2,
+  });
+  // Every one seen: as with none, but the day is known to have had some.
+  const seen = desk("a", "b", "c", "d", "e");
+  assert.deepEqual(seen.stub, { text: "--", tone: "dim", review: false });
+  assert.deepEqual([seen.chats, seen.day, seen.more], [[], [], 0]);
+  assert.equal(seen.today, 5);
+});
+
+test("opening a chat at work, or one not known to be answered, takes it off nothing (#805)", () => {
+  // Both stand on ChatGPT's card in 「正在进行」, opened or not.
+  const unheard = {
+    ...chat("q", now - 40 * min, "unverified"),
+    liveFacts: { lastEventAt: iso(now - 40 * min), requests: [] },
+  } as unknown as Session;
+  const opened = { "chatgpt:q": now, "chatgpt:b": now, "chatgpt:a": now };
+  const states = (sessions: Session[]) => {
+    const desk = chatgptDesk({ sessions, handoffs: [] }, now, true, opened);
+    return [desk.stub.text, ...desk.day.map((c) => c.state)];
+  };
+  const answered = chat("a", now - 20 * min);
+  assert.deepEqual(states([unheard, answered, chat("b", now, "running")]), [
+    "在答",
+    "answering",
+    "unheard",
+  ]);
+  assert.deepEqual(states([unheard, answered]), ["1 对话", "unheard"]);
+});

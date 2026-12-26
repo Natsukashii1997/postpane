@@ -1,10 +1,10 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { Session } from "@agent-hud/protocol";
+import type { Session, Snapshot } from "@agent-hud/protocol";
 import { chatgptDesk } from "../src/chatgpt-desk.ts";
 import {
   notingOpened,
@@ -13,9 +13,9 @@ import {
   withOpened,
   type OpenedChats,
 } from "../src/opened-chats.ts";
-import type { SourceSessions as Card } from "../src/panel/SourceSessions.tsx";
 import type { PanelServices } from "../src/PanelContext.tsx";
 import { fakeStorage } from "./fake-storage.ts";
+import { NOW } from "./scenes/build.ts";
 import { scene } from "./scenes/scenes.ts";
 
 // The owner, 2026-12-26 (#803): a chat ChatGPT has answered leaves 「等待处理」
@@ -150,10 +150,10 @@ test("the latest hundred are kept", () => {
   assert.equal("chatgpt:c19" in opened, false);
 });
 
-test("ChatGPT's card lets go of the reply opened from it, and of that one only", async (t) => {
-  fakeStorage(t);
-  // The card itself, in the services every window gives it. Its modules import
-  // the way Vite reads them, so plain node cannot load them: Vite does.
+/** ChatGPT's card on `snapshot`, in the services every window gives it, and a
+ * chat opened from it. Its modules import the way Vite reads them, so plain
+ * node cannot load them: Vite does. */
+async function chatgptCard(t: TestContext, snapshot: Snapshot) {
   const vite = await createServer({
     configFile: false,
     root: join(import.meta.dirname, ".."),
@@ -162,36 +162,115 @@ test("ChatGPT's card lets go of the reply opened from it, and of that one only",
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   t.after(() => vite.close());
-  const load = (path: string) => vite.ssrLoadModule(`/src/${path}`);
-  const { SourceSessions } = (await load("panel/SourceSessions.tsx")) as {
-    SourceSessions: typeof Card;
-  };
-  const { PanelServicesProvider, usePanelServices } = (await load(
-    "PanelContext.tsx",
-  )) as typeof import("../src/PanelContext.tsx");
-  const { snapshot } = scene("chatgpt-app");
+  const load = <Module>(path: string) =>
+    vite.ssrLoadModule(path) as Promise<Module>;
+  const { SourceSessions } = await load<
+    typeof import("../src/panel/SourceSessions.tsx")
+  >("/src/panel/SourceSessions.tsx");
+  const { PanelServicesProvider, usePanelServices } = await load<
+    typeof import("../src/PanelContext.tsx")
+  >("/src/PanelContext.tsx");
+  const { FormatProvider } = await load<
+    typeof import("@agent-hud/ui/format-context")
+  >("@agent-hud/ui/format-context");
   let services: PanelServices | null = null;
   const Row = () => {
     services = usePanelServices();
     return null;
   };
   const value = { openSession: async () => true } as unknown as PanelServices;
-  const listed = () => {
-    const card = { snapshot, focusVendor: "chatgpt", light: false };
-    const html = renderToStaticMarkup(
-      createElement(
-        PanelServicesProvider,
-        { value, children: null },
-        createElement(Row),
-        createElement(SourceSessions, card),
+  /** The words it reads, in Chinese. */
+  const words = (...drawn: ReactNode[]) =>
+    renderToStaticMarkup(
+      createElement(FormatProvider, { setting: "zh", children: drawn }),
+    ).replace(/<[^>]*>/g, "");
+  const card = { snapshot, focusVendor: "chatgpt", light: false };
+  return {
+    load,
+    words,
+    card: () =>
+      words(
+        createElement(
+          PanelServicesProvider,
+          { key: "card", value, children: null },
+          createElement(Row),
+          createElement(SourceSessions, card),
+        ),
       ),
-    );
+    open: (title: string) =>
+      services!.openSession!(
+        snapshot.sessions.find((session) => session.title === title)!,
+      ),
+  };
+}
+
+test("ChatGPT's card lets go of the reply opened from it, and of that one only", async (t) => {
+  fakeStorage(t);
+  const { card, open } = await chatgptCard(t, scene("chatgpt-app").snapshot);
+  const listed = () => {
+    const read = card();
     return ["改写活动文案", "翻译会议纪要"].filter((title) =>
-      html.includes(title),
+      read.includes(title),
     );
   };
   assert.deepEqual(listed(), ["改写活动文案", "翻译会议纪要"]);
-  const done = snapshot.sessions.find((s) => s.title === "改写活动文案")!;
-  await services!.openSession!(done);
+  await open("改写活动文案");
   assert.deepEqual(listed(), ["翻译会议纪要"]);
+});
+
+test("the stub, the hover receipt and the card count the same chats, whichever were opened (#219, #805)", async (t) => {
+  fakeStorage(t);
+  const { snapshot } = scene("chatgpt-answered");
+  const { load, words, card, open } = await chatgptCard(t, snapshot);
+  const { configuredVendors, defaultHUDConfig, meterLabel } =
+    await load<typeof import("../src/model.ts")>("/src/model.ts");
+  const { AgentPeek, peekItems } = await load<
+    typeof import("../src/scene/AgentPeek.tsx")
+  >("/src/scene/AgentPeek.tsx");
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const read = () => {
+    const vendor = configuredVendors(snapshot, {
+      ...defaultHUDConfig,
+      mode: "logos",
+    }).find((each) => each.desk)!;
+    const receipt = words(
+      createElement(AgentPeek, {
+        key: "peek",
+        vendor,
+        simple: false,
+        scale: 1,
+        zh: true,
+      }),
+    );
+    const titles = snapshot.sessions.map((session) => session.title);
+    const listed = titles.filter((title) => receipt.includes(title)).length;
+    const more = Number(/另有 (\d+) 个对话/.exec(receipt)?.[1] ?? 0);
+    return {
+      stub: meterLabel(vendor),
+      receipt: listed + more,
+      // Simple's one line, in the receipt's place there.
+      line: peekItems(vendor, true)[0].value,
+      card: Number(/等待处理 · (\d+)/.exec(card())?.[1]),
+      says: /今天[^0-9]*?(看过了|没有对话)/.exec(receipt)?.[0] ?? null,
+    };
+  };
+  const count = (n: number) => ({
+    stub: n ? `${n} 对话` : "--",
+    receipt: n,
+    line: String(n),
+    card: n,
+    says: n ? null : "今天的对话都看过了",
+  });
+  assert.deepEqual(read(), count(5));
+  const answered = [
+    "对比两款投影仪",
+    "改写活动文案",
+    "翻译会议纪要",
+    "列一份采购清单",
+    "给读书笔记分类",
+  ];
+  for (const [index, title] of answered.entries()) {
+    await open(title);
+    assert.deepEqual(read(), count(answered.length - index - 1), title);
+  }
 });
