@@ -12,9 +12,11 @@ import {
   withOpened,
   type OpenedChats,
 } from "../src/opened-chats.ts";
+import { liveSessions } from "../src/panel/agent-board.ts";
+import { withRemoval } from "../src/panel/removed-sessions.ts";
 import type { PanelServices } from "../src/PanelContext.tsx";
 import { fakeStorage } from "./fake-storage.ts";
-import { NOW } from "./scenes/build.ts";
+import { at, NOW } from "./scenes/build.ts";
 import { scene } from "./scenes/scenes.ts";
 
 // The owner, 2026-12-26: a chat ChatGPT has answered leaves 「等待处理」 once it
@@ -143,10 +145,10 @@ test("the latest hundred are kept", () => {
   assert.equal("chatgpt:c19" in opened, false);
 });
 
-/** ChatGPT's card on `snapshot`, in the services every window gives it, and a
+/** ChatGPT's card on a snapshot, in the services every window gives it, and a
  * chat opened from it. Its modules import the way Vite reads them, so plain
  * node cannot load them: Vite does. */
-async function chatgptCard(t: TestContext, snapshot: Snapshot) {
+async function chatgptCard(t: TestContext) {
   const vite = await createServer({
     configFile: false,
     root: join(import.meta.dirname, ".."),
@@ -177,20 +179,23 @@ async function chatgptCard(t: TestContext, snapshot: Snapshot) {
     renderToStaticMarkup(
       createElement(FormatProvider, { setting: "zh", children: drawn }),
     ).replace(/<[^>]*>/g, "");
-  const card = { snapshot, focusVendor: "chatgpt", light: false };
   return {
     load,
     words,
-    card: () =>
+    card: (snapshot: Snapshot) =>
       words(
         createElement(
           PanelServicesProvider,
           { key: "card", value, children: null },
           createElement(Row),
-          createElement(SourceSessions, card),
+          createElement(SourceSessions, {
+            snapshot,
+            focusVendor: "chatgpt",
+            light: false,
+          }),
         ),
       ),
-    open: (title: string) =>
+    open: (snapshot: Snapshot, title: string) =>
       services!.openSession!(
         snapshot.sessions.find((session) => session.title === title)!,
       ),
@@ -199,29 +204,52 @@ async function chatgptCard(t: TestContext, snapshot: Snapshot) {
 
 test("ChatGPT's card lets go of the reply opened from it, and of that one only", async (t) => {
   fakeStorage(t);
-  const { card, open } = await chatgptCard(t, scene("chatgpt-app").snapshot);
+  const { snapshot } = scene("chatgpt-app");
+  const { card, open } = await chatgptCard(t);
   const listed = () => {
-    const read = card();
+    const read = card(snapshot);
     return ["改写活动文案", "翻译会议纪要"].filter((title) =>
       read.includes(title),
     );
   };
   assert.deepEqual(listed(), ["改写活动文案", "翻译会议纪要"]);
-  await open("改写活动文案");
+  await open(snapshot, "改写活动文案");
   assert.deepEqual(listed(), ["翻译会议纪要"]);
+});
+
+test("a chat taken off ChatGPT's card is not back among those answered", async (t) => {
+  const storage = fakeStorage(t);
+  const { snapshot } = scene("chatgpt-app");
+  const { card } = await chatgptCard(t);
+  const unheard = liveSessions(snapshot.sessions, snapshot.approvals).find(
+    ({ session }) => session.state === "unverified",
+  )!;
+  const read = () => {
+    const drawn = card(snapshot);
+    return [
+      /等待处理 · \d+/.exec(drawn)?.[0],
+      drawn.includes(unheard.session.title!),
+    ];
+  };
+  assert.deepEqual(read(), ["等待处理 · 2", true]);
+  storage.set(
+    "postpane.removedSessions",
+    JSON.stringify(withRemoval({}, unheard)),
+  );
+  assert.deepEqual(read(), ["等待处理 · 2", false]);
 });
 
 test("the stub, the hover receipt and the card count the same chats, whichever were opened (#219, #805)", async (t) => {
   fakeStorage(t);
   const { snapshot } = scene("chatgpt-answered");
-  const { load, words, card, open } = await chatgptCard(t, snapshot);
+  const { load, words, card, open } = await chatgptCard(t);
   const { configuredVendors, defaultHUDConfig, meterLabel } =
     await load<typeof import("../src/model.ts")>("/src/model.ts");
   const { AgentPeek, peekItems } = await load<
     typeof import("../src/scene/AgentPeek.tsx")
   >("/src/scene/AgentPeek.tsx");
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
-  const read = () => {
+  const read = (snapshot: Snapshot) => {
     const vendor = configuredVendors(snapshot, {
       ...defaultHUDConfig,
       mode: "logos",
@@ -243,7 +271,7 @@ test("the stub, the hover receipt and the card count the same chats, whichever w
       receipt: listed + more,
       // Simple's one line, in the receipt's place there.
       line: peekItems(vendor, true)[0].value,
-      card: Number(/等待处理 · (\d+)/.exec(card())?.[1]),
+      card: Number(/等待处理 · (\d+)/.exec(card(snapshot))?.[1]),
       says: /今天[^0-9]*?(看过了|没有对话)/.exec(receipt)?.[0] ?? null,
     };
   };
@@ -252,9 +280,9 @@ test("the stub, the hover receipt and the card count the same chats, whichever w
     receipt: n,
     line: String(n),
     card: n,
-    says: n ? null : "今天的对话都看过了",
+    says: n ? null : "今天已回的都看过了",
   });
-  assert.deepEqual(read(), count(5));
+  assert.deepEqual(read(snapshot), count(5));
   const answered = [
     "对比两款投影仪",
     "改写活动文案",
@@ -263,7 +291,21 @@ test("the stub, the hover receipt and the card count the same chats, whichever w
     "给读书笔记分类",
   ];
   for (const [index, title] of answered.entries()) {
-    await open(title);
-    assert.deepEqual(read(), count(answered.length - index - 1), title);
+    await open(snapshot, title);
+    assert.deepEqual(read(snapshot), count(answered.length - index - 1), title);
   }
+  // One of them is asked again and answers: counted anew, until opened anew.
+  const later: Snapshot = {
+    ...snapshot,
+    generatedAt: at(-6),
+    sessions: snapshot.sessions.map((session) =>
+      session.title === answered[0]
+        ? { ...session, lastMessageAt: at(-5), updatedAt: at(-5) }
+        : session,
+    ),
+  };
+  t.mock.timers.setTime(NOW + 6 * min);
+  assert.deepEqual(read(later), count(1));
+  await open(later, answered[0]);
+  assert.deepEqual(read(later), count(0));
 });

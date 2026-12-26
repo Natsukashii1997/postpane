@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Handoff, Session } from "@agent-hud/protocol";
 import { chatgptDesk, isReview } from "../src/chatgpt-desk.ts";
+import { deskHeight } from "../src/scene/peek-size.ts";
 
 const now = Date.parse("2026-11-06T04:00:00Z"); // 12:00 in Beijing
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -323,6 +324,9 @@ test("what was answered and opened since is on neither the stub nor the receipt 
   assert.deepEqual(seen.stub, { text: "--", tone: "dim", review: false });
   assert.deepEqual([seen.chats, seen.day, seen.more], [[], [], 0]);
   assert.equal(seen.today, 5);
+  // The receipt says so on the one line it has with none, as tall as that.
+  const none = chatgptDesk({ sessions: [], handoffs: [] }, now, true);
+  assert.equal(deskHeight(seen, 1), deskHeight(none, 1));
 });
 
 test("opening a chat at work, or one not known to be answered, takes it off nothing (#805)", () => {

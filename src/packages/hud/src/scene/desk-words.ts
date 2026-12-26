@@ -16,11 +16,12 @@ export function chatWord(chat: DeskChat, zh: boolean): string {
 }
 
 /** The line under the chats listed: how many more there are, or with none
- * listed whether today had any (#805). */
+ * listed whether today had any (#805). It speaks of those answered: whether
+ * an ordinary chat in the ChatGPT app was is not told. */
 export function deskNote(desk: ChatGPTDesk, zh: boolean): string {
   if (desk.chats.length)
     return zh ? `另有 ${desk.more} 个对话` : `${desk.more} more today`;
-  if (desk.today) return zh ? "今天的对话都看过了" : "Today's chats all seen";
+  if (desk.today) return zh ? "今天已回的都看过了" : "Today's replies all seen";
   return zh ? "今天还没有对话" : "No chats today";
 }
 

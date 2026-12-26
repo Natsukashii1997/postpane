@@ -47,7 +47,8 @@ export interface ChatGPTDesk {
   /** The receipt's chats: the first `DESK_CHATS` of `day`. */
   chats: DeskChat[];
   /** Today's chats, answering first, less those `seen`: the ones the stub
-   * counts and ChatGPT's own card lists (#219, #805). */
+   * counts and ChatGPT's own card lists (#219, #805), which also leaves out
+   * a row taken off it by hand. */
   day: DeskChat[];
   /** Those of `day` past the ones the receipt lists. */
   more: number;
