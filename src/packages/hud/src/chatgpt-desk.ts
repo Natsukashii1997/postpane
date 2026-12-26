@@ -45,8 +45,9 @@ export interface DeskReview {
 export interface ChatGPTDesk {
   /** The receipt's chats: the first `DESK_CHATS` of `day`. */
   chats: DeskChat[];
-  /** Every chat of today, answering first: ChatGPT's own panel lists them
-   * all, as many as the stub counts (#219). */
+  /** Every chat of today, answering first, as many as the stub counts
+   * (#219). ChatGPT's own card leaves out the answered ones opened since
+   * (`opened-chats.ts`, #803). */
   day: DeskChat[];
   /** Today's chats past the ones listed. */
   more: number;

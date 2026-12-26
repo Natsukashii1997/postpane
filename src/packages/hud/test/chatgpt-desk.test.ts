@@ -174,7 +174,7 @@ test("answering or a reply to read is more pressing than an overdue review", () 
   assert.equal(pressing([], []), false);
 });
 
-test("the panel lists every chat of today, as many as the stub counts", () => {
+test("the day has every chat of today, as many as the stub counts", () => {
   // #219: the stub said 「5 对话」 and the panel listed none.
   const desk = chatgptDesk(
     {
