@@ -8,7 +8,8 @@
 set -euo pipefail
 
 label="app.postpane.self-check"
-app="/Applications/PostPane.app/Contents/MacOS/PostPane"
+# POSTPANE_INSTALL_APP 仅供测试，和 install.sh 的是同一个：把安装位换成临时目录
+app="${POSTPANE_INSTALL_APP:-/Applications/PostPane.app}/Contents/MacOS/PostPane"
 plist="${HOME}/Library/LaunchAgents/${label}.plist"
 log="${HOME}/Library/Application Support/app.postpane.mac/logs/self-check.log"
 domain="gui/$(id -u)"
@@ -17,6 +18,8 @@ case "${1:-}" in
   install)
     [ -x "${app}" ] || { echo "没找到 ${app}：先装驿窗"; exit 1; }
     mkdir -p "$(dirname "${plist}")" "$(dirname "${log}")"
+    # 由系统自带的 env 起驿窗，launchd 不直接起（L-129）：launchd 给它起的程序记一条启动规则，自签的驿窗只能按
+    # 哈希记，每换一次包就对不上，第一次启动被系统结束，屏幕上弹「PostPane 意外退出」。env 按签名身份记，不受换包影响。
     cat > "${plist}" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,7 +27,7 @@ case "${1:-}" in
 <dict>
   <key>Label</key><string>${label}</string>
   <key>ProgramArguments</key>
-  <array><string>${app}</string><string>--self-check</string></array>
+  <array><string>/usr/bin/env</string><string>${app}</string><string>--self-check</string></array>
   <key>StartInterval</key><integer>300</integer>
   <key>RunAtLoad</key><false/>
   <key>ProcessType</key><string>Background</string>

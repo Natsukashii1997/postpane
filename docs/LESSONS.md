@@ -1058,7 +1058,11 @@
 ## L-129 装完新包 5 分钟内系统弹「PostPane 意外退出」：launchd 拿旧包的签名规则去起自检任务，不是应用崩了（2026-12-26）
 
 - 现象：装机冒烟通过、主程序一直在跑，屏幕上却弹出「PostPane 意外退出」。12-23 至 12-26 装了 9 次新包，9 次都在装完 5 分钟内各出一份崩溃报告（较早的在同目录 `Retired/`）。
-- 根因：每 5 分钟跑一次的 `app.postpane.self-check` 直接起 `/Applications/PostPane.app` 里的主程序。launchd 记着上一个包的签名规则，换包后第一次启动对不上，当场被系统结束（崩溃报告里 `termination` 是 `CODESIGNING`、`Launch Constraint Violation`，进程号不是正在跑的主程序）；它随后更新规则，下一个 5 分钟就正常（`launchctl list` 从 `-9` 变回 `0`）。
-- 正确做法：看到这个弹窗，先看 `~/Library/Logs/DiagnosticReports/PostPane-*.ips` 的 `pid` 和 `termination`，是上面这种就不用回滚。根治要在换包以后让 launchd 重新认一次这个任务（推断：装完 `bootout` 再 `bootstrap`；还没试过），另开一单。
-- 证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/` 的 `问题报告窗口.png`、`装机弹窗-核对.txt`。
-- 升级：〔文字〕。
+- 根因：每 5 分钟跑一次的 `app.postpane.self-check` 直接起 `/Applications/PostPane.app` 里的主程序。launchd 记着上一个包的签名规则，换包后第一次启动对不上，当场被系统结束（崩溃报告里 `termination` 是 `CODESIGNING`、`Launch Constraint Violation`，进程号不是正在跑的主程序）；它随后更新规则，下一个 5 分钟就正常（`launchctl list` 从 `-9` 变回 `0`）。只有登录时由系统加载的任务带这条规则（`launchctl print` 的 `properties` 里有 `managed LWCR`），内容在登录后第一次启动时按当时的程序记下：系统自带的、有团队签名的程序按签名身份记，换版本照样对得上；自签的驿窗只能按哈希（`cdhash`）记，换一次包就变。
+- 正确做法：
+  - launchd 不直接起自签、又会被换掉的程序，由系统自带的 `/usr/bin/env` 起它（#801，`scripts/self-check-agent.sh`）。规则从此认 `env`，怎么换包都对得上：`install.sh`、回滚命令、手动 `ditto` 都一样。脚本改了，已经装上的任务不会跟着变，要重跑一次 `bash scripts/self-check-agent.sh install`。
+  - 没有采用「装机时先卸下任务，换完再装回」：只管得住 `install.sh` 一条路，中途失败还可能把任务弄丢。
+  - 验这类改动，别拿「装完等十分钟没弹」当证据：刚用 `launchctl bootstrap` 装上的任务不带规则（`properties` 里没有 `managed LWCR`），到下次登录才有，什么都不改也不弹。要让 launchd 带着规则起：在临时任务的 plist 里写 `SpawnConstraint`，`cdhash` 填旧包的就是旧写法，`signing-identifier` 填 `com.apple.env` 就是新写法。现成脚本是证据目录里的 `试验/launchd带规则.sh`，不带参数，一分钟跑完，旧写法换包后的崩溃报告和驿窗那几份原因相同。
+  - 又看到这个弹窗：先看 `~/Library/Logs/DiagnosticReports/PostPane-*.ips` 的 `pid` 和 `termination`，是上面这种就不用回滚；再看 `launchctl print gui/$(id -u)/app.postpane.self-check` 的 `program`，还是驿窗自己的路径，就是旧写法装的，重跑上面那条命令。
+- 证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/` 的 `问题报告窗口.png`、`装机弹窗-核对.txt`；`2026-12-26-801-self-check-env/` 的 `来由与试验-核对.txt`、`试验/launchd带规则.log`（旧写法换包后 `CODESIGNING 4 Launch Constraint Violation`，新写法连换四次都退出 0）。
+- 升级：〔机检〕已升级（2026-12-26，#801）：`tests/self-check-agent.test.mjs` 守着「launchd 起的是系统自带的程序」，随 `check` 必跑。还没看过的：正在用的这个任务由系统自己记上规则以后真换一次包，要等下次重启后的第一次装机；换包前先看 `properties` 里有没有 `has LWCR`，没有的话没弹也说明不了什么。

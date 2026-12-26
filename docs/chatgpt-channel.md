@@ -336,7 +336,7 @@ chatgpt.com 标签页（内容脚本）⇄ 插件后台 ⇄ Chrome Native Messag
 
 每天用真 Chrome 对真 ChatGPT 走一遍接力通道，页面一改、版本没装上、驿窗自己悄悄停了，当天就知道，不等接力出事。常浩定的三件事登记在 `docs/DECIDED.md`。
 
-- 谁来跑：launchd 任务 `app.postpane.self-check`（`bash scripts/self-check-agent.sh install` 装，`status` 看，`uninstall` 卸），每 5 分钟跑一次 `PostPane --self-check`。这条命令在 Tauri 之前就返回、不开界面，每次往 `<数据目录>/logs/self-check.log` 写一行做了什么，总是退出 0。
+- 谁来跑：launchd 任务 `app.postpane.self-check`（`bash scripts/self-check-agent.sh install` 装，`status` 看，`uninstall` 卸），每 5 分钟跑一次 `PostPane --self-check`，由系统自带的 `/usr/bin/env` 起；launchd 直接起驿窗的话，每换一次包就弹一次「PostPane 意外退出」（L-129）。系统拿 launchd 起的那个程序给后台项目起名，所以系统设置「登录项与扩展」里这一项叫 `env`，不叫 PostPane；关掉它，每日自检就停了。这条命令在 Tauri 之前就返回、不开界面，每次往 `<数据目录>/logs/self-check.log` 写一行做了什么，总是退出 0。
 - 什么时候跑（`host/src/self_check/gate.rs`）：每天一次，在常浩第一次连续用电脑满 10 分钟时（两次命令之间有输入就算在用；隔了 12 分钟以上没跑过命令，说明电脑睡过，重新计时）。到点了就经本机工具通道（`self_check` 方法，不受「允许智能体调整侧栏」管）请驿窗跑；驿窗没开、插件没连上、上一次还没跑完，就记下原因，5 分钟后再问。到 23:00 还没跑成，或电脑那天一直睡着（第二天第一次命令补记），这天记「没跑成」和原因，不补跑。要跑在常浩用电脑时，是因为屏幕锁着、窗口被挡住时 ChatGPT 不画新内容（L-95），那时跑只会报假警。
 - 跑什么（驿窗里，`host/src/self_check/run.rs`、`checks.rs`、`versions.rs`）：
   1. 送话往返：在 `chatgpt/config.json` 的 `selfCheckProject`（ChatGPT 项目「驿窗自检」的网址）里新开会话，发「自检 <日期>，只回 OK」，走正式的 `open`，等 `turns.jsonl` 里出现这个会话的 `complete`（最多 4 分钟，过半没等到先重读一次，后台标签页会照 #410 短暂切到前台）。不转回任何会话，也不进接力账本。
