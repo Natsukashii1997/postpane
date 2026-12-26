@@ -1066,3 +1066,11 @@
   - 又看到这个弹窗：先看 `~/Library/Logs/DiagnosticReports/PostPane-*.ips` 的 `pid` 和 `termination`，是上面这种就不用回滚；再看 `launchctl print gui/$(id -u)/app.postpane.self-check` 的 `program`，还是驿窗自己的路径，就是旧写法装的，重跑上面那条命令。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/` 的 `问题报告窗口.png`、`装机弹窗-核对.txt`；`2026-12-26-801-self-check-env/` 的 `来由与试验-核对.txt`、`试验/launchd带规则.log`（旧写法换包后 `CODESIGNING 4 Launch Constraint Violation`，新写法连换四次都退出 0）。
 - 升级：〔机检〕已升级（2026-12-26，#801）：`tests/self-check-agent.test.mjs` 守着「launchd 起的是系统自带的程序」，随 `check` 必跑。还没看过的：正在用的这个任务由系统自己记上规则以后真换一次包，要等下次重启后的第一次装机；换包前先看 `properties` 里有没有 `has LWCR`，没有的话没弹也说明不了什么。
+
+## L-130 发「改动确认」只查了要改的那一行，漏报了它牵连的另一条旧约定（2026-12-26）
+
+- 现象：#803 的改动确认只写了 #640 那行「看过才收」和两条代价，常浩据此回「改」。实现写完、同步文档时才发现，#219（2026-11-07，常浩选甲）定过票根、小收据、单家卡三处的对话数要一致；行一收走，卡上列的就比票根的「N 对话」少，这个代价没有告诉他。
+- 根因：动手前只拿这一行自己的关键词搜了 `docs/DECIDED.md`。#219 没有登记在表里，只写在 issue、`docs/history/` 和代码注释里（`chatgpt-desk.ts` 里 `day` 的注释就写着「as many as the stub counts (#219)」）。
+- 正确做法：发改动确认之前，先看要改的那份数据还有谁在用、谁拿它和别处对数：搜要改的字段和函数，把注释、测试名里的 issue 号逐个 `gh issue view`，再写「会损失什么」。发出以后才发现漏了的，不顺手扩大改动，交付时第一条就报给常浩。
+- 证据：#219、#803；PR #804「要常浩定的事」。
+- 升级：〔文字〕。
