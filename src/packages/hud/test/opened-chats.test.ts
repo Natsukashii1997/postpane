@@ -59,6 +59,17 @@ test("a chat opened as it was answering is listed once its answer is there", () 
   assert.deepEqual(listed([chat("a", now - 5 * min)], opened), ["chatgpt:a"]);
 });
 
+test("an answer told of as its chat comes to the front was read there", () => {
+  // Chrome paints nothing new in a tab not shown: the extension tells of an
+  // answer's end only once the tab is, a second or so after it was opened.
+  const answering = chat("a", now - 20 * min, "running");
+  const opened = withOpened({}, answering, now - 10 * min);
+  const told = (after: number) => chat("a", now - 10 * min + after);
+  assert.deepEqual(listed([told(1_500)], opened), []);
+  assert.deepEqual(listed([told(10_000)], opened), []);
+  assert.deepEqual(listed([told(10_001)], opened), ["chatgpt:a"]);
+});
+
 test("the same reply told of a little later does not come back", () => {
   // As the ChatGPT app did on 2026-12-26: the end it first gave an answer
   // moved by two seconds once its catalogue was brought up to date.
@@ -67,6 +78,10 @@ test("the same reply told of a little later does not come back", () => {
   assert.deepEqual(listed([moved], opened), []);
   // Nor one the sidebar was still to hear had ended before it was opened.
   assert.deepEqual(listed([chat("a", now - 11 * min)], opened), []);
+  // Nor when it was opened before that time moved.
+  const reply = chat("a", now - 20 * min);
+  const quick = withOpened({}, reply, now - 20 * min + 1_000);
+  assert.deepEqual(listed([moved], quick), []);
 });
 
 test("the reply a row lists is seen by opening it, even with this Mac's clock behind", () => {
@@ -96,8 +111,13 @@ test("only a chat that came to the front is noted, and only where a reply stays 
   for (const source of ["claude", "codex", "antigravity", "deepseek"])
     assert.equal(await reached(chat("a", now, "idle", source)), true);
   assert.deepEqual(noted(), []);
-  assert.equal(await reached(chat("a", now)), true);
-  assert.deepEqual(noted(), ["chatgpt:a"]);
+  // Each by when it was opened, beside those opened before it.
+  const before = Date.now();
+  for (const id of ["a", "b"])
+    assert.equal(await reached(chat(id, before - 20 * min)), true);
+  assert.deepEqual(noted(), ["chatgpt:a", "chatgpt:b"]);
+  const times: number[] = Object.values(JSON.parse(storage.get(key)!));
+  assert.ok(times.every((at) => at >= before && at <= Date.now()));
 });
 
 test("what was opened is kept across restarts and read by every window", (t) => {
