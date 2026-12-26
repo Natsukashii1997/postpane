@@ -8,7 +8,7 @@ import type { PanelLayout, Snapshot } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
 import { vendorKey } from "../model";
 import { chatgptDesk, isReview } from "../chatgpt-desk";
-import { unseenReplies, useOpenedChats } from "../opened-chats";
+import { useOpenedChats } from "../opened-chats";
 import { placeRelays, relayRow } from "../workspace";
 import { liveSessions } from "./agent-board";
 import { sessionScope } from "./place-sessions";
@@ -79,10 +79,11 @@ export function SourceSessions({
   const opened = useOpenedChats();
   const desk =
     focusVendor && vendorKey(focusVendor) === vendorKey("chatgpt")
-      ? chatgptDesk(snapshot, now, zh)
+      ? chatgptDesk(snapshot, now, zh, opened)
       : null;
   const replied = desk
-    ? unseenReplies(desk.day, opened).flatMap((chat) => {
+    ? desk.day.flatMap((chat) => {
+        if (chat.state !== "replied") return [];
         const session = live.some((entry) => entry.session.id === chat.id)
           ? undefined
           : snapshot.sessions.find((s) => s.id === chat.id);

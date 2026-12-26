@@ -270,3 +270,26 @@ test(`the hover panel on its own follows both switches too, ${scene} (#687)`, as
   assert.ok(counts["system off"]! > 0, seen);
   await page.close();
 });
+
+// Not motion: here for the browser and the server this file has up. A snapshot
+// does not change on the preview, so a stub that counted anew only with the
+// next one would stand still.
+test("a chat opened from the card goes off the stub at once, in every window (#805)", async () => {
+  const windows = await browser.newContext({
+    viewport: { width: 900, height: 956 },
+  });
+  const address = `${base}/?scene=chatgpt-answered&still`;
+  const [page, other] = [await windows.newPage(), await windows.newPage()];
+  await Promise.all([page.goto(address), other.goto(address)]);
+  const stub = (on: Page, count: string) =>
+    on.getByRole("button", { name: `ChatGPT, ${count}` });
+  await Promise.all(
+    [page, other].map((on) => stub(on, "5 对话").waitFor({ timeout: 15_000 })),
+  );
+  await stub(page, "5 对话").click();
+  await page.getByRole("button", { name: /改写活动文案/ }).click();
+  await Promise.all(
+    [page, other].map((on) => stub(on, "4 对话").waitFor({ timeout: 15_000 })),
+  );
+  await windows.close();
+});

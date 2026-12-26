@@ -7,7 +7,7 @@ import { useFormat } from "@agent-hud/ui/format-context";
 import { dateFormat } from "@agent-hud/ui/format";
 import type { ChatGPTDesk } from "../chatgpt-desk";
 import { airmailStripes, relayPaperOf } from "../paper";
-import { chatWord, reviewWord } from "./desk-words";
+import { chatWord, deskNote, reviewWord } from "./desk-words";
 import { replyTime } from "./hermes-peek";
 import {
   DESK_CHAT,
@@ -155,13 +155,7 @@ export function DeskLines({
             fontSize: 10.5 * scale,
           }}
         >
-          {desk.chats.length === 0
-            ? zh
-              ? "今天还没有对话"
-              : "No chats today"
-            : zh
-              ? `另有 ${desk.more} 个对话`
-              : `${desk.more} more today`}
+          {deskNote(desk, zh)}
         </div>
       )}
       {children}

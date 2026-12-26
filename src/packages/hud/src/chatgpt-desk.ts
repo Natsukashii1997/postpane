@@ -6,6 +6,7 @@ import type { Handoff, Session } from "@agent-hud/protocol";
 import { dateFormat, systemTimeZone } from "@agent-hud/ui/format";
 import { round, roundText } from "./alerts/handoff-card.ts";
 import { stopped } from "./alerts/relay-stop.ts";
+import type { OpenedChats } from "./opened-chats.ts";
 import {
   busySessions,
   groupRelays,
@@ -45,13 +46,13 @@ export interface DeskReview {
 export interface ChatGPTDesk {
   /** The receipt's chats: the first `DESK_CHATS` of `day`. */
   chats: DeskChat[];
-  /** Every chat of today, answering first, as many as the stub counts
-   * (#219). ChatGPT's own card leaves out the answered ones opened since
-   * (`opened-chats.ts`, #803). */
+  /** Today's chats, answering first, less those `seen`: the ones the stub
+   * counts and ChatGPT's own card lists (#219, #805), which also leaves out
+   * a row taken off it by hand. */
   day: DeskChat[];
-  /** Today's chats past the ones listed. */
+  /** Those of `day` past the ones the receipt lists. */
   more: number;
-  /** How many chats had a turn today, as far as is known. */
+  /** How many chats had a turn today, seen or not, as far as is known. */
   today: number;
   /** The relays the lower slip lists: the first `DESK_REVIEWS` of the
    * open ones, in their groups (#427). */
@@ -95,6 +96,17 @@ const phaseOf = (h: Handoff): NonNullable<Handoff["phase"]> =>
 export const lastAt = (s: Pick<Session, "lastMessageAt" | "updatedAt">) =>
   Date.parse(s.lastMessageAt ?? s.updatedAt ?? "") || 0;
 
+/** How long after its chat was opened a reply is still taken for one read
+ * there, ms: a tab not shown tells of an answer's end only once it is, and
+ * the app can move the time of the same reply by seconds. */
+const READ_THERE = 10_000;
+
+/** Whether a chat was opened from the sidebar since it was answered (#803).
+ * By time, not by the reply seen: ChatGPT can tell of the same one again a
+ * few seconds later. */
+const seen = (chat: DeskChat, opened: OpenedChats) =>
+  chat.state === "replied" && chat.at <= (opened[chat.id] ?? 0) + READ_THERE;
+
 export function chatgptDesk(
   snapshot: {
     sessions: readonly Session[];
@@ -102,6 +114,7 @@ export function chatgptDesk(
   },
   now: number,
   zh: boolean,
+  opened: OpenedChats = {},
 ): ChatGPTDesk {
   const handoffs = snapshot.handoffs ?? [];
   const day = (ms: number) =>
@@ -129,17 +142,19 @@ export function chatgptDesk(
         Number(live.has(b.id)) - Number(live.has(a.id)) ||
         lastAt(b) - lastAt(a),
     );
-  const listed = todays.map((s): DeskChat => ({
-    id: s.id,
-    title: s.title,
-    ...(live.has(s.id)
-      ? {
-          state: "answering",
-          at: Date.parse(s.liveFacts?.turnStartedAt ?? "") || null,
-        }
-      : { state: isStale(s) ? "unheard" : "replied", at: lastAt(s) }),
-  }));
-  const chats = listed.slice(0, DESK_CHATS);
+  const unseen = todays
+    .map((s): DeskChat => ({
+      id: s.id,
+      title: s.title,
+      ...(live.has(s.id)
+        ? {
+            state: "answering",
+            at: Date.parse(s.liveFacts?.turnStartedAt ?? "") || null,
+          }
+        : { state: isStale(s) ? "unheard" : "replied", at: lastAt(s) }),
+    }))
+    .filter((chat) => !seen(chat, opened));
+  const chats = unseen.slice(0, DESK_CHATS);
   const grouped = groupRelays(handoffs, snapshot.sessions, now);
   const listedReviews = grouped.map(({ handoff: h, group, at }): DeskReview => {
     const r = round(h);
@@ -173,17 +188,17 @@ export function chatgptDesk(
     ? { text: zh ? "待你看" : "Review", tone: "amber", review }
     : answering
       ? { text: zh ? "在答" : "Live", tone: "blue", review }
-      : todays.length
+      : unseen.length
         ? {
-            text: zh ? `${todays.length} 对话` : `${todays.length} chats`,
+            text: zh ? `${unseen.length} 对话` : `${unseen.length} chats`,
             tone: "ink",
             review,
           }
         : { text: "--", tone: "dim", review };
   return {
     chats,
-    day: listed,
-    more: Math.max(0, todays.length - chats.length),
+    day: unseen,
+    more: unseen.length - chats.length,
     today: todays.length,
     reviews: listedReviews.slice(0, DESK_REVIEWS),
     open: listedReviews.length,

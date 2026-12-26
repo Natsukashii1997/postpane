@@ -49,6 +49,7 @@ import {
   type HUDNativePointer,
 } from "./scene/useHUDInteraction";
 import { useHUDLayout } from "./scene/useHUDLayout";
+import { useVendors } from "./scene/useVendors";
 import { useCloseWithSidebar } from "./scene/close-with-sidebar";
 import { PanelServicesProvider, usePanelServices } from "./PanelContext";
 import { SourceHoverPanel } from "./HoverPanel";
@@ -57,7 +58,6 @@ import { useHoverMachine } from "./hover";
 import {
   defaultHUDConfig,
   HUD_METRICS,
-  configuredVendors,
   type HUDConfig,
   type HUDDecision,
   vendorKey,
@@ -249,10 +249,7 @@ export function HUDScene({
   const panelServices = useDecide(usePanelServices(), onRequestDecision);
   const heldUntil = panelServices?.draft?.heldUntil ?? 0;
   const [holdActive, setHoldActive] = useState(false);
-  const vendors = useMemo(
-    () => configuredVendors(snapshot, config),
-    [snapshot, config.mode, config.panelLayout.order, config.panelLayout.hud],
-  );
+  const vendors = useVendors(snapshot, config);
   // An agent's edit hold ends when the person takes over (Open
   // ScreenHUD+Hold): Escape, the pointer coming and going, Settings or
   // Statistics, or a drag. The panel then follows the pointer again.

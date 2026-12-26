@@ -137,8 +137,9 @@ is listed again when its `lastMessageAt` is over 10 seconds later than that. A
 page not shown tells of its answer's end only once it is, and the app moves the
 time of the same answer by seconds: up to then it was read there. An answer
 only read in ChatGPT stays listed for the day, and a Work conversation renamed
-after it was opened is listed again. The stub and the hover receipt still count
-every chat of the day.
+after it was opened is listed again. The stub and the hover receipt count and
+list the same chats as the card (`chatgptDesk`, #805), and also one whose row
+was taken off the card by hand.
 
 A chat on chatgpt.com is told of by the Chrome extension: each turn's start,
 and its end only while its page is open. Its `lastMessageAt` is the

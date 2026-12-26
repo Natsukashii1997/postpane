@@ -1,25 +1,27 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { Session } from "@agent-hud/protocol";
+import type { Session, Snapshot } from "@agent-hud/protocol";
 import { chatgptDesk } from "../src/chatgpt-desk.ts";
 import {
   notingOpened,
-  unseenReplies,
   useOpenedChats,
   withOpened,
   type OpenedChats,
 } from "../src/opened-chats.ts";
-import type { SourceSessions as Card } from "../src/panel/SourceSessions.tsx";
+import { liveSessions } from "../src/panel/agent-board.ts";
+import { withRemoval } from "../src/panel/removed-sessions.ts";
 import type { PanelServices } from "../src/PanelContext.tsx";
 import { fakeStorage } from "./fake-storage.ts";
+import { at, NOW } from "./scenes/build.ts";
 import { scene } from "./scenes/scenes.ts";
 
-// The owner, 2026-12-26 (#803): a chat ChatGPT has answered leaves 「等待处理」
-// once it was opened from the sidebar, and is back with a later reply.
+// The owner, 2026-12-26: a chat ChatGPT has answered leaves 「等待处理」 once it
+// was opened from the sidebar, and is back with a later reply (#803); the stub
+// and the hover receipt count and list the same chats as the card (#805).
 const now = Date.parse("2026-12-26T04:00:00Z"); // 12:00 in Beijing
 const min = 60_000;
 const key = "postpane.openedChats";
@@ -36,9 +38,9 @@ const chat = (id: string, at: number, state = "idle", source = "chatgpt") =>
   }) as unknown as Session;
 
 const listed = (sessions: Session[], opened: OpenedChats) =>
-  unseenReplies(chatgptDesk({ sessions }, now, true).day, opened).map(
-    (c) => c.id,
-  );
+  chatgptDesk({ sessions }, now, true, opened)
+    .day.filter((c) => c.state === "replied")
+    .map((c) => c.id);
 
 test("a chat opened since its reply came is listed no more, the others stay", () => {
   const chats = [chat("a", now - 20 * min), chat("b", now - 30 * min)];
@@ -87,13 +89,6 @@ test("the same reply told of a little later does not come back", () => {
 test("the reply a row lists is seen by opening it, even with this Mac's clock behind", () => {
   const ahead = chat("a", now + 2 * min);
   assert.deepEqual(listed([ahead], withOpened({}, ahead, now)), []);
-});
-
-test("the day still counts and lists every chat, seen or not", () => {
-  const chats = [chat("a", now - 20 * min), chat("b", now - 30 * min)];
-  const desk = chatgptDesk({ sessions: chats }, now, true);
-  assert.equal(desk.stub.text, "2 对话");
-  assert.equal(desk.chats.length, 2);
 });
 
 test("only a chat that came to the front is noted, and only where a reply stays until seen", async (t) => {
@@ -150,10 +145,10 @@ test("the latest hundred are kept", () => {
   assert.equal("chatgpt:c19" in opened, false);
 });
 
-test("ChatGPT's card lets go of the reply opened from it, and of that one only", async (t) => {
-  fakeStorage(t);
-  // The card itself, in the services every window gives it. Its modules import
-  // the way Vite reads them, so plain node cannot load them: Vite does.
+/** ChatGPT's card on a snapshot, in the services every window gives it, and a
+ * chat opened from it. Its modules import the way Vite reads them, so plain
+ * node cannot load them: Vite does. */
+async function chatgptCard(t: TestContext) {
   const vite = await createServer({
     configFile: false,
     root: join(import.meta.dirname, ".."),
@@ -162,36 +157,155 @@ test("ChatGPT's card lets go of the reply opened from it, and of that one only",
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   t.after(() => vite.close());
-  const load = (path: string) => vite.ssrLoadModule(`/src/${path}`);
-  const { SourceSessions } = (await load("panel/SourceSessions.tsx")) as {
-    SourceSessions: typeof Card;
-  };
-  const { PanelServicesProvider, usePanelServices } = (await load(
-    "PanelContext.tsx",
-  )) as typeof import("../src/PanelContext.tsx");
-  const { snapshot } = scene("chatgpt-app");
+  const load = <Module>(path: string) =>
+    vite.ssrLoadModule(path) as Promise<Module>;
+  const { SourceSessions } = await load<
+    typeof import("../src/panel/SourceSessions.tsx")
+  >("/src/panel/SourceSessions.tsx");
+  const { PanelServicesProvider, usePanelServices } = await load<
+    typeof import("../src/PanelContext.tsx")
+  >("/src/PanelContext.tsx");
+  const { FormatProvider } = await load<
+    typeof import("@agent-hud/ui/format-context")
+  >("@agent-hud/ui/format-context");
   let services: PanelServices | null = null;
   const Row = () => {
     services = usePanelServices();
     return null;
   };
   const value = { openSession: async () => true } as unknown as PanelServices;
-  const listed = () => {
-    const card = { snapshot, focusVendor: "chatgpt", light: false };
-    const html = renderToStaticMarkup(
-      createElement(
-        PanelServicesProvider,
-        { value, children: null },
-        createElement(Row),
-        createElement(SourceSessions, card),
+  /** The words it reads, in Chinese. */
+  const words = (...drawn: ReactNode[]) =>
+    renderToStaticMarkup(
+      createElement(FormatProvider, { setting: "zh", children: drawn }),
+    ).replace(/<[^>]*>/g, "");
+  return {
+    load,
+    words,
+    card: (snapshot: Snapshot) =>
+      words(
+        createElement(
+          PanelServicesProvider,
+          { key: "card", value, children: null },
+          createElement(Row),
+          createElement(SourceSessions, {
+            snapshot,
+            focusVendor: "chatgpt",
+            light: false,
+          }),
+        ),
       ),
-    );
+    open: (snapshot: Snapshot, title: string) =>
+      services!.openSession!(
+        snapshot.sessions.find((session) => session.title === title)!,
+      ),
+  };
+}
+
+test("ChatGPT's card lets go of the reply opened from it, and of that one only", async (t) => {
+  fakeStorage(t);
+  const { snapshot } = scene("chatgpt-app");
+  const { card, open } = await chatgptCard(t);
+  const listed = () => {
+    const read = card(snapshot);
     return ["改写活动文案", "翻译会议纪要"].filter((title) =>
-      html.includes(title),
+      read.includes(title),
     );
   };
   assert.deepEqual(listed(), ["改写活动文案", "翻译会议纪要"]);
-  const done = snapshot.sessions.find((s) => s.title === "改写活动文案")!;
-  await services!.openSession!(done);
+  await open(snapshot, "改写活动文案");
   assert.deepEqual(listed(), ["翻译会议纪要"]);
+});
+
+test("a chat taken off ChatGPT's card is not back among those answered", async (t) => {
+  const storage = fakeStorage(t);
+  const { snapshot } = scene("chatgpt-app");
+  const { card } = await chatgptCard(t);
+  const unheard = liveSessions(snapshot.sessions, snapshot.approvals).find(
+    ({ session }) => session.state === "unverified",
+  )!;
+  const read = () => {
+    const drawn = card(snapshot);
+    return [
+      /等待处理 · \d+/.exec(drawn)?.[0],
+      drawn.includes(unheard.session.title!),
+    ];
+  };
+  assert.deepEqual(read(), ["等待处理 · 2", true]);
+  storage.set(
+    "postpane.removedSessions",
+    JSON.stringify(withRemoval({}, unheard)),
+  );
+  assert.deepEqual(read(), ["等待处理 · 2", false]);
+});
+
+test("the stub, the hover receipt and the card count the same chats, whichever were opened (#219, #805)", async (t) => {
+  fakeStorage(t);
+  const { snapshot } = scene("chatgpt-answered");
+  const { load, words, card, open } = await chatgptCard(t);
+  const { configuredVendors, defaultHUDConfig, meterLabel } =
+    await load<typeof import("../src/model.ts")>("/src/model.ts");
+  const { AgentPeek, peekItems } = await load<
+    typeof import("../src/scene/AgentPeek.tsx")
+  >("/src/scene/AgentPeek.tsx");
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const read = (snapshot: Snapshot) => {
+    const vendor = configuredVendors(snapshot, {
+      ...defaultHUDConfig,
+      mode: "logos",
+    }).find((each) => each.desk)!;
+    const receipt = words(
+      createElement(AgentPeek, {
+        key: "peek",
+        vendor,
+        simple: false,
+        scale: 1,
+        zh: true,
+      }),
+    );
+    const titles = snapshot.sessions.map((session) => session.title);
+    const listed = titles.filter((title) => receipt.includes(title)).length;
+    const more = Number(/另有 (\d+) 个对话/.exec(receipt)?.[1] ?? 0);
+    return {
+      stub: meterLabel(vendor),
+      receipt: listed + more,
+      // Simple's one line, in the receipt's place there.
+      line: peekItems(vendor, true)[0].value,
+      card: Number(/等待处理 · (\d+)/.exec(card(snapshot))?.[1]),
+      says: /今天[^0-9]*?(看过了|没有对话)/.exec(receipt)?.[0] ?? null,
+    };
+  };
+  const count = (n: number) => ({
+    stub: n ? `${n} 对话` : "--",
+    receipt: n,
+    line: String(n),
+    card: n,
+    says: n ? null : "今天已回的都看过了",
+  });
+  assert.deepEqual(read(snapshot), count(5));
+  const answered = [
+    "对比两款投影仪",
+    "改写活动文案",
+    "翻译会议纪要",
+    "列一份采购清单",
+    "给读书笔记分类",
+  ];
+  for (const [index, title] of answered.entries()) {
+    await open(snapshot, title);
+    assert.deepEqual(read(snapshot), count(answered.length - index - 1), title);
+  }
+  // One of them is asked again and answers: counted anew, until opened anew.
+  const later: Snapshot = {
+    ...snapshot,
+    generatedAt: at(-6),
+    sessions: snapshot.sessions.map((session) =>
+      session.title === answered[0]
+        ? { ...session, lastMessageAt: at(-5), updatedAt: at(-5) }
+        : session,
+    ),
+  };
+  t.mock.timers.setTime(NOW + 6 * min);
+  assert.deepEqual(read(later), count(1));
+  await open(later, answered[0]);
+  assert.deepEqual(read(later), count(0));
 });

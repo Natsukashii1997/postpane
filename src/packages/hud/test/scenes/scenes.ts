@@ -10,7 +10,12 @@ import {
   session,
   snapshot,
 } from "./build.ts";
-import { chatgptApp, chatgptAppReply, chatgptUnread } from "./chatgpt-app.ts";
+import {
+  chatgptAnswered,
+  chatgptApp,
+  chatgptAppReply,
+  chatgptUnread,
+} from "./chatgpt-app.ts";
 import {
   relayIdleStopped,
   relayStaleBack,
@@ -1133,6 +1138,7 @@ export const SCENES: readonly Scene[] = [
   chatgptApp,
   chatgptAppReply,
   chatgptUnread,
+  chatgptAnswered,
   codexApproval,
   codexStale,
   claudeOldAsk,

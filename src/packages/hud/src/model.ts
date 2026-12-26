@@ -1,5 +1,7 @@
 import hudDefaults from "@agent-hud/protocol/hud-defaults.json";
 import { chatgptDesk, type ChatGPTDesk } from "./chatgpt-desk.ts";
+import { openedChats } from "./opened-chats.ts";
+import { projections } from "./vendor-projections.ts";
 import type {
   PanelLayout,
   RequestDecision,
@@ -148,24 +150,21 @@ export function vendorKey(source: string): string {
 
 export { restingAgents, sourceID, sourcesForMark } from "./resting-agents.ts";
 
-const vendorProjections = new WeakMap<
-  Snapshot,
-  Map<HUDMode, { value: HUDVendor[]; observedAt: number; expiresAt: number }>
->();
-
 export function vendorsFromSnapshot(
   snapshot: Snapshot,
   mode: HUDMode,
 ): HUDVendor[] {
   const now = Date.now();
-  let byMode = vendorProjections.get(snapshot);
-  const cached = byMode?.get(mode);
+  const opened = openedChats();
+  const kept = projections(snapshot, opened);
+  const cached = kept.get(mode);
   if (cached && now >= cached.observedAt && now <= cached.expiresAt)
     return cached.value;
   const resting = restingAgents(snapshot, mode, now);
   const sources = resting.order;
   let expiresAt = resting.expiresAt;
   const approvals = currentRequests(snapshot.approvals, now);
+  const zh = snapshotLanguage(snapshot) === "zh";
   const value = sources.map((name) => {
     const key = vendorKey(name);
     const quotas = snapshot.quotas.filter((q) => vendorKey(q.vendor) === key);
@@ -178,7 +177,7 @@ export function vendorsFromSnapshot(
       : snapshot.billing.find((b) => vendorKey(b.vendor) === key);
     const desk =
       key === vendorKey("chatgpt") && !quotas.length
-        ? chatgptDesk(snapshot, now, snapshotLanguage(snapshot) === "zh")
+        ? chatgptDesk(snapshot, now, zh, opened)
         : undefined;
     const relay = relayStamps(
       snapshot,
@@ -241,8 +240,7 @@ export function vendorsFromSnapshot(
       work: peekWork(snapshot, key),
     };
   });
-  if (!byMode) vendorProjections.set(snapshot, (byMode = new Map()));
-  byMode.set(mode, { value, observedAt: now, expiresAt });
+  kept.set(mode, { value, observedAt: now, expiresAt });
   return value;
 }
 
