@@ -49,8 +49,8 @@ const underTitle = { gridColumn: "2 / 3", marginTop: 2, fontSize: 12 } as const;
 const removeWidth = 72;
 
 /** A chat of today ChatGPT has answered (#219): its tag, title and a way
- * back to it, and under the title when it replied. Nothing to swipe: there
- * is nothing waiting on it to put away. */
+ * back to it, and under the title when it replied. Nothing to swipe: going
+ * back to it puts it away (opened-chats.ts). */
 export function RepliedRow({
   chat,
   session,

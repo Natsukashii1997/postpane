@@ -29,7 +29,7 @@
   "src/crates/core/src/database/staging.rs": 315,
   "src/crates/core/src/demo/data.rs": 859,
   "src/crates/core/src/demo/mod.rs": 937,
-  "src/crates/core/src/hook_events.rs": 609,
+  "src/crates/core/src/hook_events.rs": 600,
   "src/crates/core/src/ingestion.rs": 1327,
   "src/crates/core/src/island_events.rs": 394,
   "src/crates/core/src/lib.rs": 512,

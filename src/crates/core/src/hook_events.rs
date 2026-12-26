@@ -14,18 +14,6 @@ const DAY: i64 = 86_400_000;
 const COMPACTION: i64 = 300_000;
 const FUTURE: i64 = 60_000;
 const PI_HEARTBEAT: i64 = 120_000;
-/// ChatGPT reports a turn's start once, not a heartbeat: a reply still
-/// streaming after this long (a tab closed mid-answer) is no longer shown
-/// answering (`under_way`).
-const CHATGPT_TURN: i64 = 15 * 60_000;
-/// How long a running observation lasts with no renewal.
-fn heartbeat(source: &str) -> i64 {
-    if source == "chatgpt" {
-        CHATGPT_TURN
-    } else {
-        PI_HEARTBEAT
-    }
-}
 
 type Key = (String, String);
 #[derive(Default)]
@@ -584,6 +572,9 @@ impl HookEvidence {
                     completion_details(&mut session, event);
                 }
                 self.overlay(&mut session, now, Some(event.at_ms), None);
+                // Its last message is the reply, once there is one.
+                let ended = date(&session["liveFacts"]["endedAt"]);
+                session["lastMessageAt"] = ended.map_or(at, iso);
                 // No log names its prompts: the reports do, else the client's
                 // one interface.
                 let mut origins =

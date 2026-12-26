@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -16,6 +17,7 @@ import type {
   StatisticsResponse,
 } from "@agent-hud/protocol";
 import type { Opened } from "./open-result";
+import { notingOpened } from "./opened-chats";
 import {
   noAnswer,
   settled,
@@ -81,7 +83,8 @@ export function PanelServicesProvider({
   value: PanelServices;
   children: ReactNode;
 }) {
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  const services = useMemo(() => notingOpened(value), [value]);
+  return <Context.Provider value={services}>{children}</Context.Provider>;
 }
 export const usePanelServices = () => useContext(Context);
 /** Shared by the measuring and visible panel: one query per committed revision/key. */
