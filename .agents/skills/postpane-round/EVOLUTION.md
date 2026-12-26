@@ -260,5 +260,6 @@ E-01 至 E-05 是这份 skill 建立之前就已经长出来的规矩，补记�
 - 步骤：merge-clean
 - 发生了什么：#797 审查通过、CI 全绿后才交合并执行器，因为带一个用不着的改名被退回 3；撤回改名又等了一轮约 17 分钟的 CI（L-128）。
 - 建议：SKILL.md 第 5 步「合并顺序」前面加一句：推送前跑 `git diff -M --name-status origin/main...HEAD | grep '^R'` 应当没有输出，改动文件不超过 100 个，`docs/DECIDED.md` 只加不改；有一项对不上，开 PR 时就告诉常浩这一单要他回「合并」。
-- 证据：#797；digital-twin `hermes/scripts/merge_officer.py` 的 `exception_reasons`。
+- 又一次（#806，2026-12-26）：照 `docs/DECIDED.md` 表头的写法给旧行备注补「已被…取代」，审查通过、CI 跑着才想起这会被退回 3；改成旧行不动、只在新行写明取代了哪一句，又多等一轮 CI。表头那句和执行器的规则对不上，建议一并改掉：旧行不动，取代关系写在新行。
+- 证据：#797、#806；digital-twin `hermes/scripts/merge_officer.py` 的 `exception_reasons`。
 - 状态：待批
