@@ -8,7 +8,6 @@ import type { Session, Snapshot } from "@agent-hud/protocol";
 import { chatgptDesk } from "../src/chatgpt-desk.ts";
 import {
   notingOpened,
-  unseenReplies,
   useOpenedChats,
   withOpened,
   type OpenedChats,
@@ -18,8 +17,9 @@ import { fakeStorage } from "./fake-storage.ts";
 import { NOW } from "./scenes/build.ts";
 import { scene } from "./scenes/scenes.ts";
 
-// The owner, 2026-12-26 (#803): a chat ChatGPT has answered leaves 「等待处理」
-// once it was opened from the sidebar, and is back with a later reply.
+// The owner, 2026-12-26: a chat ChatGPT has answered leaves 「等待处理」 once it
+// was opened from the sidebar, and is back with a later reply (#803); the stub
+// and the hover receipt count and list the same chats as the card (#805).
 const now = Date.parse("2026-12-26T04:00:00Z"); // 12:00 in Beijing
 const min = 60_000;
 const key = "postpane.openedChats";
@@ -36,9 +36,9 @@ const chat = (id: string, at: number, state = "idle", source = "chatgpt") =>
   }) as unknown as Session;
 
 const listed = (sessions: Session[], opened: OpenedChats) =>
-  unseenReplies(chatgptDesk({ sessions }, now, true).day, opened).map(
-    (c) => c.id,
-  );
+  chatgptDesk({ sessions }, now, true, opened)
+    .day.filter((c) => c.state === "replied")
+    .map((c) => c.id);
 
 test("a chat opened since its reply came is listed no more, the others stay", () => {
   const chats = [chat("a", now - 20 * min), chat("b", now - 30 * min)];
@@ -87,13 +87,6 @@ test("the same reply told of a little later does not come back", () => {
 test("the reply a row lists is seen by opening it, even with this Mac's clock behind", () => {
   const ahead = chat("a", now + 2 * min);
   assert.deepEqual(listed([ahead], withOpened({}, ahead, now)), []);
-});
-
-test("the day still counts and lists every chat, seen or not", () => {
-  const chats = [chat("a", now - 20 * min), chat("b", now - 30 * min)];
-  const desk = chatgptDesk({ sessions: chats }, now, true);
-  assert.equal(desk.stub.text, "2 对话");
-  assert.equal(desk.chats.length, 2);
 });
 
 test("only a chat that came to the front is noted, and only where a reply stays until seen", async (t) => {

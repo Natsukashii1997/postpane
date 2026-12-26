@@ -1,6 +1,6 @@
 // The words a chat's row and a relay's on ChatGPT's peek print (#145,
 // #427): moved out of DeskLines.tsx for the 300-line ratchet.
-import type { DeskChat, DeskReview } from "../chatgpt-desk";
+import type { ChatGPTDesk, DeskChat, DeskReview } from "../chatgpt-desk";
 
 /** What a chat's time is of: 「起」 its turn, 「回」 its reply. */
 export function chatWord(chat: DeskChat, zh: boolean): string {
@@ -13,6 +13,15 @@ export function chatWord(chat: DeskChat, zh: boolean): string {
     case "unheard":
       return zh ? "待核对" : "unconfirmed";
   }
+}
+
+/** The line under the chats listed: how many more there are, or with none
+ * listed whether today had any (#805). */
+export function deskNote(desk: ChatGPTDesk, zh: boolean): string {
+  if (desk.chats.length)
+    return zh ? `另有 ${desk.more} 个对话` : `${desk.more} more today`;
+  if (desk.today) return zh ? "今天的对话都看过了" : "Today's chats all seen";
+  return zh ? "今天还没有对话" : "No chats today";
 }
 
 /** What a review's phase reads as on the slip, and in which ink. */

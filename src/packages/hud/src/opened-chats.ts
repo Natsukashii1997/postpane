@@ -1,10 +1,11 @@
 // When each chat was last opened from the sidebar (owner, 2026-12-26, #803).
 // A ChatGPT reply stays until it was seen, and ChatGPT does not tell what was
 // (docs/session-data.md). What PostPane knows is what was opened from here:
-// a reply there by then, or told of right after, has been seen, and its 「已回」
-// row goes. A reply only read in ChatGPT stays listed for the day.
+// a reply there by then, or told of right after, has been seen, and its chat
+// goes off ChatGPT's card, stub and receipt alike (`chatgptDesk`, #805). A
+// reply only read in ChatGPT stays listed for the day.
 import type { Session } from "@agent-hud/protocol";
-import { lastAt, type DeskChat } from "./chatgpt-desk.ts";
+import { lastAt } from "./chatgpt-desk.ts";
 import type { PanelServices } from "./PanelContext";
 import { placeOf } from "./places.ts";
 import { storedRecord } from "./stored-record.ts";
@@ -13,28 +14,13 @@ import { storedRecord } from "./stored-record.ts";
 export type OpenedChats = Readonly<Record<string, number>>;
 
 const kept = 100;
-/** How long after its chat was opened a reply is still taken for one read
- * there, ms: a tab not shown tells of an answer's end only once it is, and
- * the app can move the time of the same reply by seconds. */
-const readThere = 10_000;
 const record = storedRecord(
   "postpane.openedChats",
   (at): at is number => typeof at === "number",
 );
 export const useOpenedChats: () => OpenedChats = record.use;
-
-type Replied = Extract<DeskChat, { state: "replied" | "unheard" }>;
-
-/** The chats answered since they were last opened. By time, not by the reply
- * seen: ChatGPT can tell of the same one again a few seconds later. */
-export const unseenReplies = (
-  day: readonly DeskChat[],
-  opened: OpenedChats,
-): Replied[] =>
-  day.filter(
-    (chat): chat is Replied =>
-      chat.state === "replied" && chat.at > (opened[chat.id] ?? 0) + readThere,
-  );
+/** The same as it stands: the same object until another is opened. */
+export const openedChats: () => OpenedChats = record.read;
 
 /** `opened` with `session` opened at `now`: whatever this Mac's clock says,
  * no earlier than the reply its row lists. */

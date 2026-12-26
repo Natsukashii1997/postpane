@@ -53,7 +53,7 @@ export function peekItems(
     items.push({
       id: "chats",
       label: zh ? "对话" : "Chats",
-      value: String(vendor.desk.today),
+      value: String(vendor.desk.day.length),
     });
     if (vendor.desk.reviews.length)
       items.push({
