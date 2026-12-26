@@ -1066,6 +1066,7 @@
   - 又看到这个弹窗：先看 `~/Library/Logs/DiagnosticReports/PostPane-*.ips` 的 `pid` 和 `termination`，是上面这种就不用回滚；再看 `launchctl print gui/$(id -u)/app.postpane.self-check` 的 `program`，还是驿窗自己的路径，就是旧写法装的，重跑上面那条命令。
 - 证据：`~/Library/Application Support/postpane/evidence/2026-12-26-796-session-truth/` 的 `问题报告窗口.png`、`装机弹窗-核对.txt`；`2026-12-26-801-self-check-env/` 的 `来由与试验-核对.txt`、`试验/launchd带规则.log`（旧写法换包后 `CODESIGNING 4 Launch Constraint Violation`，新写法连换四次都退出 0）。
 - 升级：〔机检〕已升级（2026-12-26，#801）：`tests/self-check-agent.test.mjs` 守着「launchd 起的是系统自带的程序」，随 `check` 必跑。还没看过的：正在用的这个任务由系统自己记上规则以后真换一次包，要等下次重启后的第一次装机；换包前先看 `properties` 里有没有 `has LWCR`，没有的话没弹也说明不了什么。
+- 提升：已提升为全局 G-56（2026-12-26，常浩回「提成全局坑」；agent-kit#346）：新写的 launchd 任务直接起应用包里的程序，推送前由共用检查 `launchdapp` 拦下。
 
 ## L-130 发「改动确认」只查了要改的那一行，漏报了它牵连的另一条旧约定（2026-12-26）
 
