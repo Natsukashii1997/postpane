@@ -1,13 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { Approval, Session } from "@agent-hud/protocol";
 import { liveSessions } from "../src/panel/agent-board.ts";
 import {
   prunedRemovals,
   removedKey,
   shownSessions,
+  useRemovedSessions,
   withRemoval,
 } from "../src/panel/removed-sessions.ts";
+import { fakeStorage } from "./fake-storage.ts";
 
 function session(
   id: string,
@@ -128,4 +132,53 @@ test("removals keep the latest hundred", () => {
     ) in removed,
     false,
   );
+});
+
+/** The hook's two actions, as a drawn list holds them. */
+function actions() {
+  let held: ReturnType<typeof useRemovedSessions> | undefined;
+  const List = () => {
+    held = useRemovedSessions();
+    return null;
+  };
+  renderToStaticMarkup(createElement(List));
+  assert.ok(held);
+  return held;
+}
+
+test("removals are kept in the webview's storage, and dropped from it once over", (t) => {
+  const storage = fakeStorage(t);
+  const key = "postpane.removedSessions";
+  storage.set(key, JSON.stringify({ "claude:other": "running||" }));
+  const [entry] = liveSessions(
+    [session("s", "running", "2026-11-05T10:00:00Z")],
+    [],
+  );
+  actions().remove(entry);
+  assert.deepEqual(JSON.parse(storage.get(key)!), {
+    "claude:other": "running||",
+    "claude:s": "running||",
+  });
+  actions().prune([], new Set(["claude:s"]));
+  assert.deepEqual(JSON.parse(storage.get(key)!), {
+    "claude:other": "running||",
+  });
+});
+
+test("a removal kept in a form that cannot be read is as none, and the next one is kept", (t) => {
+  const storage = fakeStorage(t);
+  const [entry] = liveSessions(
+    [session("s", "running", "2026-11-05T10:00:00Z")],
+    [],
+  );
+  for (const raw of ["{", "[1]", '"text"', "null", '{"claude:other":5}']) {
+    const key = "postpane.removedSessions";
+    storage.set(key, raw);
+    actions().remove(entry);
+    assert.deepEqual(
+      JSON.parse(storage.get(key)!),
+      { "claude:s": "running||" },
+      raw,
+    );
+  }
 });

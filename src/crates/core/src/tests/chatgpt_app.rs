@@ -271,6 +271,37 @@ fn a_conversation_the_extension_reports_too_is_told_by_whichever_knows_the_later
 }
 
 #[test]
+fn a_long_answer_both_the_extension_and_the_app_tell_of_is_told_once_with_its_words() {
+    let home = tempfile::tempdir().unwrap();
+    let app = App::new(home.path());
+    let mut core = core(home.path());
+    let ended = Utc::now().timestamp_millis() + 1_000;
+    let asked = ended - 5 * MINUTE;
+    at(&mut core, asked - 1);
+    let mut told = |kind: &str, at_ms: i64, data: Value| {
+        core.ingest_hook_events(vec![HookEvent {
+            source: "chatgpt".into(),
+            session_id: ID.into(),
+            kind: kind.into(),
+            at_ms,
+            data,
+        }]);
+        at(&mut core, at_ms + 5_000)
+    };
+    // Sent in the app, with the conversation open in Chrome as well.
+    app.sends(CONVERSATION, asked);
+    let start = json!({"state": "running", "turnId": "start-1", "startedAtMs": asked + 500, "review": false});
+    let begun = told("session-observation", asked + 500, start);
+    assert_eq!(row(&begun).unwrap()["state"], "running");
+    app.hears(CONVERSATION, ended + 2_000, None, None);
+    let reply =
+        json!({"turnId": "msg-1", "title": "周报方案", "message": "写好了。", "review": false});
+    let over = told("completion", ended, reply);
+    assert_eq!(row(&over).unwrap()["liveFacts"]["message"], "写好了。");
+    assert_eq!(replies(&over).len(), 1, "{:#?}", replies(&over));
+}
+
+#[test]
 fn an_ordinary_chat_renamed_after_the_extension_saw_it_answered_is_answered_still() {
     let home = tempfile::tempdir().unwrap();
     let app = App::new(home.path());

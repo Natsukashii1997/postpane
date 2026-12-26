@@ -8,6 +8,7 @@ import type { PanelLayout, Snapshot } from "@agent-hud/protocol";
 import { useFormat } from "@agent-hud/ui/format-context";
 import { vendorKey } from "../model";
 import { chatgptDesk, isReview } from "../chatgpt-desk";
+import { unseenReplies, useOpenedChats } from "../opened-chats";
 import { placeRelays, relayRow } from "../workspace";
 import { liveSessions } from "./agent-board";
 import { sessionScope } from "./place-sessions";
@@ -73,15 +74,15 @@ export function SourceSessions({
     relays ? !relayRow(entry.session, handoffs) : !isReviewRow(entry),
   );
   const lower = live.filter(isReviewRow);
-  // ChatGPT's own panel lists every chat of today, the replied ones under
-  // those answering, as many as its stub counts (#219).
+  // ChatGPT's own panel lists today's chats (#219): what it answered waits
+  // until its chat was opened from the sidebar (owner, 2026-12-26, #803).
+  const opened = useOpenedChats();
   const desk =
     focusVendor && vendorKey(focusVendor) === vendorKey("chatgpt")
       ? chatgptDesk(snapshot, now, zh)
       : null;
   const replied = desk
-    ? desk.day.flatMap((chat) => {
-        if (chat.state !== "replied") return [];
+    ? unseenReplies(desk.day, opened).flatMap((chat) => {
         const session = live.some((entry) => entry.session.id === chat.id)
           ? undefined
           : snapshot.sessions.find((s) => s.id === chat.id);

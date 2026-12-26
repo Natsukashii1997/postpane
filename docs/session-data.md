@@ -131,11 +131,21 @@ reason, as when it is renamed, stands among the day's answers as well: the
 catalogue does not tell the two apart. Nor does it tell whether an answer has
 been read: a status can go from at work to none at all with no one looking.
 
+So the sidebar goes by what was opened from it (`opened-chats.ts`, #803): an
+answered chat leaves 「等待处理」 once PostPane has brought it to the front, and
+is listed again when its `lastMessageAt` is over 10 seconds later than that. A
+page not shown tells of its answer's end only once it is, and the app moves the
+time of the same answer by seconds: up to then it was read there. An answer
+only read in ChatGPT stays listed for the day, and a Work conversation renamed
+after it was opened is listed again. The stub and the hover receipt still count
+every chat of the day.
+
 A chat on chatgpt.com is told of by the Chrome extension: each turn's start,
-and its end only while its page is open. With no end told, it runs for 15
-minutes and is `unverified` for the rest of its day (half an hour at the
-least), then idle with no `outcome`. A review is its relay's to follow, and is
-idle after the 15 minutes.
+and its end only while its page is open. Its `lastMessageAt` is the
+question's until the end is told, then the answer's. With no end told, it runs
+for 15 minutes and is `unverified` for the rest of its day (half an hour at
+the least), then idle with no `outcome`. A review is its relay's to follow,
+and is idle after the 15 minutes.
 
 One the app takes out of its catalogue (archived, deleted) leaves the list at
 once, though the record of its last turn stays; one never catalogued (a

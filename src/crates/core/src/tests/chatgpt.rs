@@ -154,6 +154,35 @@ fn a_chatgpt_turn_in_flight_runs_until_its_reply_and_says_whether_it_is_a_review
 }
 
 #[test]
+fn a_chats_last_message_is_its_reply_until_it_is_asked_again() {
+    // The sidebar tells of a reply by this time, and of whether its chat was
+    // opened since (#803).
+    let temp = tempfile::tempdir().unwrap();
+    let mut core = AgentHudCore::new(vec![], temp.path().join("app-data"));
+    let now = Utc::now().timestamp_millis();
+    let (asked, replied, again) = (now - 5 * 60_000, now - 60_000, now - 1_000);
+    let mut last = |kind: &str, at_ms: i64, data: serde_json::Value| {
+        core.ingest_hook_events(vec![HookEvent {
+            source: "chatgpt".into(),
+            session_id: "chatgpt:c1".into(),
+            kind: kind.into(),
+            at_ms,
+            data,
+        }]);
+        let snapshot = core.request("snapshot", json!({})).unwrap();
+        let sessions = snapshot["sessions"].as_array().unwrap();
+        let row = sessions.iter().find(|s| s["id"] == "chatgpt:c1").unwrap();
+        crate::metering::date_ms(row["lastMessageAt"].as_str().unwrap()).unwrap()
+    };
+    let start =
+        |at: i64| json!({"state": "running", "turnId": format!("start-{at}"), "startedAtMs": at});
+    assert_eq!(last("session-observation", asked, start(asked)), asked);
+    let reply = json!({"turnId": "m1", "message": "第一天……"});
+    assert_eq!(last("completion", replied, reply), replied);
+    assert_eq!(last("session-observation", again, start(again)), again);
+}
+
+#[test]
 fn a_completion_from_a_client_without_one_is_ignored() {
     let temp = tempfile::tempdir().unwrap();
     let mut core = AgentHudCore::new(vec![], temp.path().join("app-data"));

@@ -13,7 +13,7 @@ function unknown(spec: SessionSpec): Session {
   };
 }
 
-const chats: Session[] = [
+const told: Session[] = [
   session({
     place: "chatgpt",
     id: "chatgpt:g-work",
@@ -74,6 +74,14 @@ const chats: Session[] = [
     lastAgo: 60,
   }),
 ];
+/** Each with its way back to the app, as every one there has (#803). */
+const chats = told.map((chat): Session => ({
+  ...chat,
+  navigationTarget: {
+    kind: "chatgpt-app-conversation",
+    id: chat.id.replace("chatgpt:", ""),
+  },
+}));
 
 export const chatgptApp: Scene = {
   key: "chatgpt-app",

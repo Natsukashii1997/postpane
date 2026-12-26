@@ -45,8 +45,9 @@ export interface DeskReview {
 export interface ChatGPTDesk {
   /** The receipt's chats: the first `DESK_CHATS` of `day`. */
   chats: DeskChat[];
-  /** Every chat of today, answering first: ChatGPT's own panel lists them
-   * all, as many as the stub counts (#219). */
+  /** Every chat of today, answering first, as many as the stub counts
+   * (#219). ChatGPT's own card leaves out the answered ones opened since
+   * (`opened-chats.ts`, #803). */
   day: DeskChat[];
   /** Today's chats past the ones listed. */
   more: number;
@@ -90,7 +91,8 @@ const phaseOf = (h: Handoff): NonNullable<Handoff["phase"]> =>
       ? "sending"
       : "delivered");
 
-const at = (s: Pick<Session, "lastMessageAt" | "updatedAt">) =>
+/** When a session's latest message came: its reply, once it has one. */
+export const lastAt = (s: Pick<Session, "lastMessageAt" | "updatedAt">) =>
   Date.parse(s.lastMessageAt ?? s.updatedAt ?? "") || 0;
 
 export function chatgptDesk(
@@ -120,11 +122,12 @@ export function chatgptDesk(
       (s) =>
         live.has(s.id) ||
         isStale(s) ||
-        (day(at(s)) === today && s.liveFacts?.outcome !== null),
+        (day(lastAt(s)) === today && s.liveFacts?.outcome !== null),
     )
     .sort(
       (a, b) =>
-        Number(live.has(b.id)) - Number(live.has(a.id)) || at(b) - at(a),
+        Number(live.has(b.id)) - Number(live.has(a.id)) ||
+        lastAt(b) - lastAt(a),
     );
   const listed = todays.map((s): DeskChat => ({
     id: s.id,
@@ -134,7 +137,7 @@ export function chatgptDesk(
           state: "answering",
           at: Date.parse(s.liveFacts?.turnStartedAt ?? "") || null,
         }
-      : { state: isStale(s) ? "unheard" : "replied", at: at(s) }),
+      : { state: isStale(s) ? "unheard" : "replied", at: lastAt(s) }),
   }));
   const chats = listed.slice(0, DESK_CHATS);
   const grouped = groupRelays(handoffs, snapshot.sessions, now);

@@ -1,4 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback } from "react";
+import { storedRecord } from "../stored-record.ts";
 import type { LiveSession } from "./agent-board";
 
 /** Sessions taken off the panel's list (owner, 2026-11-05): ones the person
@@ -7,7 +8,6 @@ import type { LiveSession } from "./agent-board";
  * it waits on, or, while it waits, its latest message. */
 export type RemovedSessions = Record<string, string>;
 
-const storageKey = "postpane.removedSessions";
 const kept = 100;
 
 export const removedKey = ({ session }: LiveSession) =>
@@ -60,59 +60,13 @@ export function withRemoval(
   ]);
 }
 
-// Kept in the webview's storage, shared by every HUD window and kept across
-// restarts; a storage event tells the other windows.
-let cached: { raw: string | null; value: RemovedSessions } | null = null;
-const listeners = new Set<() => void>();
-const none: RemovedSessions = {};
-
-function read(): RemovedSessions {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(storageKey);
-  } catch {
-    return none;
-  }
-  if (cached?.raw === raw) return cached.value;
-  let value: RemovedSessions = {};
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : {};
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-      value = Object.fromEntries(
-        Object.entries(parsed).filter(
-          (pair): pair is [string, string] => typeof pair[1] === "string",
-        ),
-      );
-  } catch {
-    value = {};
-  }
-  cached = { raw, value };
-  return value;
-}
-
-function write(next: RemovedSessions) {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(next));
-  } catch {
-    return;
-  }
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === storageKey) listener();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
-  };
-}
+const { read, write, use } = storedRecord(
+  "postpane.removedSessions",
+  (mark): mark is string => typeof mark === "string",
+);
 
 export function useRemovedSessions() {
-  const removed = useSyncExternalStore(subscribe, read, () => none);
+  const removed = use();
   const remove = useCallback(
     (entry: LiveSession) => write(withRemoval(read(), entry)),
     [],

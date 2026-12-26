@@ -1,12 +1,26 @@
 //! What a turn its client reported under way is taken for as time passes and
 //! no more is told of it.
-use super::{heartbeat, HookEvent};
+use super::{HookEvent, PI_HEARTBEAT};
 use agent_hud_agents::chatgpt::AGENT as CHATGPT;
 use chrono::{DateTime, Days, Local};
+
+/// ChatGPT reports a turn's start once, not a heartbeat: a reply still
+/// streaming after this long (a tab closed mid-answer) is no longer shown
+/// answering.
+const CHATGPT_TURN: i64 = 15 * 60_000;
 
 /// The least time a chat's turn is to be checked, however late in its day it
 /// began: as long as one the ChatGPT app holds.
 const TO_BE_CHECKED: i64 = 30 * 60_000;
+
+/// How long a running observation lasts with no renewal.
+fn heartbeat(source: &str) -> i64 {
+    if source == CHATGPT.id {
+        CHATGPT_TURN
+    } else {
+        PI_HEARTBEAT
+    }
+}
 
 /// When the turn `event` tells of is no longer taken to go on, and when it is
 /// let go of. In between no one here can tell: the extension sees an answer
